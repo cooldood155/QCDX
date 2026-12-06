@@ -7,6 +7,11 @@ include(CheckIPOSupported)
 function(pk_try_compile_option target condition flag)
   pk_main_language(language)
   string(MAKE_C_IDENTIFIER "${PROJECT_NAME}_has_c_${flag}" probe)
+
+  if(CMAKE_${language}_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+    string(APPEND CMAKE_REQUIRED_FLAGS " -Werror")
+  endif()
+
   check_compiler_flag(${language} "${flag}" ${probe})
 
   if(${probe})
