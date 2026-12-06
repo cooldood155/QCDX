@@ -45,6 +45,16 @@ outputs:
 runs:
   using: composite
   steps:
+    # Windows Defender scans every file written and takes sooooo long,
+    # off on this throwaway runner
+    - name: Stop Windows Defender scanning
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      shell: pwsh
+      run: |
+        Set-MpPreference -DisableRealtimeMonitoring $true
+        Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+
     # Only when less than 20 GB (takes ~2 minutes)
     - name: Free disk space
       if: runner.os == 'Linux'
@@ -145,13 +155,17 @@ runs:
         msystem: ${{ inputs.msystem }}
         update: true
         # base-devel: make, diffutils, autotools, etc. for Conan's autotools
-        # recipes (NO gcc, the compiler comes from pacboy's toolchain)
+        # recipes (NO gcc, the compiler comes from pacboy's toolchain).
+        # python-yaml, python-markupsafe: Conan needs them and pip has no
+        # MinGW wheels
         install: git base-devel
         pacboy: >-
           toolchain:p
           cmake:p
           ninja:p
           python-pip:p
+          python-yaml:p
+          python-markupsafe:p
           pkgconf:p
           ${{ inputs.compiler-cache == 'true' && 'ccache:p' || '' }}
 
