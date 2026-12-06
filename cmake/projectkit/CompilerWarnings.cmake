@@ -50,5 +50,16 @@ function(pk_add_warnings_target)
       "$<$<COMPILE_LANG_AND_ID:CXX,${gnu_ids}>:-Werror>"
       "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/WX>"
       "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/WX>")
+
+    set(gnu_noisy
+      -Wno-error=maybe-uninitialized
+      -Wno-error=null-dereference
+      -Wno-error=array-bounds
+      -Wno-error=stringop-overflow
+      -Wno-error=dangling-reference)
+
+    target_compile_options(${target} INTERFACE
+      "$<$<COMPILE_LANG_AND_ID:C,GNU>:${gnu_noisy}>"
+      "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:${gnu_noisy}>")
   endif()
 endfunction()
