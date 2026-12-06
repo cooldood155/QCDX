@@ -60,6 +60,13 @@ and/or fixes that directly impact users and is not logged in this document.
 - `pk explain CODE`: what an error code means, its usual causes and where to
   read more. Without a code it explains the last error; `--list` lists every
   code. Works outside a project too.
+- clang-tidy cache: set `PK_TIDY_CACHE_DIR` (or `<PREFIX>_SA_CACHE_DIR`) and
+  `scripts/tidy_cache.py` skips a source that passed before with the same
+  code, comments, `.clang-tidy` files and command, so only what a change
+  touches is checked again. A source with a finding is always checked again.
+  Meant for CI, with the folder kept between runs like ccache's.
+- `PK_SKIP_STAGES` in `verify.conf`: stages left out for every target, e.g.
+  `library_matrix` when every library is locked to one type.
 
 ### Changed
 
@@ -70,6 +77,10 @@ and/or fixes that directly impact users and is not logged in this document.
   shows every command and all of its output with Conan, CMake, the build tool
   and ctest at their most detailed (it only added `cmake --build -v` before).
   `PK_VERBOSE=1` makes verbose the default; `-n` still prints the commands.
+- verify's `install` stage only builds the tree again from scratch when
+  `library_matrix` ran before it; otherwise it installs the tree already built.
+- `pk-setup` no longer frees disk space at the start of every Linux job (about
+  2 minutes): the runner has plenty for a build from the caches.
 
 ### Fixed
 
@@ -95,6 +106,8 @@ and/or fixes that directly impact users and is not logged in this document.
   graphs can't be read. With more than one `--profile`, `pk dep lock --clean`
   also re-resolved the other profiles' packages to their newest versions; their
   pins stay now.
+- The clang-tidy and cppcheck versions always showed as `unknown`: CMake's
+  regex has no `{m,n}`, so the version never matched.
 
 
 ## [0.3.1] - 2026-11-09

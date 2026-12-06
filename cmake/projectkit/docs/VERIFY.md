@@ -110,7 +110,7 @@ PK_TYPE_STAGES host_tools_for_cross, cross_build, library_matrix
 | `workflow` | `conan install` for the build type, then `cmake --workflow --preset <prefix>-<type>`, which configures, builds and tests. Also checks that `<PREFIX>_BUILD_TESTS` is not off. |
 | `library_matrix` | Configures, builds and runs ctest once per entry in `PK_LIBRARY_TYPES`, so `STATIC`, `SHARED` and `STATIC+SHARED` are all exercised. |
 | `auto_discovery` | Writes a probe source into the scratch directory, rebuilds, and checks the file was picked up. This is what proves `CONFIGURE_DEPENDS` globbing works. |
-| `install` | Installs to `stage/`, checks every file from `pk_expected_install_files`, prints the `.pc` file and runs `pkg-config` on it when available. |
+| `install` | Builds the tree again from scratch only when `library_matrix` ran before it, then installs to `stage/`, checks every file from `pk_expected_install_files`, prints the `.pc` file and runs `pkg-config` on it when available. |
 | `consumer` | Generates a throwaway project that sees only installed files and the Conan dependency configs, calls `find_package`, links the imported target and runs the result. |
 | `cpack` | Builds the binary and source packages. |
 | `host_tools` | Configures the `host-tools` preset with the current build type and its matching toolchain, which also proves `<PREFIX>_LIBRARY_TYPE=NONE` is guarded. |
@@ -213,6 +213,7 @@ PK_BUILD_TYPES="Debug" ./scripts/verify.py run linux-x86_64
 | `PK_SETUP_STAGES` | see section 4 | Stage list, whitespace separated. |
 | `PK_TYPE_STAGES` | see section 4 | Stage list run once per build type. |
 | `PK_FINAL_STAGES` | `reset` | Stage list run once at the end. |
+| `PK_SKIP_STAGES` | empty | Stages left out of every list, for every target. `library_matrix` when every library is locked to one type: each entry would build the same thing again. |
 | `PK_KEEP` | `0` | `--keep` sets this to `1`. |
 
 A minimal project config:

@@ -68,6 +68,7 @@ class Verify:
         self.setup_stages = conf.get("PK_SETUP_STAGES", "environment clean_slate").split()
         self.type_stages = conf.get("PK_TYPE_STAGES", " ".join(targets.DEFAULT_TYPE_STAGES)).split()
         self.final_stages = conf.get("PK_FINAL_STAGES", "reset").split()
+        self.skip_stages = conf.get("PK_SKIP_STAGES").split()
         self.exe_suffix = conf.get("PK_EXE_SUFFIX") if conf.is_set("PK_EXE_SUFFIX") else exe_suffix()
 
         self.keep = False
@@ -75,6 +76,7 @@ class Verify:
         self.build_type = ""
         self.preset = ""
         self.setup_failed = False
+        self.matrix_ran = False
         self.stage_number = 0
         self.pass_count = 0
         self.skip_count = 0
@@ -261,6 +263,7 @@ class Verify:
     # conan install for this build type.
     def stage_library_matrix(self) -> bool:
         self.stage("Library type matrix")
+        self.matrix_ran = True
         for library_type in self.library_types:
             out(f"  -- {library_type} --")
             remove(os.path.join(self.root, "build", self.preset))
@@ -292,12 +295,14 @@ class Verify:
         remove(self.scratch_dir)
         return self.attempt("rebuild after removing the probe", ["cmake", "--build", f"build/{self.preset}"])
 
-    # Reconfigured from scratch because library_matrix left this tree set to
-    # its last library type.
+    # Reconfigured from scratch when library_matrix left this tree set to its
+    # last library type; without it the tree is already built and reused.
     def stage_install(self) -> bool:
         self.stage("Install and package metadata")
         stage = os.path.join(self.root, "stage")
-        remove(os.path.join(self.root, "build", self.preset))
+        if self.matrix_ran:
+            remove(os.path.join(self.root, "build", self.preset))
+            self.matrix_ran = False
         remove(stage)
 
         if not self.attempt(f"configure {self.preset}", ["cmake", "--preset", self.preset]):
@@ -426,6 +431,9 @@ class Verify:
     # the rest of the list.
     def run_stage_list(self, stages: List[str]) -> bool:
         for name in stages:
+            if name in self.skip_stages:
+                self.skip(f"{name} (PK_SKIP_STAGES)")
+                continue
             method = getattr(self, f"stage_{name}", None)
             if method is None:
                 self.fail(f"unknown stage '{name}'")

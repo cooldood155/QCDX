@@ -7,7 +7,8 @@ function(pk_analyser_version OUT_VAR program)
     ERROR_VARIABLE version_banner
     OUTPUT_STRIP_TRAILING_WHITESPACE)
 
-  if(version_banner MATCHES "(([0-9]+\\.){2,3}[0-9]+)")
+  # CMake's regex has no {m,n}
+  if(version_banner MATCHES "([0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?)")
     set(${OUT_VAR} "${CMAKE_MATCH_1}" PARENT_SCOPE)
   else()
     set(${OUT_VAR} "unknown" PARENT_SCOPE)
@@ -32,6 +33,10 @@ function(pk_setup_static_analysis)
     "cppcheck message format: default, gcc or vs")
   set_property(CACHE ${prefix}_SA_MESSAGE_FORMAT
     PROPERTY STRINGS default gcc vs)
+
+  # CI points PK_TIDY_CACHE_DIR at a folder it keeps between runs
+  set(${prefix}_SA_CACHE_DIR "$ENV{PK_TIDY_CACHE_DIR}" CACHE PATH
+    "Where clang-tidy remembers the sources that passed, empty for no cache")
 
   find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
   set(${prefix}_SA_LAUNCHER "${Python3_EXECUTABLE};${PK_MODULE_DIR}/scripts/analyser_launcher.py"
@@ -112,10 +117,22 @@ function(pk_setup_static_analysis)
       list(APPEND clang_tidy_command "--warnings-as-errors=*")
     endif()
 
+    if(${prefix}_SA_CACHE_DIR)
+      file(MAKE_DIRECTORY "${${prefix}_SA_CACHE_DIR}")
+      list(PREPEND clang_tidy_command
+        "${Python3_EXECUTABLE}"
+        "${PK_MODULE_DIR}/scripts/tidy_cache.py"
+        "${${prefix}_SA_CACHE_DIR}")
+    endif()
+
     pk_analyser_version(tidy_version "${${prefix}_CLANG_TIDY_PATH}")
     message(STATUS
       "${PROJECT_NAME}: clang-tidy ${tidy_version} enabled "
       "(${${prefix}_CLANG_TIDY_PATH})")
+    if(${prefix}_SA_CACHE_DIR)
+      message(STATUS
+        "${PROJECT_NAME}: clang-tidy cache in ${${prefix}_SA_CACHE_DIR}")
+    endif()
   endif()
 
   if(${prefix}_SA_ALL OR ${prefix}_SA_CPPCHECK)
