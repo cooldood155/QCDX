@@ -74,6 +74,7 @@ KEYS = (
     Key("new.cxx-std", "C++ standard of new projects", one_of("17", "20", "23", "26")),
     Key("new.c-std", "C standard of new projects", one_of("99", "11", "17", "23")),
     Key("new.deps", "package manager of new projects: conan, fetch or system", one_of("conan", "fetch", "system")),
+    Key("new.generator", "CMake generator of new projects: Ninja, Unix Makefiles, multi, ...", any_text),
 )
 NAMES = [key.name for key in KEYS]
 

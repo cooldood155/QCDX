@@ -42,6 +42,8 @@ build-time tool, all named NAME, that configures and builds right away.
   --deps=MANAGER        where dependencies come from: conan (default), fetch
                         (CMake downloads their sources) or system (what the
                         system has); 'pk dep switch' changes it later
+  --generator=NAME      CMake generator: Ninja (default), "Unix Makefiles",
+                        "Ninja Multi-Config", ... or make, mingw, msys, multi
   --cxx-std=N           C++ standard: 17, 20, 23 (default) or 26
   --c-std=N             C standard: 99, 11, 17 or 23 (default)
   --no-git, --git       skip (or make) the git repository and first commit
@@ -119,6 +121,15 @@ def kit_names() -> types.SimpleNamespace:
     return types.SimpleNamespace(**namespace)
 
 
+def kit_generators() -> types.SimpleNamespace:
+    source = resources.kit_root()
+    for part in ("cmake", "projectkit", "scripts", "pklib", "generators.py"):
+        source = source / part
+    namespace = {"__name__": "pklib_generators"}
+    exec(compile(source.read_text(encoding="utf-8"), "pklib/generators.py", "exec"), namespace)
+    return types.SimpleNamespace(**namespace)
+
+
 def resolve_tree(spec: str, omit: List[str]):
     """The tree a new project gets, checked before anything is created."""
     kit_tree = resources.kit_tree()
@@ -174,20 +185,24 @@ def set_standards(target: Path, cxx: str, c: str) -> None:
         raise NewError("setting the standards failed (output above)")
 
 
-def set_manager(target: Path, manager: str) -> None:
-    """The project's own 'pk dep switch'."""
+def project_pk(target: Path, args: List[str], what: str) -> None:
+    """Runs the new project's own pk.py (wherever the tree put it)."""
     script = tree_part(target, "scripts", "scripts") / "pk.py"
     env = dict(os.environ, PK_REPO_ROOT=str(target), PK_SELF_NAME="pk", NO_COLOR="1")
-    result = subprocess.run([sys.executable, str(script), "dep", "switch", manager], cwd=str(target), env=env,
+    result = subprocess.run([sys.executable, str(script), *args], cwd=str(target), env=env,
                             capture_output=True, text=True)
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
-        raise NewError("setting the package manager failed (output above)")
+        raise NewError(f"setting {what} failed (output above)")
+
+
+def set_manager(target: Path, manager: str) -> None:
+    project_pk(target, ["dep", "switch", manager], "the package manager")
 
 
 def create(name: str, directory: Optional[str], description: str, version: str, author: str, url: str,
            license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
-           cxx_std: str = "", c_std: str = "", deps: str = "") -> Path:
+           cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "") -> Path:
     names = kit_names()
     if names.problem(name):
         raise NewError(names.problem(name))
@@ -199,6 +214,11 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
             raise NewError(f"--{label} is one of {', '.join(choices)}, not '{value}'")
     if deps and deps not in MANAGERS:
         raise NewError(f"--deps is one of {', '.join(MANAGERS)}, not '{deps}'")
+    if generator:
+        known = kit_generators()
+        if not known.resolve(generator):
+            raise NewError(f"--generator: unknown generator '{generator}': {', '.join(known.known())}, or "
+                           "make, mingw, msys, multi, nmake, xcode, vs")
 
     for label, value in (("description", description), ("author", author), ("url", url),
                          ("license", license_id)):
@@ -267,6 +287,10 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         set_manager(target, deps)
         print(f"  dependencies: {deps}")
 
+    if generator and generator.lower() != "ninja":
+        project_pk(target, ["generator", generator], "the generator")
+        print(f"  generator: {generator}")
+
     if use_git:
         init_git(target, name)
     return target
@@ -304,7 +328,7 @@ def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
     options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
-               "cxx-std": "", "c-std": "", "deps": ""}
+               "cxx-std": "", "c-std": "", "deps": "", "generator": ""}
     omit: List[str] = []
     use_git, force = True, False
 
@@ -361,7 +385,7 @@ def main(argv: List[str]) -> int:
     try:
         target = create(name, directory, options["description"], options["version"], options["author"],
                         url, options["license"], use_git, force, options["tree"], omit,
-                        options["cxx-std"], options["c-std"], options["deps"])
+                        options["cxx-std"], options["c-std"], options["deps"], options["generator"])
     except NewError as error:
         errors.report("PK904", f"pk new: {error}")
         return 1

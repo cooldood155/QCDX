@@ -187,6 +187,12 @@ class Verify:
         self.build_type = ""
         return self.summary()
 
+    def consumer_generator(self) -> str:
+        """The project's generator, single-config (the consumer is one small build)."""
+        from . import generators
+
+        return generators.conan_generator(generators.preset_generator(self.root, "native-debug") or "Ninja")
+
     def toolchain(self, build_type: str) -> str:
         return native_path(os.path.join(self.root, "build", build_type, "generators",
                                         "conan_toolchain.cmake"))
@@ -368,7 +374,7 @@ class Verify:
         toolchain = self.toolchain(self.build_type)
         uses_toolchain = [f"-DCMAKE_TOOLCHAIN_FILE={toolchain}"] if os.path.isfile(toolchain) else []
         if not self.attempt(f"configure consumer ({self.build_type})", [
-                "cmake", "-S", native_path(consumer), "-B", native_path(build), "-G", "Ninja",
+                "cmake", "-S", native_path(consumer), "-B", native_path(build), "-G", self.consumer_generator(),
                 f"-DCMAKE_BUILD_TYPE={self.build_type}", *uses_toolchain,
                 f"-DCMAKE_PREFIX_PATH={native_path(stage)}"]):
             return False

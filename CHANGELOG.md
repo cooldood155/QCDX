@@ -35,6 +35,17 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- Generators: `pk build -G NAME` (`--generator`) builds a tree with another
+  CMake generator, remembered per tree; `pk generator NAME` changes the
+  project's default (the base preset, and the generator Conan builds the
+  dependencies with); `pk new --generator=NAME` and `new.generator` in
+  `pk config`. Aliases: make, mingw, msys, nmake, multi, xcode, vs.
+  Multi-config generators get one build type per tree
+  (`CMAKE_CONFIGURATION_TYPES`, `--config`, `ctest -C`) and build into `bin/`
+  and `lib/` like the others, so `run`, `test`, `install` and `stage` don't
+  change. Tested: Ninja, Unix Makefiles, Ninja Multi-Config. `pk status`, the
+  banner and `pk doctor` know a tree's generator; make's progress lines stay
+  quiet like ninja's.
 - Package managers: `deps.json`'s `"manager"` is `conan` (the default),
   `fetch` or `system`. `fetch` has CMake download each package's source while
   configuring (FetchContent), pinned by the git tag or the archive's sha256 in

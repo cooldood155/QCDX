@@ -70,6 +70,7 @@ type pk
 | `release`   | runs `scripts/release.py` with the given arguments              |
 | `rename`    | runs `scripts/bootstrap.py` with the given arguments            |
 | `std`       | show or set the project's C and C++ standards (`pk std 20 17`)  |
+| `generator` | show or set the project's default CMake generator               |
 | `shell-init`| prints the `pk` function and completion for `~/.bashrc`         |
 
 Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install,
@@ -106,6 +107,40 @@ cannot be run: `run`, `test`, `memcheck` and `sanitize` refuse `-x`.
 **Variants.** `--variant=NAME` builds in `build/<preset>-NAME`, a separate tree
 with its own remembered options. `analyze`, `memcheck` and `sanitize` use one
 automatically so your normal tree keeps compiling quick.
+
+## Generators
+
+CMake is always the meta build system; the generator is the build system it
+writes for. The project's default is the `base` preset's `"generator"` in
+`CMakePresets.json`; `-G` picks another for one build tree:
+
+```bash
+pk generator                    # the default, and each tree's
+pk generator "Unix Makefiles"   # change the default (aliases: make, mingw, msys, multi, nmake, xcode, vs)
+pk build -G multi               # this tree only; it remembers it
+pk new rocket --generator=make  # from the start
+```
+
+A tree that changes generator is configured from scratch (`--fresh`). The
+banner and `pk status` show a tree's generator when it isn't Ninja, and
+`pk doctor` asks for that generator's tool (`ninja`, `make`,
+`mingw32-make` ...) instead of Ninja.
+
+A multi-config generator (Ninja Multi-Config, Visual Studio, Xcode) still
+gets one tree per build type: pk sets `CMAKE_CONFIGURATION_TYPES` to that one
+type and passes `--config` to the build and install and `-C` to ctest, and the
+kit builds into `bin/` and `lib/` with no `<config>/` folder. So `run`,
+`test`, `install` and `stage` work the same with every generator.
+
+Conan builds the dependencies with the project's generator when it's
+single-config, and with Ninja otherwise, so its output stays one folder per
+build type where the presets look for it (`pk generator` sets every
+profile's `tools.cmake.cmaketoolchain:generator`).
+
+Built and tested so far: Ninja, Unix Makefiles and Ninja Multi-Config. MinGW
+and MSYS Makefiles go through the same code as Unix Makefiles. NMake, Visual
+Studio and Xcode are accepted but untested: they need MSVC or Xcode support
+first. `pk verify` uses the project's default generator.
 
 ## Standards
 

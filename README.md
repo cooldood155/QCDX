@@ -50,7 +50,7 @@ how to make your shell find `pk`, is in
 | Python | 3.9 or newer |
 | CMake | 3.30 or newer |
 | Conan | 2.4 or newer, below 3 (not needed with `--deps=fetch` or `system`) |
-| Ninja | any recent |
+| Ninja | any recent (or make, with `--generator=make`) |
 | Git | any recent |
 | Compiler | GCC 13+, Clang 18+ or AppleClang 15+ (MSVC is not supported yet) |
 
@@ -78,7 +78,8 @@ fails, `pk fix` fixes it and `pk explain` says what the error means.
 
 `pk new --help` lists every option: the tree (`--tree=minimal`), parts to
 leave out (`--omit=tools,clangd`), the standards (`--cxx-std=20 --c-std=17`),
-the package manager (`--deps=fetch`), no git repository (`--no-git`). Options you always pass can be set once:
+the package manager (`--deps=fetch`), the generator (`--generator=make`), no
+git repository (`--no-git`). Options you always pass can be set once:
 
 ```bash
 pk config set new.license MIT
@@ -98,6 +99,7 @@ pk config set new.tree minimal
 | `pk stage` | install into `stage/`, check the package and write a report |
 | `pk dep ...` | add, change, remove, update and inspect third-party packages |
 | `pk std [CXX [C]]` | show or set the project's C and C++ standards |
+| `pk generator [NAME]` | show or set the default CMake generator (`pk build -G NAME` for one tree) |
 | `pk status` | the build trees, their options and dependency state |
 | `pk doctor` | tools, versions and environment, with the fix for each problem |
 | `pk sync` | bring kit updates from QCDX into the project |
