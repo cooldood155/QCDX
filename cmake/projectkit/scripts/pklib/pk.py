@@ -2100,8 +2100,9 @@ class Pk:
             return 0
         for path in changed:
             self.info(f"wrote {os.path.relpath(path, self.root).replace(os.sep, '/')}")
-        out(f"{C.green}C++{wanted.cxx} and C{wanted.c}{C.reset}: the next build reinstalls the dependencies "
-            "and configures again")
+        profiles_changed = any(os.path.dirname(os.path.abspath(path)) == os.path.abspath(profiles) for path in changed)
+        then = "reinstalls the dependencies and configures again" if profiles_changed else "configures again"
+        out(f"{C.green}C++{wanted.cxx} and C{wanted.c}{C.reset}: the next build {then}")
         return 0
 
     def cmd_words(self, args: List[str]) -> int:
