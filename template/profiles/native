@@ -14,7 +14,12 @@ include(default)
 include(standards)
 
 {% set msystem = os.getenv("MSYSTEM", "") %}
-{% if msystem.startswith("CLANG") %}
+{% set wanted = os.getenv("PK_CC", "") %}
+{% if wanted and os.getenv("PK_CC_KIND", "") == "clang" %}
+{%   set compiler, version, compiler_exe = detect_api.detect_clang_compiler(wanted) %}
+{% elif wanted %}
+{%   set compiler, version, compiler_exe = detect_api.detect_gcc_compiler(wanted) %}
+{% elif msystem.startswith("CLANG") %}
 {%   set compiler, version, compiler_exe = detect_api.detect_clang_compiler("clang") %}
 {% elif msystem %}
 {%   set compiler, version, compiler_exe = detect_api.detect_gcc_compiler("gcc") %}
@@ -29,3 +34,7 @@ compiler.version={{ detect_api.default_compiler_version(compiler, version) }}
 [conf]
 tools.cmake.cmaketoolchain:generator=Ninja
 tools.build:skip_test=False
+# 'pk build --toolchain=NAME' (PK_CC/PK_CXX): this compiler, not the detected one.
+{% if wanted %}
+tools.build:compiler_executables={"c": "{{ wanted | replace("\\", "/") }}", "cpp": "{{ os.getenv("PK_CXX", "") | replace("\\", "/") }}"}
+{% endif %}

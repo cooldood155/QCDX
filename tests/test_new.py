@@ -114,3 +114,29 @@ def test_new_keeps_scripts_executable(pk, tmp_path):
     assert pk("new", "probe", "--no-git")[0] == 0
     for relative in ("scripts/pk.py", "scripts/release.py", "cmake/projectkit/scripts/analyser_launcher.py"):
         assert os.access(tmp_path / "probe" / relative, os.X_OK), relative
+
+
+# 'pk new' with no NAME on a terminal asks for everything; Enter keeps the defaults
+def test_new_wizard(tmp_path):
+    import os
+    import sys
+
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PK_HOME=str(tmp_path / "pk-home"), PK_INTERACTIVE="1",
+               GIT_CONFIG_GLOBAL=str(tmp_path / "gitconfig"))
+    answers = "Bad Name\nrocket\n2\nfetch\n3\n\n\n17\nMIT\nA rocket\n"
+    result = subprocess.run([sys.executable, "-m", "qcdx", "new", "--no-git"], cwd=str(tmp_path), env=env,
+                            input=answers, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    project = tmp_path / "rocket"
+    assert (project / ".pk" / "tree.conf").is_file()
+    assert '"manager": "fetch"' in (project / "deps.json").read_text()
+    assert "FRAMEWORK doctest" in (project / "tests" / "CMakeLists.txt").read_text()
+    assert "&:compiler.cstd=17" in next(project.rglob("standards")).read_text()
+    recipe = (project / "conanfile.py").read_text()
+    assert 'license = "MIT"' in recipe and 'description = "A rocket"' in recipe
+
+
+# Without a terminal, a missing NAME is still an error (scripts and CI never hang)
+def test_new_without_name_is_an_error(pk):
+    code, out = pk("new", "--no-git")
+    assert code == 2 and "missing NAME" in out

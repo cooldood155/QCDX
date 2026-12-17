@@ -84,6 +84,12 @@ macro(pk_project_setup)
 
   pk_project_prefix(PK_PREFIX)
 
+  # Set by 'pk build --toolchain=NAME' so the tree remembers it; read here
+  # so CMake doesn't call it an unused variable.
+  if(DEFINED PK_TOOLCHAIN AND NOT PK_TOOLCHAIN STREQUAL "auto")
+    message(STATUS "ProjectKit: toolchain '${PK_TOOLCHAIN}'")
+  endif()
+
   if(PROJECT_SOURCE_DIR STREQUAL PROJECT_BINARY_DIR)
     message(FATAL_ERROR
       "In-source builds are not supported, please use a build directory")
@@ -168,9 +174,18 @@ macro(pk_project_setup)
   set(CMAKE_C_STANDARD_REQUIRED ON)
   set(CMAKE_C_EXTENSIONS OFF)
 
-  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
-  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
-  set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
+  # A multi-config generator with one configuration (pk's trees: one build
+  # type each) builds into bin/ and lib/ like the others: a generator
+  # expression in the path stops it from adding <config>/.
+  get_property(_pk_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  list(LENGTH CMAKE_CONFIGURATION_TYPES _pk_config_count)
+  set(_pk_one_config "")
+  if(_pk_multi_config AND _pk_config_count EQUAL 1)
+    set(_pk_one_config "$<0:>")
+  endif()
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin${_pk_one_config}")
+  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib${_pk_one_config}")
+  set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib${_pk_one_config}")
 
   if(CMAKE_CROSSCOMPILING)
     set(CMAKE_INSTALL_RPATH_USE_LINK_PATH FALSE)

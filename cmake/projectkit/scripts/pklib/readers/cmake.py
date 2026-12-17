@@ -21,6 +21,10 @@ documents("PK504", f"{CMAKE}/manual/cmake.1.html#cmdoption-cmake-fresh")
 documents("PK605", f"{CMAKE}/manual/cmake.1.html#install-a-project")
 
 
+GIT_CHATTER = ("Cloning into ", "HEAD is now at ", "Updating files:", "Submodule ", "remote: ", "Receiving objects",
+               "Resolving deltas", "Note: switching to ")
+
+
 @line_filter("cmake")
 class CMakeFilter(LineFilter):
     """Prints CMake's warnings and what the project's own message() calls say
@@ -44,6 +48,8 @@ class CMakeFilter(LineFilter):
         self.block = ""
         if text.startswith("-- "):
             return False, text[3:]
+        if text.startswith(GIT_CHATTER):  # FetchContent's git clone, for the fetch manager
+            return False, text.strip()
         return bool(text.strip()), ""
 
 
@@ -175,9 +181,28 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
         name = match.group(1)
         where = re.search(r"CMake Error at ([^\s:]+:\d+) \(find_package\)", text)
         why = f"find_package({name}) found nothing{' at ' + where.group(1) if where else ''}"
-        return Diagnosis("PK503", why, [fix_hint(f"pk dep add the package that provides {name}"),
-                                        fix_hint("or install the system package with its development files")],
-                         details, (f"{CMAKE}/command/find_package.html",))
+        from .. import managers
+
+        if managers.read(str(context.get("root", "."))) == "system":
+            fixes = [fix_hint(f"install {name} with the system's package manager, development files included "
+                              "(apt, dnf, pacman, MSYS2's pacman, brew)"),
+                     fix_run(["pk", "dep", "switch", "fetch"], "or let CMake fetch the packages QCDX knows",
+                             rerun=False)]
+        else:
+            fixes = [fix_hint(f"pk dep add the package that provides {name}"),
+                     fix_hint("or install the system package with its development files")]
+        return Diagnosis("PK503", why, fixes, details, (f"{CMAKE}/command/find_package.html",))
+
+    match = re.search(r"SHA256 hash of\s+(.+?)\s+does not match expected value\s+expected:\s*'(\w+)'\s+"
+                      r"actual:\s*'(\w+)'", text)
+    if match:
+        name = re.search(r"fc-stamp/([^/\s]+)/", text)
+        package = name.group(1) if name else "a package"
+        return Diagnosis("PK507", f"the archive for {package} is not the one deps.json pins", [
+            fix_hint(f"check its \"url\" in deps.json; when the new archive is right, set \"sha256\": "
+                     f"\"{match.group(3)}\""),
+            fix_run(["pk", "configure", "--reset"], "then configure again")], details,
+            ("kit:PK_DEP.md#package-managers",))
 
     if re.search(r"does not match the source|Does not match the generator used previously"
                  r"|is different than the directory", text):

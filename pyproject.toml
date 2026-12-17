@@ -82,6 +82,7 @@ exclude = ["**/__pycache__", "**/*.pyc"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = ["slow: builds a project with CMake; -m 'not slow' leaves them out"]
 
 [tool.ruff]
 line-length = 120

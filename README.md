@@ -49,8 +49,8 @@ how to make your shell find `pk`, is in
 | :-- | :-- |
 | Python | 3.9 or newer |
 | CMake | 3.30 or newer |
-| Conan | 2.4 or newer, below 3 |
-| Ninja | any recent |
+| Conan | 2.4 or newer, below 3 (not needed with `--deps=fetch` or `system`) |
+| Ninja | any recent (or make, with `--generator=make`) |
 | Git | any recent |
 | Compiler | GCC 13+, Clang 18+ or AppleClang 15+ (MSVC is not supported yet) |
 
@@ -70,6 +70,10 @@ pk run
 pk test
 ```
 
+Or just `pk new`: on a terminal it asks for the name and every choice (tree,
+package manager, test framework, generator, standards, license), with your
+saved defaults as the answers Enter keeps.
+
 The first `build` installs the Conan dependencies and configures CMake; later
 builds only rebuild. Each step is one line, with the whole output kept in
 `build/pk-logs/`; `-v` shows every Conan and CMake command and all of its
@@ -78,7 +82,9 @@ fails, `pk fix` fixes it and `pk explain` says what the error means.
 
 `pk new --help` lists every option: the tree (`--tree=minimal`), parts to
 leave out (`--omit=tools,clangd`), the standards (`--cxx-std=20 --c-std=17`),
-no git repository (`--no-git`). Options you always pass can be set once:
+the package manager (`--deps=fetch`, or `--deps=none` for a project that needs
+no package at all), the test framework (`--tests=gtest`), the generator
+(`--generator=make`), no git repository (`--no-git`). Options you always pass can be set once:
 
 ```bash
 pk config set new.license MIT
@@ -98,6 +104,7 @@ pk config set new.tree minimal
 | `pk stage` | install into `stage/`, check the package and write a report |
 | `pk dep ...` | add, change, remove, update and inspect third-party packages |
 | `pk std [CXX [C]]` | show or set the project's C and C++ standards |
+| `pk generator [NAME]` | show or set the default CMake generator (`pk build -G NAME` for one tree) |
 | `pk status` | the build trees, their options and dependency state |
 | `pk doctor` | tools, versions and environment, with the fix for each problem |
 | `pk sync` | bring kit updates from QCDX into the project |
@@ -133,7 +140,7 @@ Each kind of target lives in its own directory, named after the target:
 | :-- | :-- | :-- |
 | Library | `src/<name>/`, public headers in `include/<name>/` | `src/CMakeLists.txt` |
 | Application | `apps/<name>/` | `apps/CMakeLists.txt` |
-| Tests (Catch2) | `tests/<name>/` | `tests/CMakeLists.txt` |
+| Tests (Catch2, GoogleTest, doctest, Boost.Test or plain) | `tests/<name>/` | `tests/CMakeLists.txt` |
 | Build-time tool | `tools/` | `tools/CMakeLists.txt` |
 
 ```cmake
@@ -185,6 +192,11 @@ pk_create_library(NAME myproject ... DEPS_PRIVATE sqlite3)
 Versions only change when you ask (`add`, `update`, or a new range); builds
 fail rather than resolve past the lock. Details:
 [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md).
+
+Conan is the default package manager. `pk new --deps=fetch` (or `pk dep
+switch fetch`) has CMake download each package's source instead, pinned by
+git tag or sha256, and `--deps=system` uses what the system has installed:
+[`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md#package-managers).
 
 ## Cross builds
 
@@ -284,6 +296,7 @@ myproject/
   tools/                   build-time tools
   cmake/projectkit/        the kit, updated with pk sync
   scripts/                 pk.py, verify.py, package.py, release.py, bootstrap.py, settings
+  AGENTS.md                how to work on the project, for AI agents and new contributors
 ```
 
 Where each part goes can be changed: [`TREE.md`](cmake/projectkit/docs/TREE.md).
@@ -293,7 +306,7 @@ Where each part goes can be changed: [`TREE.md`](cmake/projectkit/docs/TREE.md).
 The kit is also a CMake package, for a project of your own layout:
 
 ```cmake
-find_package(QCDX 0.3 REQUIRED)    # 'pk cmake-dir' prints where it is
+find_package(QCDX 0.4 REQUIRED)    # 'pk cmake-dir' prints where it is
 include(ProjectKit)
 ```
 
@@ -336,7 +349,7 @@ GitHub template ("Use this template") instead.
 
 ## Contributing
 
-Work on QCDX from a clone installed as `pk_dev`, next to the released `pk`
+[`AGENTS.md`](AGENTS.md) is the short version for AI agents. Work on QCDX from a clone installed as `pk_dev`, next to the released `pk`
 ([how](docs/RUNNING_PK.md#2-install-from-a-clone)). `python -m pytest` runs
 the tests. A change users would notice goes in [`CHANGELOG.md`](CHANGELOG.md)
 under `## [Unreleased]`, in the same pull request. Issues and ideas:

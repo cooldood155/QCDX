@@ -80,16 +80,19 @@ function(pk_add_app_paths)
   endif()
 
   get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-  if(multi_config)
+  list(LENGTH CMAKE_CONFIGURATION_TYPES config_count)
+  string(REPLACE "$<0:>" "" runtime_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+  if(multi_config AND NOT config_count EQUAL 1)
     message(WARNING
-      "pk_add_app_paths (func): '${CMAKE_GENERATOR}' builds into "
-      "bin/<config>/, one level deeper than the install tree; app_paths().root"
-      "for '${ARG_NAME}' is only correct once installed. The kit's presets"
-      "use the single-config 'Ninja' generator.")
+      "pk_add_app_paths (func): '${CMAKE_GENERATOR}' with more than one "
+      "configuration builds into bin/<config>/, one level deeper than the "
+      "install tree; app_paths().root for '${ARG_NAME}' is only correct once "
+      "installed. pk's trees hold one configuration each "
+      "(CMAKE_CONFIGURATION_TYPES), where this doesn't happen.")
 
-  elseif(CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+  elseif(runtime_dir)
     file(RELATIVE_PATH build_bin_to_root
-      "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}" "${PROJECT_BINARY_DIR}")
+      "${runtime_dir}" "${PROJECT_BINARY_DIR}")
     if(NOT build_bin_to_root STREQUAL PK_APP_BIN_TO_ROOT)
       message(WARNING
         "pk_add_app_paths (func): '${ARG_NAME}' is built in "

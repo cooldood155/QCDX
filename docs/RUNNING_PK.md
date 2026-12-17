@@ -126,8 +126,8 @@ pipx install -e . --suffix=_dev        # this clone, as pk_dev and qcdx_dev
 ```
 
 ```bash
-pk --version        # QCDX 0.3.1
-pk_dev --version    # QCDX 0.3.1 (source: /path/to/QCDX)
+pk --version        # QCDX 0.4.0
+pk_dev --version    # QCDX 0.4.0 (source: /path/to/QCDX)
 pk_dev new probe    # a project from the clone's template and kit
 ```
 
@@ -274,6 +274,10 @@ pk config --help                  # every key and the values it takes
 | `new.git` | `on` or `off`; `pk new --git` / `--no-git` |
 | `new.cxx-std` | `pk new --cxx-std=` |
 | `new.c-std` | `pk new --c-std=` |
+| `new.deps` | `pk new --deps=`: `conan`, `fetch` or `system` |
+| `new.generator` | `pk new --generator=` |
+| `build.toolchain` | `pk build --toolchain=` for every project (a project's `PK_TOOLCHAIN` and the flag win) |
+| `new.tests` | `pk new --tests=`: `catch2`, `gtest`, `doctest`, `boost` or `none` |
 
 The file is one `KEY=value` per line, with `#` comments, so it can be edited
 by hand or shared by a team. A wrong line never stops `pk new`: it is skipped

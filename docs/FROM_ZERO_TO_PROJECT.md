@@ -230,6 +230,39 @@ include(Catch)
 pk_create_test(NAME myproject)
 ```
 
+The test framework is Catch2 unless the project was made with
+`pk new --tests=gtest|doctest|boost|none` or the call says otherwise.
+`pk_create_test` finds the framework's package and includes its CMake module
+itself, so `FRAMEWORK` is all a test needs:
+
+```cmake
+pk_create_test(NAME myproject FRAMEWORK gtest)
+```
+
+| `FRAMEWORK` | Package (deps.json) | Links | CTest tests |
+| :-- | :-- | :-- | :-- |
+| `catch2` (default) | `catch2` | `Catch2::Catch2WithMain` | one per test case (`catch_discover_tests`) |
+| `gtest` | `gtest` | `GTest::gtest_main` | one per test case (`gtest_discover_tests`) |
+| `doctest` | `doctest` | `doctest::doctest`; one source defines `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN` | one per test case (`doctest_discover_tests`) |
+| `boost` | `boost` (header-only) | `Boost::headers`; one source defines `BOOST_TEST_MODULE` and includes `boost/test/included/unit_test.hpp` | one per executable |
+| `none` | none | nothing | one per executable: it passes when `main()` returns 0 |
+
+With MinGW (MSYS2), GoogleTest and doctest executables are one CTest test
+each too, run with the compiler's runtime DLLs first on `PATH`; their
+discovery runs the executable before that `PATH` fix can apply.
+
+A test can include the library's private headers too, from the directories
+(or files) given to `PRIVATE_INCLUDES`, relative to `tests/CMakeLists.txt` or
+the project root:
+
+```cmake
+pk_create_test(NAME myproject PRIVATE_INCLUDES src/myproject)
+```
+
+Only header-only private code, or code built into the static library, links
+from a test: a shared library exports only what is marked
+`MYPROJECT_EXPORT`.
+
 Catch2 comes from `deps.json`, just as all third-party package do. To use
 another one, declare it and use it:
 

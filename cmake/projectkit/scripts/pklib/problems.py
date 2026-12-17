@@ -242,6 +242,13 @@ none: the files were deleted or moved, or the directory it looks in is empty.
 Put a file back, or drop the REQUIRE_ option when the target really has none
 (a header-only library has no sources).""",
                    ("kit:PK.md#output-and-errors",)),
+    "PK507": Entry("fetched archive does not match its pin", """\
+With the fetch package manager, each package's archive is pinned by the
+sha256 in its "fetch" entry in deps.json. The archive downloaded from its
+"url" has another hash: the url points somewhere else now, or the file there
+was replaced. Check the url; when the new archive is the one you want, put
+its hash (the 'actual' one in the message) in deps.json.""",
+                   ("kit:PK_DEP.md#package-managers",)),
     "PK505": Entry("toolchain file missing", """\
 The preset's toolchain file is written by the deps step, and it is gone
 (build/ was cleaned by hand). 'pk fix' installs the dependencies again.""",

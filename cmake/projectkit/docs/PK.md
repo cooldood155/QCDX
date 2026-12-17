@@ -48,7 +48,7 @@ type pk
 | `test`      | turn tests on, build, run ctest (`-R`, `-L`, args after `--`)   |
 | `configure` | deps, then always reconfigure (args after `--` go to CMake)     |
 | `deps`      | Conan install for one build type (args after `--` go to Conan)  |
-| `dep`       | manage `deps.json` and `conan.lock`, see `PK_DEP.md`            |
+| `dep`       | manage `deps.json` and `conan.lock`; `dep switch` the manager   |
 | `install`   | build, then `cmake --install` into `stage/` or `--prefix`       |
 | `stage`     | fresh install into `stage/`, checked like verify, with a report |
 | `rebuild`   | delete the build tree, then build                               |
@@ -70,6 +70,7 @@ type pk
 | `release`   | runs `scripts/release.py` with the given arguments              |
 | `rename`    | runs `scripts/bootstrap.py` with the given arguments            |
 | `std`       | show or set the project's C and C++ standards (`pk std 20 17`)  |
+| `generator` | show or set the project's default CMake generator               |
 | `shell-init`| prints the `pk` function and completion for `~/.bashrc`         |
 
 Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install,
@@ -107,6 +108,71 @@ cannot be run: `run`, `test`, `memcheck` and `sanitize` refuse `-x`.
 with its own remembered options. `analyze`, `memcheck` and `sanitize` use one
 automatically so your normal tree keeps compiling quick.
 
+## Toolchains
+
+Which compiler builds a tree is picked on purpose, not by whatever is first on
+`PATH` or in `CC`:
+
+```bash
+pk build --toolchain=clang        # this tree; it remembers it
+pk build --toolchain=gcc-14       # a versioned one
+pk build --toolchain=/opt/llvm/bin/clang
+pk build --toolchain=auto         # back to detection
+```
+
+`PK_TOOLCHAIN=clang` in `scripts/helpers/pk/pk.conf` is the project's default,
+`pk config set build.toolchain clang` yours (every project). The flag wins,
+then the tree's remembered one, the project's, yours; with none of them,
+detection decides as before (`CC`/`CXX`, the MSYS2 environment, Conan's
+default).
+
+The C++ compiler is the C compiler's sibling (`clang` -> `clang++`, `gcc-14`
+-> `g++-14`, same folder). CMake gets both as `CMAKE_C_COMPILER` and
+`CMAKE_CXX_COMPILER`; Conan gets them through `PK_CC`/`PK_CXX`, which the
+native profile reads (it detects that compiler's version and sets
+`tools.build:compiler_executables`), and they're part of the dependency
+checksum, so switching reinstalls the dependencies for the new compiler. A
+tree that changes compiler configures from scratch. The banner and
+`pk status` show it; `pk doctor` checks your default.
+
+Projects made before QCDX 0.4.0 need the native profile's `PK_CC` lines for
+Conan to follow (copy them from QCDX's `template/profiles/native`); on the
+fetch and system managers it works without them.
+
+## Generators
+
+CMake is always the meta build system; the generator is the build system it
+writes for. The project's default is the `base` preset's `"generator"` in
+`CMakePresets.json`; `-G` picks another for one build tree:
+
+```bash
+pk generator                    # the default, and each tree's
+pk generator "Unix Makefiles"   # change the default (aliases: make, mingw, msys, multi, nmake, xcode, vs)
+pk build -G multi               # this tree only; it remembers it
+pk new rocket --generator=make  # from the start
+```
+
+A tree that changes generator is configured from scratch (`--fresh`). The
+banner and `pk status` show a tree's generator when it isn't Ninja, and
+`pk doctor` asks for that generator's tool (`ninja`, `make`,
+`mingw32-make` ...) instead of Ninja.
+
+A multi-config generator (Ninja Multi-Config, Visual Studio, Xcode) still
+gets one tree per build type: pk sets `CMAKE_CONFIGURATION_TYPES` to that one
+type and passes `--config` to the build and install and `-C` to ctest, and the
+kit builds into `bin/` and `lib/` with no `<config>/` folder. So `run`,
+`test`, `install` and `stage` work the same with every generator.
+
+Conan builds the dependencies with the project's generator when it's
+single-config, and with Ninja otherwise, so its output stays one folder per
+build type where the presets look for it (`pk generator` sets every
+profile's `tools.cmake.cmaketoolchain:generator`).
+
+Built and tested so far: Ninja, Unix Makefiles and Ninja Multi-Config. MinGW
+and MSYS Makefiles go through the same code as Unix Makefiles. NMake, Visual
+Studio and Xcode are accepted but untested: they need MSVC or Xcode support
+first. `pk verify` uses the project's default generator.
+
 ## Standards
 
 The project's C and C++ standards live in two places that `pk std` keeps the
@@ -134,6 +200,9 @@ Dependencies are built with the default profile's standard (Conan's
 Conan Center has prebuilt binaries for those, and Conan only checks plain
 `compiler.cstd` against the compiler, so GCC 13 builds a C23 project
 (CMake passes `-std=c2x`).
+
+On the `fetch` and `system` package managers there is no Conan toolchain, and
+`pk_project_setup()`'s standards are the ones CMake uses.
 
 A project made with QCDX 0.3.x or older has no `profiles/standards`: its
 profiles set the standards themselves, for the dependencies too. `pk std` shows them, and

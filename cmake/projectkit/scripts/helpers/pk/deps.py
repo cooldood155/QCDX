@@ -35,7 +35,9 @@ SCHEMA = 1
 KINDS = ("requires", "test", "tool")
 TRAITS = ("headers", "libs", "run", "visible", "transitive_headers",
           "transitive_libs", "force", "override")
-ENTRY_KEYS = ("ref", "kind", "options", "traits", "cmake", "notes")
+ENTRY_KEYS = ("ref", "kind", "options", "traits", "cmake", "fetch", "notes")
+MANAGERS = ("conan", "fetch", "system")
+FETCH_KEYS = ("git", "tag", "url", "sha256", "module_path")
 CMAKE_KEYS = ("package", "version", "components", "targets", "extra_targets")
 NAME_RE = re.compile(r"^[a-z0-9_][a-z0-9_.+-]*$")
 REF_RE = re.compile(r"^([a-z0-9_][a-z0-9_.+-]*)/(\S(?:.*\S)?)$")
@@ -187,7 +189,11 @@ class Repo:
                                   if k in clean["cmake"]}
             ordered[name] = clean
 
-        text = _dump_json({"schema": SCHEMA, "packages": ordered}) + "\n"
+        top = {"schema": SCHEMA}
+        if data.get("manager", "conan") != "conan":
+            top["manager"] = data["manager"]
+        top["packages"] = ordered
+        text = _dump_json(top) + "\n"
         if self.dry_run:
             info("would write deps.json:")
             for line in text.splitlines():
@@ -446,6 +452,8 @@ def validate_manifest(data):
 
     if data.get("schema") != SCHEMA:
         errors.append("'schema' must be {}".format(SCHEMA))
+    if data.get("manager", "conan") not in MANAGERS:
+        errors.append("'manager' must be one of {}".format(", ".join(MANAGERS)))
     packages = data.get("packages")
     if not isinstance(packages, dict):
         return errors + ["'packages' must be an object"]
@@ -463,6 +471,11 @@ def validate_manifest(data):
             if key not in ENTRY_KEYS:
                 errors.append("{}: unknown key '{}' (known: {})".format(
                     where, key, ", ".join(ENTRY_KEYS)))
+        fetch = entry.get("fetch")
+        if fetch is not None:
+            if not isinstance(fetch, dict) or any(k not in FETCH_KEYS or not isinstance(v, str)
+                                                  for k, v in fetch.items()):
+                errors.append("{}: 'fetch' is an object of strings: {}".format(where, ", ".join(FETCH_KEYS)))
 
         ref = entry.get("ref")
         match = REF_RE.match(ref) if isinstance(ref, str) else None
@@ -1488,6 +1501,8 @@ pk dep - manage third-party packages (deps.json + conan.lock)
   pk dep why <name>                    who pulls a package in, who uses it
   pk dep tree [<target>...]            per-target dependency trees
   pk dep tree --packages               the Conan graph on its own
+  pk dep switch conan|fetch|system     where packages come from ("manager");
+                                       the commands above need Conan
 
 Common flags: -n/--dry-run, --profile NAME (repeatable, default native)
 Details: pk dep <command> --help, cmake/projectkit/docs/PK_DEP.md

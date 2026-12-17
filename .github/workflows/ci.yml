@@ -65,8 +65,8 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install --disable-pip-version-check pytest
-      - run: python -m pytest -q
+      - run: python -m pip install --disable-pip-version-check pytest pytest-xdist
+      - run: python -m pytest -q -n auto
 
   dist:
     runs-on: ubuntu-24.04
@@ -192,6 +192,20 @@ jobs:
             echo "::warning::building changed tracked files:"
             echo "$changed"
           fi
+
+      # The other package managers, test frameworks, generators: no Conan
+      # anywhere in these, so they also show a project builds without it.
+      - name: pk new --deps=none / fetch, other test frameworks and generators
+        run: |
+          set -euo pipefail
+          cd "$HOME/qcdx-smoke"
+          pk new bare --deps=none --no-git --license=MIT
+          (cd bare && pk test && pk stage)
+          if [ "$RUNNER_OS" != Windows ]; then (cd bare && pk build -G make --no-tests && pk run); fi
+          pk new nova --deps=fetch --tests=gtest --no-git --license=MIT
+          (cd nova && pk test && pk build -G multi && pk run)
+          pk new dove --deps=fetch --tests=doctest --no-git --license=MIT
+          (cd dove && pk test release)
 
       - name: pk.pyz new
         run: |

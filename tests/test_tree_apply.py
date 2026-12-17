@@ -9,8 +9,8 @@ import sys
 from conftest import ROOT, requires_git
 
 MINIMAL_ROOT = sorted([".clang-format", ".clang-tidy", ".gitattributes", ".github", ".gitignore", ".pk",
-                       "CMakeLists.txt", "CMakePresets.json", "README.md", "apps", "conan.lock", "conanfile.py",
-                       "deps.json", "include", "src", "tests"])
+                       "AGENTS.md", "CMakeLists.txt", "CMakePresets.json", "README.md", "apps", "conan.lock",
+                       "conanfile.py", "deps.json", "include", "src", "tests"])
 
 
 def project_pk(project, *args, scripts="scripts", env_dir=None):

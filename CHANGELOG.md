@@ -33,8 +33,69 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
 ### Added
 
+- Fetch cache: the fetch manager downloads each package once per pin into
+  `~/.pk/fetch/` and every tree and project reuses it (with ccache, its
+  compiled files too). `PK_FETCH_CACHE` moves it, `PK_FETCH_CACHE=OFF` keeps
+  each tree's own copy.
+- QCDX's tests run in parallel (`python -m pytest -n auto`, pytest-xdist, in
+  CI too); the ones that build projects are marked `slow`.
+- `pk new` with no name, on a terminal, asks for the name and every choice
+  (tree, package manager, test framework, generator, standards, license,
+  description), numbered, with your `pk config` defaults as what Enter keeps.
+  Without a terminal a missing name is still an error, so scripts and CI
+  never wait for an answer.
+- `AGENTS.md` in every new project: the rules, commands, error workflow and
+  conventions an AI agent (or a new contributor) needs to work on it through
+  `pk`. QCDX has its own for work on QCDX.
+- Toolchains: `pk build --toolchain=NAME` (gcc, clang, gcc-14, a path, or
+  auto) builds a tree with that compiler instead of the one `PATH`, `CC` or
+  the MSYS2 environment would give, and the tree remembers it.
+  `PK_TOOLCHAIN` in pk.conf is the project's default, `build.toolchain` in
+  `pk config` yours. Conan follows it through the native profile (`PK_CC`,
+  `PK_CXX`), and the dependencies reinstall when it changes. `pk status`
+  shows each tree's compiler.
+- Test frameworks: `pk_create_test(... FRAMEWORK catch2|gtest|doctest|boost|none)`
+  and `pk new --tests=FRAMEWORK` (`new.tests` in `pk config`). pk_create_test
+  finds the framework's package and includes its CMake module itself; each
+  framework discovers its test cases its own way (Boost.Test and `none`, plain
+  executables passing when `main()` returns 0, are one CTest test each). `pk
+  new` writes the framework's deps.json entry and a sample test. Tested with
+  every framework on the system and fetch managers.
+- `pk new --deps=none`: no package at all (the system manager, no CMake pin,
+  plain tests unless `--tests` says otherwise); builds, tests and stages with
+  only CMake, Ninja, Python and a compiler.
+- `pk build` locks a deps.json package `conan.lock` doesn't pin yet (`pk dep
+  lock`) before installing, instead of failing on the lock.
+- `pk_create_test(... PRIVATE_INCLUDES <dir-or-file>...)`: tests can include
+  the library's private headers. Each path is a directory, or a file meaning
+  its directory, relative to the calling `CMakeLists.txt` or the project
+  root; one that doesn't exist stops the configure and says where it looked.
+- Generators: `pk build -G NAME` (`--generator`) builds a tree with another
+  CMake generator, remembered per tree; `pk generator NAME` changes the
+  project's default (the base preset, and the generator Conan builds the
+  dependencies with); `pk new --generator=NAME` and `new.generator` in
+  `pk config`. Aliases: make, mingw, msys, nmake, multi, xcode, vs.
+  Multi-config generators get one build type per tree
+  (`CMAKE_CONFIGURATION_TYPES`, `--config`, `ctest -C`) and build into `bin/`
+  and `lib/` like the others, so `run`, `test`, `install` and `stage` don't
+  change. Tested: Ninja, Unix Makefiles, Ninja Multi-Config. `pk status`, the
+  banner and `pk doctor` know a tree's generator; make's progress lines stay
+  quiet like ninja's.
+- Package managers: `deps.json`'s `"manager"` is `conan` (the default),
+  `fetch` or `system`. `fetch` has CMake download each package's source while
+  configuring (FetchContent), pinned by the git tag or the archive's sha256 in
+  its new `"fetch"` entry; `system` finds what the system has. The same
+  `"cmake"` section is found and linked either way, so `CMakeLists.txt` doesn't
+  change. `pk new --deps=MANAGER`, `pk config set new.deps MANAGER`, and
+  `pk dep switch MANAGER` to move a project (it fills in the `"fetch"` entries
+  QCDX knows and adds or drops the native presets' Conan toolchain). Neither
+  needs Conan installed. Cross builds, `verify`, `package`, `release` and the
+  other `pk dep` commands still need Conan and say so (PK301). A fetched
+  archive that doesn't match its sha256 stops the configure (PK507).
 - `pk std`: shows the project's C and C++ standards and changes them
   (`pk std 20 17`, `pk std --c=11`, `-n` to see what would change). They now
   live in `profiles/standards`, a Conan profile every other profile includes,
@@ -399,7 +460,8 @@ with a global `pk` command that creates projects and works inside them.
   `ci.yml`, then publishes the tested files to PyPI (trusted publishing) and
   GitHub Releases, with `SHA256SUMS` and provenance attestations.
 
-[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.4.0
 [0.3.1]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.1
 [0.3.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.2.0

@@ -14,16 +14,18 @@ import sys
 import tempfile
 import types
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from . import config, errors, registry, resources
 from .layout import tree_part
 
 TEMPLATE_NAME = "qcdx"
+MANAGERS = ("conan", "fetch", "system", "none")
 TEMPLATE_DESCRIPTION = "Template project built on ProjectKit"
 
 USAGE = """\
 usage: pk new NAME [DIR] [flag...]
+       pk new                  on a terminal: asks for the name and every choice
 
 Creates DIR (default ./NAME) with a library, an application, tests and a
 build-time tool, all named NAME, that configures and builds right away.
@@ -38,6 +40,15 @@ build-time tool, all named NAME, that configures and builds right away.
   --tree=NAME|FILE      where each part goes: classic (default), minimal, one of
                         yours in ~/.pk/trees, or a tree file ('pk tree --help')
   --omit=PART,...       leave parts out, e.g. --omit=tools,clangd,pre-commit
+  --deps=MANAGER        where dependencies come from: conan (default), fetch
+                        (CMake downloads their sources), system (what the
+                        system has), or none (system, no packages, and plain
+                        tests unless --tests says otherwise); 'pk dep switch'
+                        changes it later
+  --tests=FRAMEWORK     catch2 (default), gtest, doctest, boost (Boost.Test), or
+                        none (plain executables, no test package at all)
+  --generator=NAME      CMake generator: Ninja (default), "Unix Makefiles",
+                        "Ninja Multi-Config", ... or make, mingw, msys, multi
   --cxx-std=N           C++ standard: 17, 20, 23 (default) or 26
   --c-std=N             C standard: 99, 11, 17 or 23 (default)
   --no-git, --git       skip (or make) the git repository and first commit
@@ -115,6 +126,20 @@ def kit_names() -> types.SimpleNamespace:
     return types.SimpleNamespace(**namespace)
 
 
+def kit_module(name: str) -> types.SimpleNamespace:
+    """One of the kit's own stand-alone modules (pklib/<name>.py)."""
+    source = resources.kit_root()
+    for part in ("cmake", "projectkit", "scripts", "pklib", f"{name}.py"):
+        source = source / part
+    namespace = {"__name__": f"pklib_{name}"}
+    exec(compile(source.read_text(encoding="utf-8"), f"pklib/{name}.py", "exec"), namespace)
+    return types.SimpleNamespace(**namespace)
+
+
+def kit_generators() -> types.SimpleNamespace:
+    return kit_module("generators")
+
+
 def resolve_tree(spec: str, omit: List[str]):
     """The tree a new project gets, checked before anything is created."""
     kit_tree = resources.kit_tree()
@@ -170,9 +195,35 @@ def set_standards(target: Path, cxx: str, c: str) -> None:
         raise NewError("setting the standards failed (output above)")
 
 
+def project_pk(target: Path, args: List[str], what: str) -> None:
+    """Runs the new project's own pk.py (wherever the tree put it)."""
+    script = tree_part(target, "scripts", "scripts") / "pk.py"
+    env = dict(os.environ, PK_REPO_ROOT=str(target), PK_SELF_NAME="pk", NO_COLOR="1")
+    result = subprocess.run([sys.executable, str(script), *args], cwd=str(target), env=env,
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise NewError(f"setting {what} failed (output above)")
+
+
+def drop_tool_pins(target: Path) -> None:
+    """--deps=none: no 'kind: tool' packages either (the CMake pin is Conan's)."""
+    import json
+
+    path = target / "deps.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["packages"] = {name: entry for name, entry in data.get("packages", {}).items()
+                        if entry.get("kind") != "tool"}
+    write_lf(path, json.dumps(data, indent=2) + "\n")
+
+
+def set_manager(target: Path, manager: str) -> None:
+    project_pk(target, ["dep", "switch", manager], "the package manager")
+
+
 def create(name: str, directory: Optional[str], description: str, version: str, author: str, url: str,
            license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
-           cxx_std: str = "", c_std: str = "") -> Path:
+           cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "", tests: str = "") -> Path:
     names = kit_names()
     if names.problem(name):
         raise NewError(names.problem(name))
@@ -182,6 +233,16 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
                                   ("c-std", c_std, ("99", "11", "17", "23"))):
         if value and value not in choices:
             raise NewError(f"--{label} is one of {', '.join(choices)}, not '{value}'")
+    if deps and deps not in MANAGERS:
+        raise NewError(f"--deps is one of {', '.join(MANAGERS)}, not '{deps}'")
+    frameworks = kit_module("frameworks")
+    if tests and tests not in frameworks.FRAMEWORKS:
+        raise NewError(f"--tests is one of {', '.join(frameworks.FRAMEWORKS)}, not '{tests}'")
+    if generator:
+        known = kit_generators()
+        if not known.resolve(generator):
+            raise NewError(f"--generator: unknown generator '{generator}': {', '.join(known.known())}, or "
+                           "make, mingw, msys, multi, nmake, xcode, vs")
 
     for label, value in (("description", description), ("author", author), ("url", url),
                          ("license", license_id)):
@@ -233,6 +294,14 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     write_lf(state, STATE.format(url=resources.UPSTREAM_URL, branch=resources.UPSTREAM_BRANCH,
                                  commit=resources.commit()))
 
+    if deps == "none":
+        tests = tests or "none"
+    if tests and tests != frameworks.DEFAULT:
+        frameworks.apply(str(target), name, tests)
+        print(f"  tests: {tests}")
+    if deps == "none":
+        drop_tool_pins(target)
+
     if name != TEMPLATE_NAME and names.kit_uses(name, str(target / "cmake" / "projectkit")):
         print(f"  note: the kit uses '{name}' as its own word, 'pk rename' away from it needs --allow-ambiguous")
 
@@ -245,6 +314,14 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     if (cxx_std and cxx_std != "23") or (c_std and c_std != "23"):
         set_standards(target, cxx_std, c_std)
         print(f"  standards: C++{cxx_std or '23'}, C{c_std or '23'}")
+
+    if deps and deps != "conan":
+        set_manager(target, "system" if deps == "none" else deps)
+        print(f"  dependencies: {deps}")
+
+    if generator and generator.lower() != "ninja":
+        project_pk(target, ["generator", generator], "the generator")
+        print(f"  generator: {generator}")
 
     if use_git:
         init_git(target, name)
@@ -279,11 +356,72 @@ def init_git(target: Path, name: str) -> None:
               "then commit)")
 
 
+QUESTIONS = (
+    # key, question, choices (empty: free text)
+    ("tree", "tree (where each part goes)", ("classic", "minimal")),
+    ("deps", "package manager", ("conan", "fetch", "system", "none")),
+    ("tests", "test framework", ("catch2", "gtest", "doctest", "boost", "none")),
+    ("generator", "generator", ("Ninja", "Unix Makefiles", "Ninja Multi-Config")),
+    ("cxx-std", "C++ standard", ("23", "17", "20", "26")),
+    ("c-std", "C standard", ("23", "99", "11", "17")),
+    ("license", "license (SPDX id, empty for none)", ()),
+    ("description", "one-line description", ()),
+)
+
+
+def interactive() -> bool:
+    return os.environ.get("PK_INTERACTIVE") == "1" or (sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def ask(question: str, default: str, choices=()) -> str:
+    """One question; Enter keeps the default, a choice can be its number."""
+    shown = f" [{default}]" if default else ""
+    if choices:
+        print(f"{question}:")
+        for index, choice in enumerate(choices, 1):
+            print(f"  {index}. {choice}{'  (default)' if choice == default else ''}")
+    while True:
+        try:
+            answer = input(f"{question}{shown}: " if not choices else f"choose 1-{len(choices)}{shown}: ").strip()
+        except EOFError:
+            answer = ""
+        if not answer:
+            return default
+        if choices and answer.isdigit() and 1 <= int(answer) <= len(choices):
+            return choices[int(answer) - 1]
+        if not choices or answer in choices or answer.lower() in (c.lower() for c in choices):
+            return next((c for c in choices if c.lower() == answer.lower()), answer)
+        print(f"  '{answer}' is not one of: {', '.join(choices)}")
+
+
+def wizard(options: Dict[str, str]) -> Optional[str]:
+    """'pk new' with no NAME, on a terminal: asks for everything, with your
+    ~/.pk/config defaults (and the flags given) as the answers Enter keeps."""
+    print("pk new: a new C/C++ project. Enter keeps the [default]; 'pk new --help' has every flag.\n")
+    names = kit_names()
+    while True:
+        try:
+            name = input("project name ([a-z][a-z0-9_]+): ").strip()
+        except EOFError:
+            return None
+        problem = names.problem(name) if name else "a name is needed"
+        if not problem:
+            break
+        print(f"  {problem}")
+    for key, question, choices in QUESTIONS:
+        default = options.get(key, "")
+        if not default and choices:
+            default = choices[0]
+        options[key] = ask(question, default, choices)
+        print()
+    return name
+
+
 def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
     options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
-               "cxx-std": "", "c-std": ""}
+               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": ""}
     omit: List[str] = []
     use_git, force = True, False
 
@@ -332,15 +470,19 @@ def main(argv: List[str]) -> int:
         else:
             errors.report("PK106", f"pk new: unexpected argument {arg}", fixes=["pk new NAME [DIR] [flag...]"])
             return 2
+    if not name and interactive():
+        name = wizard(options) or ""
     if not name:
         errors.report("PK106", "pk new: missing NAME", fixes=["pk new NAME [DIR] [flag...]",
-                                                            "pk new --help    (every option)"])
+                                                            "pk new --help    (every option)",
+                                                            "pk new    (on a terminal: asks for everything)"])
         return 2
     url = options["url"].replace("{name}", name)
     try:
         target = create(name, directory, options["description"], options["version"], options["author"],
                         url, options["license"], use_git, force, options["tree"], omit,
-                        options["cxx-std"], options["c-std"])
+                        options["cxx-std"], options["c-std"], options["deps"], options["generator"],
+                        options["tests"])
     except NewError as error:
         errors.report("PK904", f"pk new: {error}")
         return 1

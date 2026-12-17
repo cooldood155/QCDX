@@ -1,8 +1,14 @@
 include_guard(GLOBAL)
 
-# deps.json is the source for third-party packages. Conan reads it in
-# conanfile.py (what to install), this module reads it (what to find and link),
-# and 'pk dep' edits it.
+# deps.json is the source for third-party packages. Its "manager" says where
+# they come from:
+#
+#   conan   (default) Conan installs them first, conanfile.py reads deps.json
+#   fetch   this module downloads each one's source while configuring
+#           (FetchContent), from the package's "fetch" entry
+#   system  find_package() finds what the system has; nothing is downloaded
+#
+# This module reads it (what to find and link), and 'pk dep' edits it.
 #
 #   pk_deps_find(<name>...)       # find_package() exactly following deps.json
 #   pk_deps_link(TARGETS <t>... ROLE <r> [PUBLIC <n>...] [PRIVATE <n>...]
@@ -17,6 +23,7 @@ include_guard(GLOBAL)
 # Schema and rules documented at: cmake/projectkit/docs/PK_DEP.md.
 
 set(PK_DEPS_KINDS requires test tool)
+set(PK_DEPS_MANAGERS conan fetch system)
 
 function(_pk_json_quote OUT_VAR value)
   string(REPLACE "\\" "\\\\" value "${value}")
@@ -76,6 +83,7 @@ function(_pk_deps_load)
   endif()
   pk_set_state(DEPS_MANIFEST "${manifest}")
   pk_set_state(DEPS_NAMES "")
+  pk_set_state(DEPS_MANAGER conan)
 
   cmake_language(DEFER DIRECTORY "${PROJECT_SOURCE_DIR}"
     CALL _pk_deps_write_report "${PROJECT_NAME}")
@@ -95,6 +103,13 @@ function(_pk_deps_load)
   if(NOT schema EQUAL 1)
     message(FATAL_ERROR "${manifest}: unsupported schema '${schema}', expected 1.")
   endif()
+
+  _pk_json_get(manager "${json}" "conan" manager)
+  if(NOT manager IN_LIST PK_DEPS_MANAGERS)
+    string(JOIN ", " managers ${PK_DEPS_MANAGERS})
+    message(FATAL_ERROR "${manifest}: 'manager' is '${manager}', expected one of: ${managers}.")
+  endif()
+  pk_set_state(DEPS_MANAGER "${manager}")
 
   string(JSON count ERROR_VARIABLE err LENGTH "${json}" packages)
   if(err)
@@ -167,6 +182,30 @@ function(_pk_deps_load)
       _pk_json_get(transitive_headers "${json}" "OFF"
         packages "${name}" traits transitive_headers)
 
+      _pk_json_get(fetch_git "${json}" "" packages "${name}" fetch git)
+      _pk_json_get(fetch_tag "${json}" "" packages "${name}" fetch tag)
+      _pk_json_get(fetch_url "${json}" "" packages "${name}" fetch url)
+      _pk_json_get(fetch_sha256 "${json}" "" packages "${name}" fetch sha256)
+      _pk_json_get(fetch_module_path "${json}" "" packages "${name}" fetch module_path)
+      if(manager STREQUAL "fetch" AND NOT kind STREQUAL "tool" AND NOT pkg STREQUAL "")
+        if(fetch_git STREQUAL "" AND fetch_url STREQUAL "")
+          _pk_deps_fail("${name}" "the fetch manager needs a 'fetch' entry: "
+            "{\"git\": URL, \"tag\": TAG} or {\"url\": URL, \"sha256\": HASH} "
+            "('pk dep switch fetch' fills in the ones QCDX knows).")
+        endif()
+        if(NOT fetch_git STREQUAL "" AND fetch_tag STREQUAL "")
+          _pk_deps_fail("${name}" "'fetch' with 'git' needs a 'tag' (or a commit) to pin it.")
+        endif()
+        if(NOT fetch_url STREQUAL "" AND NOT fetch_sha256 MATCHES "^[0-9a-fA-F]+$")
+          _pk_deps_fail("${name}" "'fetch' with 'url' needs its 'sha256' to pin it.")
+        endif()
+      endif()
+      pk_set_state(DEPS_${name}_FETCH_GIT "${fetch_git}")
+      pk_set_state(DEPS_${name}_FETCH_TAG "${fetch_tag}")
+      pk_set_state(DEPS_${name}_FETCH_URL "${fetch_url}")
+      pk_set_state(DEPS_${name}_FETCH_SHA256 "${fetch_sha256}")
+      pk_set_state(DEPS_${name}_FETCH_MODULE_PATH "${fetch_module_path}")
+
       pk_set_state(DEPS_${name}_REF "${ref}")
       pk_set_state(DEPS_${name}_KIND "${kind}")
       pk_set_state(DEPS_${name}_PACKAGE "${pkg}")
@@ -201,6 +240,83 @@ function(_pk_deps_require name)
   endif()
 endfunction()
 
+# Where the fetch manager keeps sources, shared by every build tree and
+# project: PK_FETCH_CACHE (cache variable or environment), else
+# $PK_HOME/fetch, else ~/.pk/fetch. OFF keeps them in each build tree.
+function(_pk_fetch_cache OUT_VAR)
+  if(DEFINED PK_FETCH_CACHE)
+    set(root "${PK_FETCH_CACHE}")
+  elseif(DEFINED ENV{PK_FETCH_CACHE})
+    set(root "$ENV{PK_FETCH_CACHE}")
+  elseif(DEFINED ENV{PK_HOME})
+    set(root "$ENV{PK_HOME}/fetch")
+  elseif(DEFINED ENV{USERPROFILE} AND CMAKE_HOST_WIN32)
+    set(root "$ENV{USERPROFILE}/.pk/fetch")
+  else()
+    set(root "$ENV{HOME}/.pk/fetch")
+  endif()
+  if(root MATCHES "^(OFF|off|0|FALSE|false|NO|no)$")
+    set(root "")
+  endif()
+  file(TO_CMAKE_PATH "${root}" root)
+  set(${OUT_VAR} "${root}" PARENT_SCOPE)
+endfunction()
+
+# The fetch manager: downloads the package's source and adds it to the build.
+# The source is downloaded once per pin (git tag or sha256) into the fetch
+# cache and reused by every tree and project after that; a lock keeps two
+# configures from filling the same folder at once, and a folder is only used
+# once it was filled completely. OVERRIDE_FIND_PACKAGE makes the
+# find_package() after it find these targets; SYSTEM keeps the package's own
+# headers out of the project's warnings, EXCLUDE_FROM_ALL builds only what
+# the project links.
+function(_pk_deps_fetch name pkg)
+  pk_get_state(DEPS_${name}_FETCH_GIT git)
+  pk_get_state(DEPS_${name}_FETCH_TAG tag)
+  pk_get_state(DEPS_${name}_FETCH_URL url)
+  pk_get_state(DEPS_${name}_FETCH_SHA256 sha256)
+  pk_get_state(DEPS_${name}_FETCH_MODULE_PATH module_path)
+
+  string(TOLOWER "${pkg}" content)
+  include(FetchContent)
+  if(NOT git STREQUAL "")
+    set(source GIT_REPOSITORY "${git}" GIT_TAG "${tag}" GIT_SHALLOW TRUE GIT_PROGRESS FALSE
+      GIT_CONFIG advice.detachedHead=false)
+  else()
+    set(source URL "${url}" URL_HASH "SHA256=${sha256}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  endif()
+  _pk_fetch_cache(cache_root)
+  if(cache_root STREQUAL "")
+    FetchContent_Declare(${content} ${source} SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+    FetchContent_MakeAvailable(${content})
+  else()
+    if(NOT git STREQUAL "")
+      set(pin "${tag}")
+    else()
+      string(SUBSTRING "${sha256}" 0 16 pin)
+    endif()
+    string(MAKE_C_IDENTIFIER "${content}-${pin}" key)
+    set(cache "${cache_root}/${key}")
+    file(MAKE_DIRECTORY "${cache_root}")
+    file(LOCK "${cache_root}/${key}.lock" GUARD FUNCTION TIMEOUT 900)
+    string(TOUPPER "${content}" content_upper)
+    if(EXISTS "${cache}/.pk-fetched")
+      set(FETCHCONTENT_SOURCE_DIR_${content_upper} "${cache}")
+      FetchContent_Declare(${content} ${source} SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+    else()
+      file(REMOVE_RECURSE "${cache}")
+      FetchContent_Declare(${content} ${source} SOURCE_DIR "${cache}" SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+    endif()
+    FetchContent_MakeAvailable(${content})
+    file(TOUCH "${cache}/.pk-fetched")
+  endif()
+
+  if(NOT module_path STREQUAL "")
+    list(APPEND CMAKE_MODULE_PATH "${${content}_SOURCE_DIR}/${module_path}")
+    set(CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH}" PARENT_SCOPE)
+  endif()
+endfunction()
+
 # find_package() for manifest packages within the calling dir. Imported targets
 # are directory scoped.
 function(pk_deps_find)
@@ -230,6 +346,11 @@ function(pk_deps_find)
     endforeach()
     if(NOT missing)
       continue()
+    endif()
+
+    pk_get_state(DEPS_MANAGER manager)
+    if(manager STREQUAL "fetch")
+      _pk_deps_fetch("${name}" "${pkg}")
     endif()
 
     set(find_args ${pkg})

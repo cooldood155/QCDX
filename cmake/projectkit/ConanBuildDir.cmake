@@ -1,5 +1,24 @@
 include_guard(GLOBAL)
 
+# The package manager deps.json names ("manager"), read before project():
+# only Conan has output this module must find.
+function(pk_deps_manager OUT_VAR)
+  if(DEFINED PK_DEPS_MANIFEST)
+    set(manifest "${PK_DEPS_MANIFEST}")
+  else()
+    set(manifest "${CMAKE_SOURCE_DIR}/deps.json")
+  endif()
+  set(manager conan)
+  if(EXISTS "${manifest}")
+    file(READ "${manifest}" json)
+    string(JSON value ERROR_VARIABLE err GET "${json}" manager)
+    if(NOT err)
+      set(manager "${value}")
+    endif()
+  endif()
+  set(${OUT_VAR} "${manager}" PARENT_SCOPE)
+endfunction()
+
 function(pk_require_conan_build_dir)
   set(one_value_args OUT_BUILD_TYPE OUT_DIR OUT_TOOLCHAIN)
   cmake_parse_arguments(ARG "" "${one_value_args}" "" ${ARGN})
@@ -28,6 +47,21 @@ function(pk_require_conan_build_dir)
   endif()
 
   string(TOLOWER "${build_type}" build_type_lower)
+
+  pk_deps_manager(manager)
+  if(NOT manager STREQUAL "conan")
+    message(STATUS "ProjectKit: '${build_type}', dependencies from '${manager}' (deps.json)")
+    if(ARG_OUT_BUILD_TYPE)
+      set(${ARG_OUT_BUILD_TYPE} "${build_type}" PARENT_SCOPE)
+    endif()
+    if(ARG_OUT_DIR)
+      set(${ARG_OUT_DIR} "${CMAKE_BINARY_DIR}" PARENT_SCOPE)
+    endif()
+    if(ARG_OUT_TOOLCHAIN)
+      set(${ARG_OUT_TOOLCHAIN} "" PARENT_SCOPE)
+    endif()
+    return()
+  endif()
 
   if(CMAKE_TOOLCHAIN_FILE)
     cmake_path(ABSOLUTE_PATH CMAKE_TOOLCHAIN_FILE

@@ -9,7 +9,7 @@ import pytest
 
 from conftest import ROOT, requires_cmake
 
-pytestmark = requires_cmake
+pytestmark = [requires_cmake, pytest.mark.slow]
 
 KIT = (ROOT / "cmake" / "projectkit").as_posix()
 
@@ -131,3 +131,55 @@ def test_app_rc_file_must_exist(build, tmp_path):
     code, out = configure(tmp_path, body, {"apps/demo/main.c": MAIN})
     assert code != 0
     assert "'RC_FILE' for 'demo' does not exist" in " ".join(out.split())
+
+
+# pk_create_test PRIVATE_INCLUDES: a test reaches the library's private
+# headers, by directory (from the project root) or by file (from tests/)
+@pytest.mark.parametrize("include", ["src/probe", "../src/probe/detail.hpp"])
+def test_private_includes(tmp_path, include):
+    root = tmp_path / "probe"
+    files = {
+        "CMakeLists.txt": HEADER.replace("project(kitprobe VERSION 1.2.3 LANGUAGES C)",
+                                         "project(probe VERSION 1.2.3 LANGUAGES C CXX)")
+        .replace("pk_project_setup(C_STANDARD 11)", "pk_project_setup(CXX_STANDARD 17 C_STANDARD 11)")
+        + "pk_create_library(NAME probe)\n"
+          "add_library(fake_catch INTERFACE)\nadd_library(Catch2::Catch2WithMain ALIAS fake_catch)\n"
+          "function(catch_discover_tests)\nendfunction()\n"
+          "enable_testing()\nadd_subdirectory(tests)\n",
+        "include/probe/probe.hpp": "#pragma once\nint probe_answer();\n",
+        "src/probe/probe.cpp": ('#include "probe/probe.hpp"\n#include "detail.hpp"\n'
+                                "int probe_answer() { return detail(); }\n"),
+        "src/probe/detail.hpp": "#pragma once\ninline int detail() { return 42; }\n",
+        "tests/CMakeLists.txt": f"pk_create_test(NAME probe PRIVATE_INCLUDES {include} NO_VALGRIND)\n",
+        "tests/probe/tests_probe.cpp": '#include "detail.hpp"\nint main() { return detail() == 42 ? 0 : 1; }\n',
+    }
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    build = tmp_path / "build"
+    configure = subprocess.run(["cmake", "-S", str(root), "-B", str(build), "-DCMAKE_BUILD_TYPE=Debug"],
+                               capture_output=True, text=True)
+    assert configure.returncode == 0, configure.stdout + configure.stderr
+    built = subprocess.run(["cmake", "--build", str(build), "--target", "probe_tests"],
+                           capture_output=True, text=True)
+    assert built.returncode == 0, built.stdout + built.stderr
+
+
+# A PRIVATE_INCLUDES path that doesn't exist stops the configure and says where it looked
+def test_private_includes_missing(tmp_path):
+    root = tmp_path / "probe"
+    (root / "tests" / "probe").mkdir(parents=True)
+    (root / "include" / "probe").mkdir(parents=True)
+    (root / "src" / "probe").mkdir(parents=True)
+    (root / "include" / "probe" / "probe.hpp").write_text("#pragma once\n", encoding="utf-8")
+    (root / "src" / "probe" / "probe.cpp").write_text('#include "probe/probe.hpp"\n', encoding="utf-8")
+    (root / "tests" / "probe" / "t.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    (root / "CMakeLists.txt").write_text(
+        HEADER.replace("LANGUAGES C)", "LANGUAGES C CXX)").replace("project(kitprobe", "project(probe")
+        + "pk_create_library(NAME probe)\nfunction(catch_discover_tests)\nendfunction()\n"
+          "add_library(Catch2::Catch2WithMain INTERFACE IMPORTED)\n"
+          "pk_create_test(NAME probe SOURCE_DIR tests/probe PRIVATE_INCLUDES nowhere)\n", encoding="utf-8")
+    result = subprocess.run(["cmake", "-S", str(root), "-B", str(tmp_path / "build"), "-DCMAKE_BUILD_TYPE=Debug"],
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "'nowhere' is not a directory or file" in " ".join((result.stdout + result.stderr).split())

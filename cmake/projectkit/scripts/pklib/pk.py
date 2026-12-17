@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime
 import glob
+import json
 import os
 import re
 import subprocess
@@ -30,7 +31,7 @@ import zlib
 from functools import lru_cache
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import problems, readers, standards, targets
+from . import generators, managers, problems, readers, standards, targets, toolchains
 from . import tree as pktree
 from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
                      have, host_arch, host_platform, lines, load_conf, native_path, out, output, remove,
@@ -67,14 +68,15 @@ COMMANDS = (
     ("project and shell", "tree", "", "layout", "show, check, draw or change where each part of the project lives"),
     ("project and shell", "rename", "", "bootstrap", "rename a project made from the template"),
     ("project and shell", "std", "", "standard", "show or set the project's C and C++ standards"),
+    ("project and shell", "generator", "gen", "", "show or set the project's default CMake generator"),
     ("project and shell", "help", "", "", "show help ('help <command>' for one command)"),
     ("project and shell", "shell-init", "", "", "print a 'pk' function + completion for bash or PowerShell"),
 )
 NAMES = [row[1] for row in COMMANDS]
 
-CONFIG_FLAGS = ["tests", "apps", "lib", "werror", "lto", "sanitize", "coverage", "analyze", "option",
+CONFIG_FLAGS = ["tests", "apps", "lib", "werror", "lto", "sanitize", "coverage", "analyze", "generator", "option",
                 "define", "reset"]
-TREE_FLAGS = ["type", "cross", "variant", "update", "dry", "verbose"]
+TREE_FLAGS = ["type", "cross", "variant", "toolchain", "update", "dry", "verbose"]
 COMMAND_FLAGS = {
     "deps": ["type", "cross", "update", "dry", "verbose"],
     "configure": TREE_FLAGS + CONFIG_FLAGS,
@@ -96,6 +98,7 @@ COMMAND_FLAGS = {
 }
 FLAG_SPELLING = {
     "type": "-t, --type=TYPE", "cross": "-x, --cross=NAME", "variant": "--variant=NAME",
+    "generator": "-G, --generator=NAME", "toolchain": "--toolchain=NAME",
     "update": "--update", "dry": "-n, --dry-run", "verbose": "-v, --verbose",
     "tests": "--tests, --no-tests", "apps": "--apps, --no-apps", "lib": "--lib=KIND",
     "werror": "--werror, --no-werror", "lto": "--lto, --no-lto",
@@ -129,6 +132,7 @@ OPTION_SWITCHES = {
 }
 VALUE_FLAGS = {
     "-t": "type", "--type": "type", "-x": "cross", "--cross": "cross", "--variant": "variant",
+    "-G": "generator", "--generator": "generator", "--toolchain": "toolchain",
     "--sanitize": "sanitize", "--lib": "lib", "-O": "option", "--option": "option", "-D": "define",
     "-j": "jobs", "--jobs": "jobs", "--target": "target", "-R": "filter", "--filter": "filter",
     "-L": "label", "--label": "label", "--prefix": "prefix", "--from": "from", "--branch": "branch",
@@ -309,10 +313,12 @@ class Pk:
             die_tree(pktree.TreeError("it does not match the files:\n" + "\n".join(missing)), root)
         conf = load_conf(root, self.layout.rel("helpers", "pk/pk.conf"))
         self.self_name = os.environ.get("PK_SELF_NAME") or "./" + self.layout.rel("scripts", "pk.py")
+        self.manager = managers.read(root)
         self.default_type = conf.get("PK_DEFAULT_TYPE", "Debug")
         self.default_jobs = conf.get("PK_DEFAULT_JOBS")
         self.stage_dir = conf.get("PK_STAGE_DIR", "stage")
         self.native_profile = conf.get("PK_NATIVE_PROFILE", "native")
+        self.default_toolchain = conf.get("PK_TOOLCHAIN", "") or toolchains.user_default()
         self.format_exclude = conf.get("PK_FORMAT_EXCLUDE",
                                        f"{self.layout.rel('kit')}/ build/ stage/ _install/").split()
         self.upstream_url = conf.get("PK_UPSTREAM_URL", "https://github.com/cooldood155/QCDX.git")
@@ -331,6 +337,9 @@ class Pk:
         self.type = ""
         self.cross = ""
         self.variant = ""
+        self.generator = ""
+        self.compiler_name = ""
+        self.compilers: Optional[toolchains.Toolchain] = None
         self.dry_run = False
         self.verbose = False
         self.update = False
@@ -364,6 +373,8 @@ class Pk:
         self.conan_dir = ""
         self.platform_label = ""
         self.want_tests = "OFF"
+        self.tree_generator = ""
+        self.multi_config = False
         self.deps_changed = False
         self.report_lines: List[str] = []
         self._runner: Optional[Runner] = None
@@ -498,6 +509,10 @@ class Pk:
             "cross": f"cross-compile with {self.layout.rel('profiles')}/NAME and its presets, "
                      f"see '{self.self_name} list'",
             "variant": "use a separate tree build/<preset>-NAME that remembers its own options",
+            "toolchain": "the compiler: gcc, clang, gcc-14, a path ... or auto (detected); remembered per tree, "
+                         "default PK_TOOLCHAIN in pk.conf or build.toolchain in ~/.pk/config",
+            "generator": "the build system CMake writes for: Ninja, Unix Makefiles, Ninja Multi-Config, ... "
+                         "(remembered per tree; 'pk generator' sets the project's default)",
             "update": "re-run Conan even when the dependencies look current",
             "dry": "print every command without running anything",
             "verbose": "every command and all of its output, live, the tools at their most detailed",
@@ -552,6 +567,7 @@ class Pk:
             "explain": "explain [CODE]",
             "shell-init": "shell-init [bash|powershell]",
             "std": "std [CXX [C]] [--cxx=N] [--c=N] [-n]",
+            "generator": "generator [NAME] [-n]",
         }.get(command, command)
 
     def examples(self, command: str) -> List[str]:
@@ -583,6 +599,8 @@ class Pk:
             "release": [f"{s} release list", f"{s} release stage linux-x86_64", f"{s} release pack linux-x86_64"],
             "rename": [f"{s} rename myproject --dry-run"],
             "std": [f"{s} std", f"{s} std 20", f"{s} std 17 11", f"{s} std --c=17 -n"],
+            "generator": [f"{s} generator", f'{s} generator "Unix Makefiles"', f"{s} generator multi",
+                          f"{s} build -G make    (this tree only)"],
             "shell-init": [
                 f'eval "$(python3 {native_path(self.root)}/{self.layout.rel("scripts", "pk.py")} shell-init)"'
                 "    # once, in ~/.bashrc",
@@ -594,6 +612,11 @@ class Pk:
 
     def notes(self, command: str) -> List[str]:
         table = {
+            "generator": ["The default is the base preset's \"generator\" in CMakePresets.json; 'build -G NAME'",
+                          "picks another for one build tree, which remembers it. Names: "
+                          + ", ".join(generators.known()) + ",",
+                          "or make, mingw, msys, nmake, multi, xcode, vs. Tested so far: "
+                          + ", ".join(generators.TESTED) + "."],
             "std": [f"C++ takes {', '.join(standards.CXX_STANDARDS)}; C takes {', '.join(standards.C_STANDARDS)}.",
                     f"They live in {self.layout.rel('profiles', standards.PROFILE_NAME)}, which every profile "
                     "includes, and in",
@@ -733,7 +756,7 @@ class Pk:
                 continue
 
             key, sep, value = arg.partition("=") if arg.startswith("--") else (arg, "", "")
-            if not sep and len(arg) > 2 and arg[:2] in ("-O", "-D", "-j"):
+            if not sep and len(arg) > 2 and arg[:2] in ("-O", "-D", "-j", "-G"):
                 key, sep, value = arg[:2], "=", arg[2:]
             flag = VALUE_FLAGS.get(key)
             if flag is None:
@@ -778,6 +801,15 @@ class Pk:
             self.type = build_type or ""
         elif flag == "cross":
             self.cross = value
+        elif flag == "toolchain":
+            self.compiler_name = value.strip()
+        elif flag == "generator":
+            generator = generators.resolve(value)
+            if not generator:
+                self.bad_value(f"unknown generator '{value}': {', '.join(generators.known())}, or an alias "
+                               "(make, mingw, msys, multi, nmake, xcode, vs)", value,
+                               [name.lower() for name in generators.known()] + list(generators.ALIASES))
+            self.generator = generator or ""
         elif flag == "variant":
             if not value or "/" in value or "\\" in value or " " in value:
                 self.usage_die("variant names are one word without '/'", "PK105")
@@ -875,10 +907,47 @@ class Pk:
         self.tree, self.toolchain = dirs
         if self.variant:
             self.tree = f"{self.tree}-{self.variant}"
+        self.tree_generator = cache_get(self.tree, "CMAKE_GENERATOR") or ""
+        self.generator = (self.generator or self.tree_generator
+                          or generators.preset_generator(self.root, self.preset) or "Ninja")
+        self.multi_config = generators.is_multi(self.generator)
+        self.choose_compilers()
+        self.platform_label = f"cross {self.cross}" if self.cross else "native"
+        if self.manager != "conan":
+            if self.cross:
+                self.die(f"cross builds need Conan, and this project's deps.json says \"manager\": "
+                         f"\"{self.manager}\"", "PK301",
+                         fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
+                         status=2)
+            self.conan_dir = self.tree
+            return
         if not self.toolchain:
-            self.die(f"preset '{self.preset}' has no toolchainFile, pk needs Conan's", "PK204")
+            self.die(f"preset '{self.preset}' has no toolchainFile, pk needs Conan's", "PK204",
+                     fixes=[fix_run(["pk", "dep", "switch", "conan"], "give the presets Conan's toolchain again")])
         self.conan_dir = os.path.dirname(os.path.dirname(self.toolchain))
         self.platform_label = f"cross {self.cross}" if self.cross else "native"
+
+    def choose_compilers(self) -> None:
+        """--toolchain, else the tree's remembered one, else the project's or
+        your default; 'auto' (or nothing) leaves it to detection."""
+        name = self.compiler_name or cache_get(self.tree, "PK_TOOLCHAIN") or self.default_toolchain
+        self.compiler_name = "" if name == "auto" else name
+        for key in ("PK_CC", "PK_CXX", "PK_CC_KIND"):
+            os.environ.pop(key, None)
+        if not self.compiler_name:
+            self.compilers = None
+            return
+        try:
+            self.compilers = toolchains.resolve(self.compiler_name)
+        except toolchains.ToolchainError as error:
+            family = os.path.basename(self.compiler_name).split("-")[0]
+            install = [self.install_fix(family)] if family in ("gcc", "clang") else \
+                [fix_hint(f"install {self.compiler_name}, or give its path: --toolchain=/path/to/its/cc")]
+            self.die(f"--toolchain={self.compiler_name}: {error}", "PK300",
+                     fixes=[*install, fix_hint(f"{self.self_name} build --toolchain=auto    (the detected compiler)")])
+            return
+        kind = "clang" if "clang" in capture([self.compilers.cc, "--version"])[1].lower() else "gcc"
+        os.environ.update(PK_CC=self.compilers.cc, PK_CXX=self.compilers.cxx, PK_CC_KIND=kind)
 
     def banner(self) -> None:
         tests_now = cache_get(self.tree, f"{self.prefix}_BUILD_TESTS")
@@ -886,10 +955,15 @@ class Pk:
                 f"{self.platform_label}  tree {self.tree}")
         if tests_now:
             line += f"  (tests {normalize_value(tests_now)})"
+        if self.generator != "Ninja":
+            line += f"  [{self.generator}]"
+        if self.compilers:
+            line += f"  [{self.compiler_name}]"
         out(line)
 
     def deps_key(self, host_profile: str) -> str:
-        checksum = 0
+        picked = os.environ.get("PK_CC")
+        checksum = zlib.crc32(f"{picked}|{os.environ.get('PK_CXX', '')}".encode()) if picked else 0
         for name in ("conanfile.py", "conanfile.txt", "deps.json", "conan.lock",
                      self.layout.rel("profiles", self.native_profile),
                      self.layout.rel("profiles", standards.PROFILE_NAME), host_profile):
@@ -913,6 +987,10 @@ class Pk:
 
     def ensure_deps(self, build_type: str, cross: str, conan_dir: str, toolchain: str,
                     want_tests: bool) -> None:
+        if self.manager != "conan":
+            self.info(f"deps {build_type}: {managers.MEANING[self.manager]} (deps.json \"manager\": "
+                      f"\"{self.manager}\")")
+            return
         host_profile = self.layout.rel("profiles", cross) if cross else ""
         label = f"cross {cross}" if cross else "native"
         want_tests = want_tests and not cross
@@ -924,6 +1002,13 @@ class Pk:
         if self.update:
             why = "--update given"
         heading = f"deps {build_type} ({label}): {why}"
+
+        unpinned = self.unpinned_packages()
+        if unpinned and not self.dry_run:
+            self.info(f"conan.lock doesn't pin {', '.join(unpinned)} yet: {self.self_name} dep lock")
+            if self.deps_tool(["lock"]) != 0:
+                self.die(f"conan.lock could not pin {', '.join(unpinned)}", "PK404",
+                         fixes=[fix_run(["pk", "dep", "lock"], "try again (it needs the Conan remote)")])
 
         args = [f"--build_type={build_type}"]
         if os.path.isfile(self.layout.rel("profiles", self.native_profile)):
@@ -956,6 +1041,19 @@ class Pk:
         with open(os.path.join(conan_dir, STAMP_NAME), "w", newline="\n") as file:
             file.write(f"key={self.deps_key(host_profile)}\ntests={1 if want_tests else 0}\n")
         self.deps_changed = True
+
+    def unpinned_packages(self) -> List[str]:
+        """deps.json packages conan.lock has no pin for (a framework 'pk new --tests'
+        just added, or a hand edit)."""
+        try:
+            with open("deps.json", encoding="utf-8") as file:
+                wanted = set(json.load(file).get("packages", {}))
+            with open("conan.lock", encoding="utf-8") as file:
+                lock = json.load(file)
+        except (OSError, ValueError):
+            return []
+        pinned = {ref.split("/", 1)[0] for key in ("requires", "build_requires") for ref in lock.get(key, [])}
+        return sorted(wanted - pinned)
 
     def ensure_host_tools(self) -> None:
         tools = self.preset_dirs("host-tools")
@@ -1018,13 +1116,26 @@ class Pk:
 
     def configure(self, force: bool) -> None:
         defs = [f"{self.prefix}_BUILD_TESTS={self.want_tests}", *self.config_defs]
+        if self.multi_config:
+            defs.append(f"CMAKE_CONFIGURATION_TYPES={self.type}")
+        defs.append(f"PK_TOOLCHAIN={self.compiler_name or 'auto'}")
+        if self.compilers:
+            defs += [f"CMAKE_C_COMPILER={self.compilers.cc}", f"CMAKE_CXX_COMPILER={self.compilers.cxx}"]
+        cached_cxx = cache_get(self.tree, "CMAKE_CXX_COMPILER") or ""
         fresh = False
         reason = ""
         if not os.path.isfile(os.path.join(self.tree, "CMakeCache.txt")):
             reason = "new tree"
-        elif not (os.path.isfile(os.path.join(self.tree, "build.ninja"))
-                  or os.path.isfile(os.path.join(self.tree, "Makefile"))):
+        elif self.tree_generator and self.tree_generator != self.generator:
+            reason, fresh = f"generator {self.tree_generator} -> {self.generator}", True
+        elif (self.compilers and cached_cxx and not toolchains.same_compiler(cached_cxx, self.compilers.cxx)) or \
+                (not self.compilers and (cache_get(self.tree, "PK_TOOLCHAIN") or "auto") != "auto"):
+            reason, fresh = f"compiler -> {self.compilers.cxx if self.compilers else 'detected'}", True
+        elif not (any(os.path.isfile(os.path.join(self.tree, name)) for name in ("build.ninja", "Makefile"))
+                  or glob.glob(os.path.join(self.tree, "*.sln")) or glob.glob(os.path.join(self.tree, "*.xcodeproj"))):
             reason = "last configure did not finish"
+        elif (self.manager == "conan") != ("conan_toolchain" in (cache_get(self.tree, "CMAKE_TOOLCHAIN_FILE") or "")):
+            reason, fresh = f"package manager is now {self.manager}", True
         elif self.cmd == "rebuild":
             reason = "rebuild"
         elif self.reset:
@@ -1046,7 +1157,7 @@ class Pk:
             self.info(f"configure {self.tree}: up to date")
             return
         variant = f" ({self.variant})" if self.variant else ""
-        args = ["cmake", "--preset", self.preset]
+        args = ["cmake", "--preset", self.preset, "-G", self.generator]
         if self.variant:
             args += ["-B", self.tree]
         if fresh:
@@ -1067,8 +1178,12 @@ class Pk:
         self.ensure_deps(self.type, self.cross, self.conan_dir, self.toolchain, self.want_tests == "ON")
         self.configure(force_configure)
 
+    def config_args(self) -> List[str]:
+        """--config for a multi-config generator, whose tree holds this one build type."""
+        return ["--config", self.type] if self.multi_config else []
+
     def build(self, *build_targets: str) -> None:
-        args = ["cmake", "--build", self.tree]
+        args = ["cmake", "--build", self.tree, *self.config_args()]
         if self.jobs:
             args += ["-j", self.jobs]
         if self.verbose:
@@ -1084,6 +1199,8 @@ class Pk:
 
     def ctest(self) -> int:
         args = ["ctest", "--test-dir", self.tree, "--output-on-failure"]
+        if self.multi_config:
+            args += ["-C", self.type]
         if self.jobs:
             args += ["-j", self.jobs]
         if self.filter:
@@ -1155,8 +1272,8 @@ class Pk:
         self.prepare(False, False)
         self.build()
         prefix = self.prefix_dir or self.stage_dir
-        result = self.runner.run(["cmake", "--install", self.tree, "--prefix", native_path(prefix),
-                                  *(["-v"] if self.verbose else [])],
+        result = self.runner.run(["cmake", "--install", self.tree, *self.config_args(),
+                                  "--prefix", native_path(prefix), *(["-v"] if self.verbose else [])],
                                  f"install into {prefix}", "cmake-install", f"{os.path.basename(self.tree)}.install")
         if result.status:
             self.step_failed("install", "cmake-install", result, f"install into {prefix} failed")
@@ -1401,7 +1518,7 @@ class Pk:
 
         stage = self.stage_dir
         stage_abs = os.path.join(self.root, stage)
-        install = ["cmake", "--install", self.tree, "--prefix", native_path(stage_abs)]
+        install = ["cmake", "--install", self.tree, *self.config_args(), "--prefix", native_path(stage_abs)]
         if self.dry_run:
             self.step(f"stage into {stage}")
             self.remove(stage)
@@ -1781,6 +1898,12 @@ class Pk:
         for cache in caches:
             tree = os.path.dirname(cache).replace(os.sep, "/")
             line = f"  {tree:<34} {cache_get(tree, 'CMAKE_BUILD_TYPE') or '-':<15}"
+            generator = cache_get(tree, "CMAKE_GENERATOR") or ""
+            if generator and generator != "Ninja":
+                line += f" [{generator}]"
+            compiler = os.path.basename(cache_get(tree, "CMAKE_CXX_COMPILER") or "")
+            if compiler:
+                line += f" {compiler}"
             for option in STATUS_OPTIONS:
                 value = cache_get(tree, f"{self.prefix}_{option}") or ""
                 state = normalize_value(value)
@@ -1872,7 +1995,7 @@ class Pk:
     def tool_line(self, tool: str, need: str) -> bool:
         if have(tool):
             text = [line.strip() for line in capture([tool, "--version"])[1].splitlines() if line.strip()]
-            version = next((line for line in text if "version" in line.lower()), text[0] if text else "")
+            version = next((line for line in text if re.search(r"\d+\.\d+", line)), text[0] if text else "")
             out(f"  {C.green}OK{C.reset}    {tool:<13} {version}")
             return True
         if need == "required":
@@ -1885,6 +2008,13 @@ class Pk:
         """The C compiler the native profile picks: the tool, and its kind
         (gcc, clang, apple-clang) for the version table."""
         msystem = os.environ.get("MSYSTEM", "")
+        if self.default_toolchain and self.default_toolchain != "auto":
+            try:
+                picked = toolchains.resolve(self.default_toolchain)
+            except toolchains.ToolchainError:
+                return "", ""
+            text = capture([picked.cc, "--version"], merge=True)[1].lower()
+            return picked.cc, "apple-clang" if "apple" in text else ("clang" if "clang" in text else "gcc")
         if msystem.startswith("CLANG"):
             names = ["clang"]
         elif msystem:
@@ -1922,7 +2052,10 @@ class Pk:
         out(f"{C.bold}project{C.reset}  {self.project} at {self.root}\n")
 
         out(f"{C.bold}required{C.reset}")
-        for tool in ("conan", "cmake", "ctest", "ninja", "git"):
+        build_tool = generators.tool(generators.preset_generator(self.root, "native-debug") or "Ninja") or "ninja"
+        required = ("conan", "cmake", "ctest", build_tool, "git") if self.manager == "conan" else \
+            ("cmake", "ctest", build_tool, "git")
+        for tool in required:
             if not self.tool_line(tool, "required"):
                 failed = True
                 hint = self.install_hint(tool)
@@ -1984,6 +2117,11 @@ class Pk:
             failed = not self.check_line(ok, "msys2", msystem + ("" if ok else " is not supported"),
                                          "open the MSYS2 UCRT64 (or CLANG64, CLANGARM64) shell instead") or failed
 
+        out(f"\n{C.bold}dependencies{C.reset}")
+        out(f"  {C.green}OK{C.reset}    {'manager':<13} {self.manager}: {managers.MEANING[self.manager]}")
+        if self.manager != "conan":
+            self.tool_line("conan", "cross builds, verify, package and release")
+
         out(f"\n{C.bold}standards{C.reset}")
         where = self.layout.rel("profiles", standards.PROFILE_NAME)
         drift = standards.disagreement(self.root, profiles)
@@ -1995,7 +2133,9 @@ class Pk:
                             f"{self.self_name} std {wanted.cxx} {wanted.c}   (creates it)", warn=True)
 
         out(f"\n{C.bold}Conan{C.reset}")
-        if have("conan"):
+        if self.manager != "conan":
+            out(f"  {C.yellow}--{C.reset}    not used: deps.json says \"manager\": \"{self.manager}\"")
+        elif have("conan"):
             default_profile = output(["conan", "profile", "path", "default"])
             if default_profile:
                 out(f"  {C.green}OK{C.reset}    default profile {default_profile}")
@@ -2039,6 +2179,100 @@ class Pk:
             out(BASH_INIT.replace("@PYTHON@", native_path(python).replace('"', '\\"')))
         else:
             self.usage_die(f"shell-init takes bash or powershell, not '{args[0]}'", "PK105")
+        return 0
+
+    def cmd_generator(self, args: List[str]) -> int:
+        self.cmd = "generator"
+        dry = False
+        given: List[str] = []
+        for arg in args:
+            if arg in ("-h", "--help"):
+                return self.help_command("generator")
+            if arg in ("-n", "--dry-run"):
+                dry = True
+            elif arg.startswith("-"):
+                self.usage_die(f"generator: unknown option {arg}", "PK102")
+            else:
+                given.append(arg)
+        current = generators.preset_generator(self.root, "native-debug") or "Ninja"
+        if not given:
+            out(f"{C.bold}{current}{C.reset}   the project's default (CMakePresets.json)")
+            for cache in sorted(glob.glob(os.path.join(self.root, "build", "*", "CMakeCache.txt"))):
+                tree = os.path.relpath(os.path.dirname(cache), self.root).replace(os.sep, "/")
+                out(f"  {tree:<34} {cache_get(os.path.dirname(cache), 'CMAKE_GENERATOR') or '?'}")
+            return 0
+        name = " ".join(given)
+        wanted = generators.resolve(name)
+        if not wanted:
+            self.bad_value(f"unknown generator '{name}': {', '.join(generators.known())}", name,
+                           [item.lower() for item in generators.known()] + list(generators.ALIASES))
+            return 2
+        tool = generators.tool(wanted)
+        if dry:
+            out(f"would make {wanted} the default (CMakePresets.json), Conan building with "
+                f"{generators.conan_generator(wanted)} (every profile)")
+            return 0
+        changed = generators.set_project(self.root, self.layout.path(self.root, "profiles"), wanted)
+        for path in changed:
+            self.info(f"wrote {os.path.relpath(path, self.root).replace(os.sep, '/')}")
+        if not changed:
+            out(f"already {wanted}")
+            return 0
+        out(f"{C.green}{wanted}{C.reset}: new build trees use it; an existing tree keeps its own until "
+            f"'{self.self_name} build -G {wanted.split()[0].lower()}' or '{self.self_name} rebuild'")
+        if tool and not have(tool):
+            self.warn(f"{wanted} needs {tool}, which is not on PATH: {self.install_hint(tool)}")
+        if wanted not in generators.TESTED:
+            self.warn(f"{wanted} hasn't been tested with QCDX yet; tell us how it goes")
+        return 0
+
+    def cmd_dep_switch(self, args: List[str]) -> int:
+        self.cmd = "dep"
+        dry = False
+        given: List[str] = []
+        for arg in args:
+            if arg in ("-h", "--help"):
+                out(f"usage: {self.self_name} dep switch MANAGER [-n]\n\n"
+                    f"Moves the project to another package manager: {', '.join(managers.MANAGERS)}.\n"
+                    + "".join(f"  {name:<8} {managers.MEANING[name]}\n" for name in managers.MANAGERS)
+                    + f"\nNow: {self.manager}. Writes \"manager\" in deps.json, fills in the \"fetch\" entries "
+                      "QCDX knows,\nand adds or drops the native presets' Conan toolchain. "
+                      "Details: PK_DEP.md, 'Package managers'.")
+                return 0
+            if arg in ("-n", "--dry-run"):
+                dry = True
+            elif arg.startswith("-"):
+                self.usage_die(f"dep switch: unknown option {arg}", "PK102")
+            else:
+                given.append(arg)
+        if len(given) != 1:
+            self.usage_die(f"dep switch takes one package manager: {', '.join(managers.MANAGERS)}", "PK106")
+        wanted = given[0].lower()
+        if wanted not in managers.MANAGERS:
+            right = problems.closest(wanted, list(managers.MANAGERS))
+            self.usage_die(f"dep switch: '{given[0]}' is not one of {', '.join(managers.MANAGERS)}", "PK105",
+                           [fix_hint(f"{self.self_name} dep switch {right}")] if right else [])
+        presets = os.path.join(self.root, "CMakePresets.json")
+        if dry:
+            out(f"would move {self.project} from {self.manager} to {wanted}: deps.json \"manager\", "
+                f"{'the native presets get' if wanted == 'conan' else 'the native presets lose'} Conan's toolchain")
+            return 0
+        try:
+            changed, unknown = managers.switch(self.root, presets, wanted)
+        except managers.ManagerError as error:
+            self.die(f"dep switch: {error}", "PK105", status=2)
+            return 2
+        for path in changed:
+            self.info(f"wrote {os.path.relpath(path, self.root).replace(os.sep, '/')}")
+        if wanted == self.manager and not changed:
+            out(f"already {wanted}")
+            return 0
+        out(f"{C.green}{wanted}{C.reset}: {managers.MEANING[wanted]}. The next build configures from scratch.")
+        if wanted != "conan":
+            self.info("cross builds, verify, package, release and the other 'pk dep' commands still need Conan")
+        for name in unknown:
+            self.warn(f"'{name}' has no \"fetch\" entry in deps.json: add {{\"git\": URL, \"tag\": TAG}} "
+                      "or {\"url\": URL, \"sha256\": HASH}")
         return 0
 
     def cmd_std(self, args: List[str]) -> int:
@@ -2132,13 +2366,15 @@ class Pk:
             out("\n".join(["reference", "install", "create", "build", "export", "export-pkg", "list", "info",
                            "path", "editable", "remove", "upload", "cache-clean", "help"]))
         elif resolved == "dep":
-            words = ["ls", "add", "set", "rm", "update", "lock", "check", "why", "tree", "help"]
+            words = ["ls", "add", "set", "rm", "update", "lock", "check", "why", "tree", "switch", "help"]
             if os.path.isfile("deps.json"):
                 with open("deps.json", encoding="utf-8") as file:
                     words += re.findall(r'^    "([a-z0-9_.+-]*)": \{$', file.read(), re.MULTILINE)
             out("\n".join(words))
         elif resolved == "shell-init":
             out("bash\npowershell")
+        elif resolved == "generator":
+            out("\n".join(["ninja", "make", "mingw", "msys", "multi", "nmake", "xcode", "vs"]))
         elif resolved == "std":
             out("\n".join(standards.CXX_STANDARDS + ("--cxx=", "--c=", "-n", "--help")))
         elif resolved == "tree":
@@ -2193,6 +2429,10 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         pk.usage_die(f"unknown command '{word}'", "PK100", fixes)
     pk.cmd = resolved
 
+    if resolved in ("verify", "package", "release") and pk.manager != "conan":
+        pk.die(f"'pk {resolved}' needs Conan for now, and deps.json says \"manager\": \"{pk.manager}\"", "PK301",
+               fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
+               docs=["kit:PK_DEP.md#package-managers"], status=2)
     if resolved == "verify":
         from . import verify
 
@@ -2208,6 +2448,15 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
 
         return bootstrap.main(args, root)
     if resolved == "dep":
+        if args and args[0] == "switch":
+            return pk.cmd_dep_switch(args[1:])
+        if pk.manager != "conan" and args and args[0] not in ("help", "-h", "--help"):
+            pk.die(f"'pk dep {args[0]}' works with Conan only for now, and deps.json says \"manager\": "
+                   f"\"{pk.manager}\"", "PK301",
+                   why="edit deps.json by hand: each package's \"cmake\" section, and its \"fetch\" entry "
+                       "for the fetch manager",
+                   fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
+                   docs=["kit:PK_DEP.md#package-managers"], status=2)
         return pk.deps_tool(args)
     if resolved == "explain":
         return problems.explain(args, root, pk.self_name)
@@ -2225,6 +2474,8 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         return pk.cmd_shell_init(args)
     if resolved == "std":
         return pk.cmd_std(args)
+    if resolved == "generator":
+        return pk.cmd_generator(args)
 
     pk.parse_args(args)
     if not pk.verbose and pk.verbose_default:
