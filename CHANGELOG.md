@@ -35,6 +35,11 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- `pk new` with no name, on a terminal, asks for the name and every choice
+  (tree, package manager, test framework, generator, standards, license,
+  description), numbered, with your `pk config` defaults as what Enter keeps.
+  Without a terminal a missing name is still an error, so scripts and CI
+  never wait for an answer.
 - Toolchains: `pk build --toolchain=NAME` (gcc, clang, gcc-14, a path, or
   auto) builds a tree with that compiler instead of the one `PATH`, `CC` or
   the MSYS2 environment would give, and the tree remembers it.

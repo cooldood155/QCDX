@@ -14,7 +14,7 @@ import sys
 import tempfile
 import types
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from . import config, errors, registry, resources
 from .layout import tree_part
@@ -25,6 +25,7 @@ TEMPLATE_DESCRIPTION = "Template project built on ProjectKit"
 
 USAGE = """\
 usage: pk new NAME [DIR] [flag...]
+       pk new                  on a terminal: asks for the name and every choice
 
 Creates DIR (default ./NAME) with a library, an application, tests and a
 build-time tool, all named NAME, that configures and builds right away.
@@ -355,6 +356,67 @@ def init_git(target: Path, name: str) -> None:
               "then commit)")
 
 
+QUESTIONS = (
+    # key, question, choices (empty: free text)
+    ("tree", "tree (where each part goes)", ("classic", "minimal")),
+    ("deps", "package manager", ("conan", "fetch", "system", "none")),
+    ("tests", "test framework", ("catch2", "gtest", "doctest", "boost", "none")),
+    ("generator", "generator", ("Ninja", "Unix Makefiles", "Ninja Multi-Config")),
+    ("cxx-std", "C++ standard", ("23", "17", "20", "26")),
+    ("c-std", "C standard", ("23", "99", "11", "17")),
+    ("license", "license (SPDX id, empty for none)", ()),
+    ("description", "one-line description", ()),
+)
+
+
+def interactive() -> bool:
+    return os.environ.get("PK_INTERACTIVE") == "1" or (sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def ask(question: str, default: str, choices=()) -> str:
+    """One question; Enter keeps the default, a choice can be its number."""
+    shown = f" [{default}]" if default else ""
+    if choices:
+        print(f"{question}:")
+        for index, choice in enumerate(choices, 1):
+            print(f"  {index}. {choice}{'  (default)' if choice == default else ''}")
+    while True:
+        try:
+            answer = input(f"{question}{shown}: " if not choices else f"choose 1-{len(choices)}{shown}: ").strip()
+        except EOFError:
+            answer = ""
+        if not answer:
+            return default
+        if choices and answer.isdigit() and 1 <= int(answer) <= len(choices):
+            return choices[int(answer) - 1]
+        if not choices or answer in choices or answer.lower() in (c.lower() for c in choices):
+            return next((c for c in choices if c.lower() == answer.lower()), answer)
+        print(f"  '{answer}' is not one of: {', '.join(choices)}")
+
+
+def wizard(options: Dict[str, str]) -> Optional[str]:
+    """'pk new' with no NAME, on a terminal: asks for everything, with your
+    ~/.pk/config defaults (and the flags given) as the answers Enter keeps."""
+    print("pk new: a new C/C++ project. Enter keeps the [default]; 'pk new --help' has every flag.\n")
+    names = kit_names()
+    while True:
+        try:
+            name = input("project name ([a-z][a-z0-9_]+): ").strip()
+        except EOFError:
+            return None
+        problem = names.problem(name) if name else "a name is needed"
+        if not problem:
+            break
+        print(f"  {problem}")
+    for key, question, choices in QUESTIONS:
+        default = options.get(key, "")
+        if not default and choices:
+            default = choices[0]
+        options[key] = ask(question, default, choices)
+        print()
+    return name
+
+
 def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
@@ -408,9 +470,12 @@ def main(argv: List[str]) -> int:
         else:
             errors.report("PK106", f"pk new: unexpected argument {arg}", fixes=["pk new NAME [DIR] [flag...]"])
             return 2
+    if not name and interactive():
+        name = wizard(options) or ""
     if not name:
         errors.report("PK106", "pk new: missing NAME", fixes=["pk new NAME [DIR] [flag...]",
-                                                            "pk new --help    (every option)"])
+                                                            "pk new --help    (every option)",
+                                                            "pk new    (on a terminal: asks for everything)"])
         return 2
     url = options["url"].replace("{name}", name)
     try:

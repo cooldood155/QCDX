@@ -70,6 +70,10 @@ pk run
 pk test
 ```
 
+Or just `pk new`: on a terminal it asks for the name and every choice (tree,
+package manager, test framework, generator, standards, license), with your
+saved defaults as the answers Enter keeps.
+
 The first `build` installs the Conan dependencies and configures CMake; later
 builds only rebuild. Each step is one line, with the whole output kept in
 `build/pk-logs/`; `-v` shows every Conan and CMake command and all of its
