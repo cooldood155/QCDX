@@ -22,8 +22,17 @@ def test_cxx_for():
     assert toolchains.cxx_for("x86_64-w64-mingw32-gcc") == "x86_64-w64-mingw32-g++"
     assert toolchains.cxx_for("C:/msys64/ucrt64/bin/gcc.exe") == "C:/msys64/ucrt64/bin/g++.exe"
     assert toolchains.cxx_for("/usr/bin/cc") == "/usr/bin/c++"
+    assert toolchains.cxx_for("C:\\msys64\\clang64\\bin\\clang.exe") == "C:\\msys64\\clang64\\bin\\clang++.exe"
     with pytest.raises(toolchains.ToolchainError):
         toolchains.cxx_for("icx")
+
+
+# Same as CMake sees it: the spelling, not the file it points to
+def test_same_compiler():
+    assert toolchains.same_compiler("/usr/bin/clang++", "/usr/bin/clang++")
+    assert toolchains.same_compiler("/usr/bin//clang++", "/usr/bin/clang++")
+    assert not toolchains.same_compiler("/usr/bin/c++", "/usr/bin/clang++")
+    assert not toolchains.same_compiler("", "/usr/bin/clang++")
 
 
 # A compiler that isn't there is an error naming it

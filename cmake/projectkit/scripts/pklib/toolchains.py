@@ -34,14 +34,14 @@ class ToolchainError(Exception):
 
 
 def cxx_for(cc: str) -> str:
-    folder, base = os.path.split(cc)
+    base = os.path.basename(cc)
     stem, ext = os.path.splitext(base) if base.lower().endswith(".exe") else (base, "")
     match = re.match(r"^(.*?)(clang|gcc|cc)((?:-\d+(?:\.\d+)*)?)$", stem)
     if not match:
         raise ToolchainError(f"'{cc}' is not a gcc, clang or cc compiler, so its C++ compiler is unknown")
     prefix, kind, suffix = match.groups()
     cxx = {"clang": "clang++", "gcc": "g++", "cc": "c++"}[kind]
-    return os.path.join(folder, f"{prefix}{cxx}{suffix}{ext}") if folder else f"{prefix}{cxx}{suffix}{ext}"
+    return cc[:len(cc) - len(base)] + f"{prefix}{cxx}{suffix}{ext}"
 
 
 def resolve(name: str) -> Toolchain:
@@ -61,13 +61,12 @@ def resolve(name: str) -> Toolchain:
 
 
 def same_compiler(cached: str, wanted: str) -> bool:
-    """Whether a tree's cached CMAKE_CXX_COMPILER is the wanted one."""
+    """Whether a tree's cached CMAKE_CXX_COMPILER is the wanted one, the way
+    CMake compares them: another path to the same file (/usr/bin/c++ and
+    /usr/bin/clang++ on macOS) still makes CMake throw its cache away."""
     if not cached:
         return False
-    try:
-        return os.path.samefile(cached, wanted)
-    except OSError:
-        return os.path.normcase(cached) == os.path.normcase(wanted)
+    return os.path.normcase(os.path.normpath(cached)) == os.path.normcase(os.path.normpath(wanted))
 
 
 def user_default(home: Optional[str] = None) -> str:
