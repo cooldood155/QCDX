@@ -28,6 +28,7 @@ import sys
 
 # pklib is in the kit's scripts folder, two levels up.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from pklib import standards  # noqa: E402
 from pklib import tree as pktree  # noqa: E402
 
 SCHEMA = 1
@@ -279,12 +280,13 @@ class Repo:
 
     def all_profiles(self):
         """native first, then every other profile under profiles/ and any
-        --profile given. conan.lock covers all of them."""
+        --profile given. conan.lock covers all of them. The standards profile
+        is only ever included by the others, it is no profile of its own."""
         folder = os.path.join(self.root, pktree.load_or_exit(self.root).rel("profiles"))
         found = []
         if os.path.isdir(folder):
             found = sorted(n for n in os.listdir(folder)
-                           if os.path.isfile(os.path.join(folder, n))
+                           if os.path.isfile(os.path.join(folder, n)) and n != standards.PROFILE_NAME
                            and not n.startswith(".") and not n.endswith(".md"))
 
         ordered = [self.native]

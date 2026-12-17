@@ -12,12 +12,14 @@
 # toolchainFile, which points at:
 # build/windows-x86_64-release/generators/conan_toolchain.cmake.
 #
-# No compiler.cstd: Ubuntu 24.04's MinGW-w64 GCC is 13 and Conan only
-# accepts cstd=23 from GCC 14. The project still builds as C23 because
-# pk_project_setup(C_STANDARD 23) is ran whenever Conan doesn't set a C
-# standard.
+# No plain compiler.cstd: Ubuntu 24.04's MinGW-w64 GCC is 13 and Conan only
+# accepts cstd=23 from GCC 14. The project's own standards come from
+# 'standards' ('&:' only), which Conan doesn't check, so it still builds as
+# C23 (-std=c2x).
 
 {% set compiler, version, compiler_exe = detect_api.detect_gcc_compiler("x86_64-w64-mingw32-gcc") %}
+
+include(standards)
 
 [settings]
 os=Windows

@@ -85,8 +85,8 @@ runs:
       shell: bash
       run: python -m pip install --disable-pip-version-check "conan==${{ inputs.conan-version }}"
 
-    # Conan only accepts compiler.cstd=23 from GCC 14. apt should only run when
-    # something is missing.
+    # Linux builds with GCC 14 (Ubuntu 24.04's default is 13, which the cross
+    # targets keep testing). apt should only run when something is missing.
     - name: Install Linux packages
       if: runner.os == 'Linux'
       shell: bash

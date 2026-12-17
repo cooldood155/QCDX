@@ -22,6 +22,8 @@
 
 {% set compiler, version, compiler_exe = detect_api.detect_clang_compiler("aarch64-w64-mingw32-clang") %}
 
+include(standards)
+
 [settings]
 os=Windows
 arch=armv8

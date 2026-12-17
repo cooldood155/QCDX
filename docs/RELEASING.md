@@ -1,3 +1,128 @@
-# Releasing `pk new` projects
+# Releasing QCDX
 
-***Coming Soon!***
+*How a QCDX release is made, from the version bump to PyPI. A project made
+with `pk new` releases its own way: [`RELEASE.md`](../cmake/projectkit/docs/RELEASE.md).*
+
+A release is one tag. Pushing `vX.Y.Z` runs `release.yml`, which runs the
+whole `ci.yml` and then publishes the very files CI tested:
+
+| Where | What |
+| :-- | :-- |
+| PyPI | `qcdx-X.Y.Z-py3-none-any.whl` and `qcdx-X.Y.Z.tar.gz` |
+| GitHub release | the same two, `pk.pyz` and `SHA256SUMS`, each with a build provenance attestation |
+| QCDX-template | regenerated from the tagged commit by `template-sync.yml` |
+
+GitHub releases on this repository are immutable: once published, a release
+and its tag can't be changed or moved. A mistake is fixed by the next patch
+release, never by editing one.
+
+## Which number
+
+[`DISTRIBUTION.md`](DISTRIBUTION.md) says what each bump promises. Before 1.0,
+a breaking change is a minor bump (`0.3.1` to `0.4.0`); fixes and additions
+that change nothing existing are a patch. Read `## [Unreleased]` in
+`CHANGELOG.md`: anything under **Changed** or **Removed** that breaks an
+existing project means a minor bump.
+
+## Steps
+
+### 1. Start from a green main
+
+```bash
+git switch main
+git pull --ff-only
+git status                  # nothing to commit
+python -m pytest -q
+```
+
+The latest `ci` run on `main` must have passed. Docs-only commits don't run
+it; when in doubt, run it by hand (Actions, ci, Run workflow).
+
+### 2. Bump the version
+
+One file holds it, everything else reads it:
+
+```bash
+echo X.Y.Z > cmake/projectkit/VERSION
+```
+
+### 3. Date the changelog
+
+In `CHANGELOG.md`:
+
+- rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (today, UTC) and put a
+  new, empty `## [Unreleased]` above it
+- drop the empty `### ...` headings from the new section
+- at the bottom, point `[Unreleased]` at `compare/vX.Y.Z...HEAD` and add
+  `[X.Y.Z]: https://github.com/cooldood155/QCDX/releases/tag/vX.Y.Z` above the
+  previous version's line
+
+`tests/test_changelog.py` checks all of it:
+
+```bash
+python -m pytest -q tests/test_changelog.py
+```
+
+### 4. Commit and push
+
+```bash
+git add cmake/projectkit/VERSION CHANGELOG.md
+git commit -m "Release X.Y.Z"
+git push
+```
+
+Wait for `ci` on that commit to pass. The release runs it again, but a failure
+found now costs a commit instead of a tag.
+
+### 5. Tag
+
+```bash
+git tag -s vX.Y.Z -m "QCDX X.Y.Z"
+git push origin vX.Y.Z
+```
+
+The tag must be `v` plus exactly what `VERSION` says, or the `plan` job stops
+the release. `vX.Y.Z-rc.1` (anything after a `-`) is published as a
+pre-release.
+
+### 6. Approve the upload
+
+The `pypi` job waits on the `pypi` environment when it has required reviewers:
+approve it under the run's **Review deployments**. PyPI gets the files through
+trusted publishing (no token), then the `github` job creates the release with
+the notes, the install line, the FetchContent snippet and the checksums.
+
+### 7. Check it
+
+```bash
+pipx install --force qcdx==X.Y.Z
+pk --version                         # QCDX X.Y.Z
+pk new probe --no-git && cd probe && pk build
+gh attestation verify pk.pyz -R cooldood155/QCDX     # after downloading it
+```
+
+`template-sync` starts when `release` finishes and pushes the regenerated
+template to QCDX-template as one commit; its own `verify` workflow then runs
+there.
+
+## When something fails
+
+| Where | What to do |
+| :-- | :-- |
+| `plan` | the tag doesn't match `VERSION`. Delete the tag (`git push origin :vX.Y.Z`, `git tag -d vX.Y.Z`), fix, tag again. Nothing was published |
+| `ci` | nothing was published. Delete the tag, fix on `main`, tag again |
+| `pypi` | nothing reached PyPI if the upload itself failed: re-run the job. PyPI never accepts the same file name twice, so a version that did reach PyPI can't be uploaded again; fix forward with the next patch |
+| `github` | PyPI has the release already: re-run the job; it only creates the GitHub release |
+| `template-sync` | re-run it, or run it by hand with the tag as `ref`. Its token (`TEMPLATE_REPO_TOKEN`) may have expired |
+
+## One-time setup
+
+Already done for `cooldood155/QCDX`, and needed again only for a fork:
+
+- **PyPI**: a trusted publisher for project `qcdx`: owner `cooldood155`,
+  repository `QCDX`, workflow `release.yml`, environment `pypi`
+- **GitHub**: an environment named `pypi` (Settings, Environments), optionally
+  with required reviewers to approve each upload
+- **QCDX-template**: a fine-grained token with *Contents: Read and write* on
+  `cooldood155/QCDX-template` only, stored as the secret `TEMPLATE_REPO_TOKEN`
+- **Immutable releases**: turned on in the repository's settings

@@ -18,8 +18,6 @@ able to build this project:
 | Linux | `aarch64` | GCC 13+ | Itanium | glibc 2.31+ | `libgcc_s` | libstdc++ | ASan, UBSan, TSan, Valgrind |
 | Linux | `aarch64` | Clang 18+ | Itanium | glibc 2.31+ | `libgcc_s` or compiler-rt | libstdc++ or libc++ | ASan, UBSan, TSan, libFuzzer |
 | macOS 13+ | `arm64`, `x86_64` | AppleClang 15+ | Itanium | libSystem | compiler-rt + libunwind | libc++ | ASan, UBSan, TSan, libFuzzer |
-| Windows | `x86_64` | MSVC 19.30+ (VS 2022) | MSVC | UCRT | `vcruntime140` | MSVC STL | ASan, libFuzzer |
-| Windows | `arm64` | MSVC 19.30+ (VS 2022) | MSVC | UCRT | `vcruntime140` | MSVC STL | ASan |
 | Windows | `x86_64` | MSYS2 UCRT64 (GCC 13+) | MinGW | UCRT | `libgcc_s_seh` | libstdc++ | None |
 | Windows | `x86_64` | MSYS2 CLANG64 (Clang 18+) | MinGW | UCRT | compiler-rt + libunwind | libc++ | None |
 | Windows | `arm64` | MSYS2 CLANGARM64 (Clang 18+) | MinGW | UCRT | compiler-rt + libunwind | libc++ | None |
@@ -28,6 +26,10 @@ Static analysis (`clang-tidy`, `cppcheck`) and coverage instrumentation are
 available for every row of the table above.
 
 **32-bit targets** are unsupported.
+
+**MSVC** (and clang-cl) is not supported yet: no profile, flag set or verify
+target exists for it. The MSVC rows elsewhere in this document describe the
+toolchain for when it is.
 
 **IntelLLVM** is *not listed*; it builds the project on Linux and Windows
 x86_64, but adds nothing not covered by GCC and Clang.

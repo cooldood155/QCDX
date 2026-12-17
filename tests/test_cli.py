@@ -44,3 +44,13 @@ def test_cmake_dir_is_a_package(pk):
     folder = Path(out.strip())
     assert (folder / "QCDXConfig.cmake").is_file()
     assert (folder / "projectkit" / "ProjectKit.cmake").is_file()
+
+
+# Messages name the command pk was run as: pk, or pk_dev for an editable install
+def test_self_name(monkeypatch):
+    from qcdx import cli
+
+    for argv0, name in (("/usr/bin/pk", "pk"), ("C:\\pipx\\pk_dev.exe", "pk_dev"), ("pk.pyz", "pk"),
+                        ("/x/qcdx_dev", "qcdx_dev"), ("/x/__main__.py", "pk")):
+        monkeypatch.setattr(cli.sys, "argv", [argv0])
+        assert cli.self_name() == name, argv0

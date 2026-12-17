@@ -30,7 +30,7 @@ import zlib
 from functools import lru_cache
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import problems, readers, targets
+from . import problems, readers, standards, targets
 from . import tree as pktree
 from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
                      have, host_arch, host_platform, lines, load_conf, native_path, out, output, remove,
@@ -60,12 +60,13 @@ COMMANDS = (
     ("cleanup", "full-clean", "", "purge distclean", "delete everything generated, stage/ included"),
     ("inspect", "status", "st", "", "show build trees, their options and dependency state"),
     ("inspect", "list", "ls", "", "list build types, apps, cross targets and presets"),
-    ("inspect", "doctor", "", "", "check tools and environment (--fix to repair)"),
+    ("inspect", "doctor", "", "", "check tools, versions and standards (--fix to repair)"),
     ("when something fails", "fix", "", "", "apply the last error's fix, then run the failed command again"),
     ("when something fails", "explain", "", "why", "explain an error code (the last error without one)"),
     ("project and shell", "sync", "", "upgrade", "update the kit (projectkit, scripts) from the QCDX template"),
     ("project and shell", "tree", "", "layout", "show, check, draw or change where each part of the project lives"),
     ("project and shell", "rename", "", "bootstrap", "rename a project made from the template"),
+    ("project and shell", "std", "", "standard", "show or set the project's C and C++ standards"),
     ("project and shell", "help", "", "", "show help ('help <command>' for one command)"),
     ("project and shell", "shell-init", "", "", "print a 'pk' function + completion for bash or PowerShell"),
 )
@@ -550,6 +551,7 @@ class Pk:
             "fix": "fix [--yes] [-n]",
             "explain": "explain [CODE]",
             "shell-init": "shell-init [bash|powershell]",
+            "std": "std [CXX [C]] [--cxx=N] [--c=N] [-n]",
         }.get(command, command)
 
     def examples(self, command: str) -> List[str]:
@@ -580,6 +582,7 @@ class Pk:
             "package": [f"{s} package create", f"{s} package help"],
             "release": [f"{s} release list", f"{s} release stage linux-x86_64", f"{s} release pack linux-x86_64"],
             "rename": [f"{s} rename myproject --dry-run"],
+            "std": [f"{s} std", f"{s} std 20", f"{s} std 17 11", f"{s} std --c=17 -n"],
             "shell-init": [
                 f'eval "$(python3 {native_path(self.root)}/{self.layout.rel("scripts", "pk.py")} shell-init)"'
                 "    # once, in ~/.bashrc",
@@ -591,6 +594,12 @@ class Pk:
 
     def notes(self, command: str) -> List[str]:
         table = {
+            "std": [f"C++ takes {', '.join(standards.CXX_STANDARDS)}; C takes {', '.join(standards.C_STANDARDS)}.",
+                    f"They live in {self.layout.rel('profiles', standards.PROFILE_NAME)}, which every profile "
+                    "includes, and in",
+                    "pk_project_setup() in CMakeLists.txt; std changes both. Only the project",
+                    "is built with them: dependencies keep the default profile's standard.",
+                    "The next build reinstalls the dependencies and configures again."],
             "run": ["APP defaults to the only app when there is one. Runs from the directory you",
                     "called pk from. Not available for cross builds."],
             "test": ["Turns tests on in the tree (remembered) and installs Catch2 if the last",
@@ -882,7 +891,8 @@ class Pk:
     def deps_key(self, host_profile: str) -> str:
         checksum = 0
         for name in ("conanfile.py", "conanfile.txt", "deps.json", "conan.lock",
-                     self.layout.rel("profiles", self.native_profile), host_profile):
+                     self.layout.rel("profiles", self.native_profile),
+                     self.layout.rel("profiles", standards.PROFILE_NAME), host_profile):
             if name and os.path.isfile(name):
                 with open(name, "rb") as file:
                     checksum = zlib.crc32(file.read(), checksum)
@@ -1871,23 +1881,58 @@ class Pk:
         out(f"  {C.yellow}--{C.reset}    {tool:<13} optional: {need}")
         return True
 
+    def compiler_in_use(self) -> Tuple[str, str]:
+        """The C compiler the native profile picks: the tool, and its kind
+        (gcc, clang, apple-clang) for the version table."""
+        msystem = os.environ.get("MSYSTEM", "")
+        if msystem.startswith("CLANG"):
+            names = ["clang"]
+        elif msystem:
+            names = ["gcc"]
+        else:
+            names = [os.path.basename(os.environ["CC"])] if os.environ.get("CC") else []
+            names += ["clang", "cc", "gcc"] if host_platform() == "macos" else ["gcc", "clang", "cc"]
+        tool = next((name for name in names if have(name)), "")
+        if not tool:
+            return "", ""
+        text = capture([tool, "--version"], merge=True)[1].lower()
+        if "apple" in text:
+            return tool, "apple-clang"
+        return tool, "clang" if "clang" in text else "gcc"
+
+    def check_line(self, ok: bool, label: str, detail: str, fix: str = "", warn: bool = False) -> bool:
+        if ok:
+            out(f"  {C.green}OK{C.reset}    {label:<13} {detail}")
+            return True
+        mark = f"{C.yellow}WARN{C.reset}" if warn else f"{C.red}BAD{C.reset} "
+        out(f"  {mark}  {label:<13} {detail}")
+        if fix:
+            out(f"  {C.dim}      {'':<13} fix: {fix}{C.reset}")
+        return warn
+
     def cmd_doctor(self) -> int:
         self.no_positionals()
         failed = False
-        host = f"{C.bold}host{C.reset}     {host_platform()} {host_arch()}"
-        if os.environ.get("MSYSTEM"):
-            host += f" (MSYSTEM={os.environ['MSYSTEM']})"
+        system = host_platform()
+        msystem = os.environ.get("MSYSTEM", "")
+        host = f"{C.bold}host{C.reset}     {system} {host_arch()}"
+        if msystem:
+            host += f" (MSYSTEM={msystem})"
         out(f"{host}, python {sys.version.split()[0]}")
         out(f"{C.bold}project{C.reset}  {self.project} at {self.root}\n")
 
         out(f"{C.bold}required{C.reset}")
         for tool in ("conan", "cmake", "ctest", "ninja", "git"):
-            failed = not self.tool_line(tool, "required") or failed
-        compiler = next((tool for tool in ("gcc", "clang", "cc") if have(tool)), "")
+            if not self.tool_line(tool, "required"):
+                failed = True
+                hint = self.install_hint(tool)
+                out(f"  {C.dim}      {'':<13} fix: {hint}{C.reset}")
+        compiler, kind = self.compiler_in_use()
         if compiler:
             self.tool_line(compiler, "required")
         else:
             out(f"  {C.red}MISS{C.reset}  {'compiler':<13} required: gcc, clang or cc")
+            out(f"  {C.dim}      {'':<13} fix: {self.install_hint('gcc')}{C.reset}")
             failed = True
 
         out(f"\n{C.bold}optional{C.reset}")
@@ -1896,15 +1941,58 @@ class Pk:
         self.tool_line("cppcheck", "pk analyze")
         self.tool_line("ccache", "faster rebuilds (sccache works too)")
         self.tool_line("pkg-config", "verify's pkg-config check")
-        if host_platform() == "linux":
+        if system == "linux":
             self.tool_line("valgrind", "pk memcheck")
 
+        out(f"\n{C.bold}versions{C.reset}")
+        python_ok = sys.version_info >= (3, 9)
+        failed = not self.check_line(python_ok, "python", f"{sys.version.split()[0]}" + (
+            "" if python_ok else ", pk needs 3.9+"), "install Python 3.9 or newer") or failed
+
         if have("cmake"):
-            match = re.search(r"(\d+)\.(\d+)", output(["cmake", "--version"]))
-            if match and (int(match.group(1)), int(match.group(2))) < (3, 30):
-                out(f"\n{C.red}problem{C.reset} CMake {match.group(0)} is older than 3.30, "
-                    "which the project requires")
-                failed = True
+            found = re.search(r"(\d+)\.(\d+)(?:\.\d+)?", output(["cmake", "--version"]))
+            if found:
+                ok = (int(found.group(1)), int(found.group(2))) >= (3, 30)
+                failed = not self.check_line(ok, "cmake", found.group(0) + ("" if ok else ", the project needs 3.30+"),
+                                             "pip install \"cmake>=3.30\"   (or your package manager's)") or failed
+
+        if have("conan"):
+            found = re.search(r"(\d+)\.(\d+)(?:\.\d+)?", output(["conan", "--version"]))
+            if found:
+                version = (int(found.group(1)), int(found.group(2)))
+                ok = (2, 4) <= version < (3, 0)
+                failed = not self.check_line(
+                    ok, "conan", found.group(0) + ("" if ok else ", QCDX needs 2.4 or newer, below 3"),
+                    "pip install \"conan>=2.4,<3\"   (pipx: pipx install \"qcdx[tools]\")") or failed
+
+        profiles = self.layout.path(self.root, "profiles")
+        wanted, source = standards.current(self.root, profiles, self.native_profile)
+        if compiler and kind:
+            text = capture([compiler, "-dumpversion"], merge=True)[1].strip()
+            found = re.match(r"(\d+)", text) or re.search(r"version (\d+)", capture([compiler, "--version"])[1])
+            if found:
+                major = int(found.group(1))
+                short = standards.compiler_too_old(kind, major, wanted)
+                detail = f"{kind} {text or found.group(1)} for C++{wanted.cxx} / C{wanted.c}"
+                fits = standards.newest_for(kind, major, wanted)
+                lower = f"{self.self_name} std {fits.cxx} {fits.c}   (what this {kind} takes)"
+                failed = not self.check_line(not short, "compiler", detail + (f": {'; '.join(short)}" if short else ""),
+                                             f"a newer {kind}, or {lower}") or failed
+
+        if msystem:
+            ok = msystem in ("UCRT64", "CLANG64", "CLANGARM64")
+            failed = not self.check_line(ok, "msys2", msystem + ("" if ok else " is not supported"),
+                                         "open the MSYS2 UCRT64 (or CLANG64, CLANGARM64) shell instead") or failed
+
+        out(f"\n{C.bold}standards{C.reset}")
+        where = self.layout.rel("profiles", standards.PROFILE_NAME)
+        drift = standards.disagreement(self.root, profiles)
+        if source == "profile":
+            self.check_line(not drift, "standards", f"C++{wanted.cxx} / C{wanted.c} in {where}" if not drift else
+                            drift, f"{self.self_name} std {wanted.cxx} {wanted.c}", warn=True)
+        else:
+            self.check_line(False, "standards", f"C++{wanted.cxx} / C{wanted.c}, no {where} (an older project)",
+                            f"{self.self_name} std {wanted.cxx} {wanted.c}   (creates it)", warn=True)
 
         out(f"\n{C.bold}Conan{C.reset}")
         if have("conan"):
@@ -1923,13 +2011,13 @@ class Pk:
                     "the default profile is used")
 
         out(f"\n{C.bold}native verify targets here{C.reset}")
-        for name, kind, *_rest in targets.RECORDS:
-            if kind == "native" and targets.runnable(name, self.root):
+        for name, kind_, *_rest in targets.RECORDS:
+            if kind_ == "native" and targets.runnable(name, self.root):
                 out(f"  {name}")
 
         out()
         if failed:
-            out(f"{C.red}not ready{C.reset}: fix the MISS lines above")
+            out(f"{C.red}not ready{C.reset}: fix the MISS and BAD lines above")
             return 1
         out(f"{C.green}ready{C.reset}: try '{self.self_name} build'")
         return 0
@@ -1951,6 +2039,70 @@ class Pk:
             out(BASH_INIT.replace("@PYTHON@", native_path(python).replace('"', '\\"')))
         else:
             self.usage_die(f"shell-init takes bash or powershell, not '{args[0]}'", "PK105")
+        return 0
+
+    def cmd_std(self, args: List[str]) -> int:
+        profiles = self.layout.path(self.root, "profiles")
+        shown_profile = self.layout.rel("profiles", standards.PROFILE_NAME)
+        cxx = c = ""
+        given: List[str] = []
+        for arg in args:
+            key, sep, value = arg.partition("=")
+            if arg in ("-h", "--help"):
+                return self.help_command("std")
+            if sep and key == "--cxx":
+                cxx = value
+            elif sep and key == "--c":
+                c = value
+            elif arg in ("-n", "--dry-run"):
+                self.dry_run = True
+            elif arg.startswith("-"):
+                right = problems.closest(key, ["--cxx", "--c", "--dry-run", "--help"])
+                self.usage_die(f"std: unknown option {arg}", "PK102",
+                               [fix_hint(f"{right}, not {key}")] if right else [])
+            else:
+                given.append(arg)
+        if len(given) > 2:
+            self.usage_die(f"std takes at most two standards (C++ then C), not {len(given)}", "PK106")
+
+        def plain(value: str) -> str:
+            return re.sub(r"^(c\+\+|cxx|cpp|c)", "", value.strip().lower())
+
+        cxx = plain(cxx or (given[0] if given else ""))
+        c = plain(c or (given[1] if len(given) > 1 else ""))
+        now, source = standards.current(self.root, profiles, self.native_profile)
+        where = {"profile": shown_profile,
+                 "native": f"{self.layout.rel('profiles', self.native_profile)} (no {shown_profile} yet)",
+                 "cmake": "pk_project_setup() in CMakeLists.txt", "default": "QCDX's defaults"}[source]
+
+        if not cxx and not c:
+            out(f"{C.bold}C++{now.cxx}{C.reset}  {C.bold}C{now.c}{C.reset}   from {where}")
+            drift = standards.disagreement(self.root, profiles)
+            if drift:
+                self.warn(f"{drift}; '{self.self_name} std {now.cxx} {now.c}' makes them agree")
+            if source == "native":
+                self.info(f"older project: '{self.self_name} std {now.cxx} {now.c}' moves them into {shown_profile}")
+            return 0
+
+        wanted = standards.Standards(cxx or now.cxx, c or now.c)
+        try:
+            standards.check(wanted.cxx, wanted.c)
+        except standards.StandardsError as error:
+            self.usage_die(f"std: {error}", "PK105")
+        if self.dry_run:
+            out(f"would set C++{wanted.cxx} and C{wanted.c} in {shown_profile} and pk_project_setup()")
+            for name in standards.profiles_to_adopt(profiles):
+                out(f"would make {self.layout.rel('profiles', name)} include {shown_profile}")
+            return 0
+        changed = standards.write(self.root, profiles, wanted)
+        if not changed:
+            out(f"already C++{wanted.cxx} and C{wanted.c}")
+            return 0
+        for path in changed:
+            self.info(f"wrote {os.path.relpath(path, self.root).replace(os.sep, '/')}")
+        profiles_changed = any(os.path.dirname(os.path.abspath(path)) == os.path.abspath(profiles) for path in changed)
+        then = "reinstalls the dependencies and configures again" if profiles_changed else "configures again"
+        out(f"{C.green}C++{wanted.cxx} and C{wanted.c}{C.reset}: the next build {then}")
         return 0
 
     def cmd_words(self, args: List[str]) -> int:
@@ -1987,6 +2139,8 @@ class Pk:
             out("\n".join(words))
         elif resolved == "shell-init":
             out("bash\npowershell")
+        elif resolved == "std":
+            out("\n".join(standards.CXX_STANDARDS + ("--cxx=", "--c=", "-n", "--help")))
         elif resolved == "tree":
             out("\n".join(["show", "check", "draw", "apply", "reset", "list", "help"] + pktree.preset_names()))
         elif resolved == "explain":
@@ -2069,6 +2223,8 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         return pk.help_command(topic)
     if resolved == "shell-init":
         return pk.cmd_shell_init(args)
+    if resolved == "std":
+        return pk.cmd_std(args)
 
     pk.parse_args(args)
     if not pk.verbose and pk.verbose_default:

@@ -5,10 +5,10 @@ oldest and newest supported versions.*
 
 Every single number in this document comes from a file in *this* repository
 (QCDX) or from the tool's source, listed under the **Enforced by** column of
-of the table below.
+the table below.
 
 The machines and operating systems the **compiled code runs on** are listed in
-[`PLATFORMS.md`](PLATFORMS.md)
+[`PLATFORMS.md`](PLATFORMS.md).
 
 ## Required
 
@@ -19,17 +19,19 @@ The machines and operating systems the **compiled code runs on** are listed in
 | Conan | 2.4, raised by systems compiler (see below) | < 3 | `pyproject.toml` `tools` extra; features used by the profiles and recipe |
 | Ninja | none declared | none declared | every profile sets `generator=Ninja` |
 | Git | none declared | none declared | `pk doctor`, `pk new`, `pk sync` |
-| C and C++ compiler | see [Compilers](#compilers) | see [Compilers](#compilers) | Conan's profile checks on `compiler.cppstd=23` and `compiler.cstd=23` |
+| C and C++ compiler | see [Compilers](#compilers) | see [Compilers](#compilers) | the project's standards (`pk std`), CMake's compile features, the Conan versions that list it |
 
 #### `pk doctor`
 
-checks that each of these is on `PATH` and that CMake is version 3.30 or
-higher. It does not check the Python, Conan or compiler versions.
+checks that each of these is on `PATH`, and the versions: Python 3.9+, CMake
+3.30+, Conan 2.4 or newer below 3, the compiler against the project's
+standards (the table under [Compilers](#compilers)), and the MSYS2
+environment. Every problem comes with the command that fixes it.
 
 #### `pipx install "qcdx[tools]"`
 
 installs Conan, CMake and Ninja along with `pk`, within the same limits
-(`conan>=2.0,<3`, `cmake>=3.30`, `ninja`). The system is responsible for
+(`conan>=2.4,<3`, `cmake>=3.30`, `ninja`). The system is responsible for
 providing a compiler.
 
 ### Python
@@ -82,38 +84,52 @@ CI pins Conan **2.33.0** (`.github/actions/pk-setup/action.yml`) to cover it
 all.
 
 Compilers to oldest supported Conan version (the table above) were found by
-checking the last patch release of every Conan 2.x minor line (e.g., the 2.29
-lines 2.29.1 patch).
+checking the last patch release of every Conan 2.x minor line (e.g., 2.29.1
+for the 2.29 line).
 
-`conan profile detec --force` ran after intalling Conan will generate a default
-Conan profile on the system, representing the systems environment details. This
-profile serves as a fallback in-case the project's `profiles/native` profile
-cannot be found.
+`conan profile detect --force`, run after installing Conan, writes the
+default Conan profile for the machine (`pk doctor --fix` runs it when there is
+none). `profiles/native` includes it, and it is the fallback when a project
+has no `profiles/native`. Dependencies are built with its C++ standard.
 
 ## Compilers
 
-Projects build as C++23 by default (`pk_project_setup`). The native profile
-sets `compiler.cpstd=23` and `compiler.cstd=23`, and Conan's profile check
-only accepts compilers that can provide both. That Conan profile check is what
-sets the floor for toolchains below:
+New projects are C++23 and C23. The standards are the project's own
+(`pk std`, `pk new --cxx-std= --c-std=`), and they set the floor for the
+compiler:
 
-| Toolchain | Minimum | Newest Conan 2.33 knows | Limited by |
+| Toolchain | Minimum for C++23 / C23 | Newest Conan 2.33 knows | Limited by |
 | :-- | :-- | :-- | :-- |
-| GCC | 14 | 16.2 | Conan accepts `cstd=23` only from GCC 14 |
-| Clang | 18 | 23 | Conan accepts `cstd=23` only from Clang 18 |
+| GCC | 13 | 16.2 | CI builds with 13 (cross), 14 (Linux) and 16 (MSYS2); CMake can ask for C++23 from GCC 11 and C23 from 9 |
+| Clang | 18 | 23 | unchanged since QCDX 0.3; older may work (CMake can ask for C++23 from Clang 12) but hasn't been tried |
 | AppleClang | 15 | 21 | `cppstd=23` from AppleClang 13; 15 is the oldest any QCDX doc lists |
-| MSVC | not supported | - | Conan accepts `cstd` 11 and 17 only for MSVC; no verify target uses it |
+| MSVC | not supported | - | no profile, flags or verify target for it yet |
 
-GCC 13 still works through the profiles that leave out `ompmiler.cstd`:
+The standards profile (`profiles/standards`) sets them for the project only
+(`&:compiler.cppstd`, `&:compiler.cstd`). Conan's profile plugin checks only
+plain `compiler.cstd` against the compiler, so a project-only C23 is not
+refused for GCC 13; CMake passes it as `-std=c2x`. Dependencies build with
+the default profile's standard.
 
-- Linux cross profiles
-- `x86_64-mingw-w64` (Ubuntu 24.04's cross GCC is 13)
+`pk doctor` compares the compiler with the project's standards using CMake's
+compile features:
 
-`pk_project_setup(C_STANDARD 23)`, in the root CMakeLists.txt file, will still
-compile C as C23 there.
+| Standard | GCC | Clang | AppleClang |
+| :-- | :-- | :-- | :-- |
+| C++17 | 7 | 5 | 10 |
+| C++20 | 8 | 5 | 10 |
+| C++23 | 11 | 12 | 13 |
+| C++26 | 14 | 17 | 16 |
+| C99 / C11 | 4 / 5 | 4 / 4 | 4 / 4 |
+| C17 | 8 | 7 | 11 |
+| C23 | 9 | 9 | 11 |
+
+A compiler can take the flag for a standard long before it has all of that
+standard's features; these are floors, not guarantees. The minimums in the
+first table are what QCDX is tested with.
 
 `<PREFIX>_CXX_STANDARD` and `<PREFIX>_C_STANDARD` accept 17, 20, 23, 26 and 99,
-11, 17, 23. Picking 26 would raise the compiler floor past the table above.
+11, 17, 23; `pk std` takes the same.
 
 ### Cross Toolchains
 
@@ -163,18 +179,14 @@ installed:
 ### Linux
 
 ```bash
-sudo apt install g++-14 cmake ninja-build git python3-pip pipx
+sudo apt install g++ cmake ninja-build git python3-pip pipx
 pipx install "conan>=2.4,<3"
 ```
 
-```bash
-export CC=gcc-14 CXX=g++-14
-```
-
-This is for Ubuntu 24.04, same as CI uses. Its default `cc` is GCC 13, which
-the native profile would detect and Conan would then reject for `cstd=23`; the
-`export` sends detection to GCC 14 instead of GCC 13. A distribution providing
-packaged CMake older than 3.30 needs CMake from `pipx install cmake`, the
+This is for Ubuntu 24.04, as CI uses. Its default GCC 13 builds the default
+C++23 / C23 project. CI installs `g++-14` and sets `CC=gcc-14 CXX=g++-14` to
+test with a newer one; do the same to match it. A distribution whose packaged
+CMake is older than 3.30 needs CMake from `pipx install cmake`, the
 `qcdx[tools]` extra, or Kitware's packages.
 
 ### macOS
@@ -185,10 +197,9 @@ brew install cmake ninja pipx
 pipx install "conan>=2.4,<3"
 ```
 
-AppleClang comes fom Xcode or the Command Line Tools. If `CC` is unset, the
-native profile detects AppleClang. Setting `CC` to a Homebrew causes `clang` to
-switch the profiles to `compiler=clang`, which `macos-*` targets don't expect
-to get.
+AppleClang comes from Xcode or the Command Line Tools. If `CC` is unset, the
+native profile detects AppleClang. Setting `CC` to a Homebrew `clang` switches
+the profiles to `compiler=clang`, which the `macos-*` targets don't expect.
 
 ### Windows (MSYS2)
 
@@ -217,10 +228,10 @@ is why `pip` needs `--break-system-packages`; `pipx` avoids this.
 `pk` chooses the MSYS2 environment from the first compiler found on `PATH`.
 
 `profiles/native` behaves differently outside of an MSYS2 shell. Without
-`MSYSTEM` it will fall back to Conan's default detection, which prefers
-`CC`/`CXX` and then **MSVC** if Visual Studio is installed. MSVC fails the
-`cstd=23` check. From PowerShell or cmd, set `CC`/`CXX` to the MSYS2 compiler
-first (CI does also).
+`MSYSTEM` it falls back to Conan's default detection, which prefers
+`CC`/`CXX` and then **MSVC** if Visual Studio is installed, and MSVC isn't
+supported yet. From PowerShell or cmd, set `CC`/`CXX` to the MSYS2 compiler
+first (CI does too). `pk doctor` says which compiler it found.
 
 ## Versions Pinned in CI
 

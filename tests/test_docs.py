@@ -34,3 +34,26 @@ def test_doc_references_exist(doc):
     missing += [path for path in NAMED.findall(text)
                 if not (ROOT / path).exists()]
     assert not missing
+
+
+# Misspellings that made it into the docs or code once
+TYPOS = ("writting", "funtion", "corrosponds", "intalling", "conan profile detec ", "compiler.cpstd", "ompmiler",
+         "of of ", "fom Xcode", "gloabl", "wehn", "pd dep", "teh ", "seperate", "occured", "recieve", "untill",
+         "enviroment", "dependancy", "dependancies", "neccessary", "succesful", "accross", "Coming Soon")
+TEXT_FILES = sorted(path for path in [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *(ROOT / "src").rglob("*.py"),
+                                      *(ROOT / "cmake").rglob("*"), *(ROOT / "template").rglob("*"),
+                                      *(ROOT / "dev").rglob("*")]
+                    if path.is_file() and "__pycache__" not in path.parts and "notes" not in path.parts)
+
+
+@pytest.mark.parametrize("typo", TYPOS)
+def test_no_known_typos(typo):
+    found = []
+    for path in TEXT_FILES:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        if typo in text and path.name != "test_docs.py":
+            found.append(path.relative_to(ROOT).as_posix())
+    assert not found, f"'{typo.strip()}' in {found}"

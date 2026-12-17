@@ -16,7 +16,7 @@ import types
 from pathlib import Path
 from typing import List, Optional
 
-from . import errors, registry, resources
+from . import config, errors, registry, resources
 from .layout import tree_part
 
 TEMPLATE_NAME = "qcdx"
@@ -38,9 +38,14 @@ build-time tool, all named NAME, that configures and builds right away.
   --tree=NAME|FILE      where each part goes: classic (default), minimal, one of
                         yours in ~/.pk/trees, or a tree file ('pk tree --help')
   --omit=PART,...       leave parts out, e.g. --omit=tools,clangd,pre-commit
-  --no-git              do not create a git repository and first commit
+  --cxx-std=N           C++ standard: 17, 20, 23 (default) or 26
+  --c-std=N             C standard: 99, 11, 17 or 23 (default)
+  --no-git, --git       skip (or make) the git repository and first commit
   --force               allow a DIR that exists and is not empty
-  -h, --help            this message"""
+  -h, --help            this message
+
+Defaults for every flag but --description and --force can be set once, in
+~/.pk/config: 'pk config --help'. Flags given here win."""
 
 # Same header pk.py's state_write() uses, so 'pk new' and 'pk sync' agree.
 STATE = """\
@@ -151,13 +156,32 @@ def apply_tree(target: Path, tree) -> None:
                          + result.stdout.split(marker, 1)[1].split("\n", 1)[1])
 
 
+def set_standards(target: Path, cxx: str, c: str) -> None:
+    """The project's own 'pk std', after the tree is applied (it finds the
+    profiles wherever the tree put them)."""
+    script = tree_part(target, "scripts", "scripts") / "pk.py"
+    args = [f"--cxx={cxx}"] if cxx else []
+    args += [f"--c={c}"] if c else []
+    env = dict(os.environ, PK_REPO_ROOT=str(target), PK_SELF_NAME="pk", NO_COLOR="1")
+    result = subprocess.run([sys.executable, str(script), "std", *args], cwd=str(target), env=env,
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise NewError("setting the standards failed (output above)")
+
+
 def create(name: str, directory: Optional[str], description: str, version: str, author: str, url: str,
-           license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None) -> Path:
+           license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
+           cxx_std: str = "", c_std: str = "") -> Path:
     names = kit_names()
     if names.problem(name):
         raise NewError(names.problem(name))
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise NewError("--version must be X.Y.Z")
+    for label, value, choices in (("cxx-std", cxx_std, ("17", "20", "23", "26")),
+                                  ("c-std", c_std, ("99", "11", "17", "23"))):
+        if value and value not in choices:
+            raise NewError(f"--{label} is one of {', '.join(choices)}, not '{value}'")
 
     for label, value in (("description", description), ("author", author), ("url", url),
                          ("license", license_id)):
@@ -218,6 +242,10 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         print(f"  tree: {tree.origin}" + (f"; {moved}" if moved else "")
               + (f"; left out: {' '.join(sorted(tree.omit))}" if tree.omit else ""))
 
+    if (cxx_std and cxx_std != "23") or (c_std and c_std != "23"):
+        set_standards(target, cxx_std, c_std)
+        print(f"  standards: C++{cxx_std or '23'}, C{c_std or '23'}")
+
     if use_git:
         init_git(target, name)
     return target
@@ -254,9 +282,23 @@ def init_git(target: Path, name: str) -> None:
 def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
-    options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": ""}
+    options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
+               "cxx-std": "", "c-std": ""}
     omit: List[str] = []
     use_git, force = True, False
+
+    saved, warnings = config.defaults()
+    for warning in warnings:
+        sys.stderr.write(f"warning: {warning}\n")
+    for option in options:
+        if option != "description" and f"new.{option}" in saved:
+            options[option] = saved[f"new.{option}"]
+    if "new.omit" in saved:
+        omit = [word for word in re.split(r"[,\s]+", saved["new.omit"]) if word]
+    if "new.git" in saved:
+        use_git = config.flag(saved["new.git"])
+
+    given_omit = False
     for arg in argv:
         key, sep, value = arg.partition("=")
         if arg in ("-h", "--help"):
@@ -265,16 +307,20 @@ def main(argv: List[str]) -> int:
         if sep and key[2:] in options and key.startswith("--"):
             options[key[2:]] = value
         elif sep and key == "--omit":
+            if not given_omit:
+                omit, given_omit = [], True
             omit += [word for word in re.split(r"[,\s]+", value) if word]
         elif arg == "--no-git":
             use_git = False
+        elif arg == "--git":
+            use_git = True
         elif arg == "--force":
             force = True
         elif not sep and arg.startswith("--") and (arg[2:] in options or arg == "--omit"):
             errors.report("PK104", f"pk new: {arg} needs a value, written {arg}=VALUE")
             return 2
         elif arg.startswith("-"):
-            flags = [f"--{option}" for option in options] + ["--omit", "--no-git", "--force", "--help"]
+            flags = [f"--{option}" for option in options] + ["--omit", "--no-git", "--git", "--force", "--help"]
             right = errors.closest(key, flags)
             errors.report("PK102", f"pk new: unknown option {arg}",
                           fixes=([f"{right}, not {key}"] if right else []) + ["pk new --help    (every option)"])
@@ -290,9 +336,11 @@ def main(argv: List[str]) -> int:
         errors.report("PK106", "pk new: missing NAME", fixes=["pk new NAME [DIR] [flag...]",
                                                             "pk new --help    (every option)"])
         return 2
+    url = options["url"].replace("{name}", name)
     try:
         target = create(name, directory, options["description"], options["version"], options["author"],
-                        options["url"], options["license"], use_git, force, options["tree"], omit)
+                        url, options["license"], use_git, force, options["tree"], omit,
+                        options["cxx-std"], options["c-std"])
     except NewError as error:
         errors.report("PK904", f"pk new: {error}")
         return 1
@@ -307,5 +355,6 @@ def main(argv: List[str]) -> int:
     steps.append("pk tree          where each part of the project lives")
     print("\nnext:\n" + "".join(f"  {step}\n" for step in steps))
     if not options["license"]:
-        print("  Choose a license: add a LICENSE file (releases attach it) and pass --license next time.")
+        print("  Choose a license: add a LICENSE file (releases attach it) and pass --license next time\n"
+              "  (or set it once: pk config set new.license MIT).")
     return 0

@@ -1,6 +1,6 @@
 """Local projects the global 'pk' knows about; 'pk list' outside a project.
 
-A project is remembered when 'pk new' creates it and when time the global 'pk'
+A project is remembered when 'pk new' creates it and each time the global 'pk'
 runs a command inside of it. Projects made from the GitHub template show up
 after their first 'pk' command too.
 
@@ -99,7 +99,7 @@ def forget(paths: List[str]) -> List[Dict[str, str]]:
 
 
 def project_name(project: Path) -> Optional[str]:
-    """The name provided by the root CMakeList.txt's project() call."""
+    """The name given to project() in the root CMakeLists.txt."""
     try:
         text = (project / "CMakeLists.txt").read_text(encoding="utf-8")
     except OSError:
