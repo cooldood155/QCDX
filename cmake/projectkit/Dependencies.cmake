@@ -240,10 +240,36 @@ function(_pk_deps_require name)
   endif()
 endfunction()
 
-# The fetch manager: downloads the package's source once per build tree and
-# adds it to the build. OVERRIDE_FIND_PACKAGE makes the find_package() after
-# it find these targets; SYSTEM keeps the package's own headers out of the
-# project's warnings, EXCLUDE_FROM_ALL builds only what the project links.
+# Where the fetch manager keeps sources, shared by every build tree and
+# project: PK_FETCH_CACHE (cache variable or environment), else
+# $PK_HOME/fetch, else ~/.pk/fetch. OFF keeps them in each build tree.
+function(_pk_fetch_cache OUT_VAR)
+  if(DEFINED PK_FETCH_CACHE)
+    set(root "${PK_FETCH_CACHE}")
+  elseif(DEFINED ENV{PK_FETCH_CACHE})
+    set(root "$ENV{PK_FETCH_CACHE}")
+  elseif(DEFINED ENV{PK_HOME})
+    set(root "$ENV{PK_HOME}/fetch")
+  elseif(DEFINED ENV{USERPROFILE} AND CMAKE_HOST_WIN32)
+    set(root "$ENV{USERPROFILE}/.pk/fetch")
+  else()
+    set(root "$ENV{HOME}/.pk/fetch")
+  endif()
+  if(root MATCHES "^(OFF|off|0|FALSE|false|NO|no)$")
+    set(root "")
+  endif()
+  file(TO_CMAKE_PATH "${root}" root)
+  set(${OUT_VAR} "${root}" PARENT_SCOPE)
+endfunction()
+
+# The fetch manager: downloads the package's source and adds it to the build.
+# The source is downloaded once per pin (git tag or sha256) into the fetch
+# cache and reused by every tree and project after that; a lock keeps two
+# configures from filling the same folder at once, and a folder is only used
+# once it was filled completely. OVERRIDE_FIND_PACKAGE makes the
+# find_package() after it find these targets; SYSTEM keeps the package's own
+# headers out of the project's warnings, EXCLUDE_FROM_ALL builds only what
+# the project links.
 function(_pk_deps_fetch name pkg)
   pk_get_state(DEPS_${name}_FETCH_GIT git)
   pk_get_state(DEPS_${name}_FETCH_TAG tag)
@@ -259,8 +285,31 @@ function(_pk_deps_fetch name pkg)
   else()
     set(source URL "${url}" URL_HASH "SHA256=${sha256}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   endif()
-  FetchContent_Declare(${content} ${source} SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
-  FetchContent_MakeAvailable(${content})
+  _pk_fetch_cache(cache_root)
+  if(cache_root STREQUAL "")
+    FetchContent_Declare(${content} ${source} SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+    FetchContent_MakeAvailable(${content})
+  else()
+    if(NOT git STREQUAL "")
+      set(pin "${tag}")
+    else()
+      string(SUBSTRING "${sha256}" 0 16 pin)
+    endif()
+    string(MAKE_C_IDENTIFIER "${content}-${pin}" key)
+    set(cache "${cache_root}/${key}")
+    file(MAKE_DIRECTORY "${cache_root}")
+    file(LOCK "${cache_root}/${key}.lock" GUARD FUNCTION TIMEOUT 900)
+    string(TOUPPER "${content}" content_upper)
+    if(EXISTS "${cache}/.pk-fetched")
+      set(FETCHCONTENT_SOURCE_DIR_${content_upper} "${cache}")
+      FetchContent_Declare(${content} ${source} SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+    else()
+      file(REMOVE_RECURSE "${cache}")
+      FetchContent_Declare(${content} ${source} SOURCE_DIR "${cache}" SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+    endif()
+    FetchContent_MakeAvailable(${content})
+    file(TOUCH "${cache}/.pk-fetched")
+  endif()
 
   if(NOT module_path STREQUAL "")
     list(APPEND CMAKE_MODULE_PATH "${${content}_SOURCE_DIR}/${module_path}")

@@ -432,8 +432,14 @@ entry, one of:
 The package is added to the build with `SYSTEM` (its headers don't get the
 project's warnings), `EXCLUDE_FROM_ALL` (only what the project links is
 built) and `OVERRIDE_FIND_PACKAGE` (the `find_package()` after it finds the
-fetched targets). Its sources are downloaded once per build tree, into
-`build/<preset>/_deps/`. The package must build with CMake and define the
+fetched targets). Its source is downloaded once per pin, into the fetch cache
+(`~/.pk/fetch/<name>_<tag>`, or `$PK_HOME/fetch`), and every tree and project
+after that uses it from there: only the first build downloads. With
+`ccache` installed, the package's compiled files are reused too, since every
+tree compiles the same source path. `PK_FETCH_CACHE` (environment or `-D`)
+moves the cache; `PK_FETCH_CACHE=OFF` keeps each tree's own copy in
+`build/<preset>/_deps/`. A tag that moves, like a branch, is never fetched
+again once cached: pin tags or commits. The package must build with CMake and define the
 targets the `"cmake"` section names (most do, under the same `pkg::name`
 aliases).
 

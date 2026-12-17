@@ -193,7 +193,7 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
                      fix_hint("or install the system package with its development files")]
         return Diagnosis("PK503", why, fixes, details, (f"{CMAKE}/command/find_package.html",))
 
-    match = re.search(r"SHA256 hash of\s+(\S+)\s+does not match expected value\s+expected:\s*'(\w+)'\s+"
+    match = re.search(r"SHA256 hash of\s+(.+?)\s+does not match expected value\s+expected:\s*'(\w+)'\s+"
                       r"actual:\s*'(\w+)'", text)
     if match:
         name = re.search(r"fc-stamp/([^/\s]+)/", text)

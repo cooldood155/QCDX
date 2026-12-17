@@ -57,6 +57,7 @@ def test_new_refuses_unknown_framework(pk, tmp_path):
 
 
 # --deps=none builds and tests with only CMake, Ninja and a compiler
+@pytest.mark.slow
 @requires_cmake
 @requires_ninja
 def test_no_packages_builds_and_tests(pk, tmp_path):

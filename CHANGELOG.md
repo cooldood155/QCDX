@@ -37,6 +37,12 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- Fetch cache: the fetch manager downloads each package once per pin into
+  `~/.pk/fetch/` and every tree and project reuses it (with ccache, its
+  compiled files too). `PK_FETCH_CACHE` moves it, `PK_FETCH_CACHE=OFF` keeps
+  each tree's own copy.
+- QCDX's tests run in parallel (`python -m pytest -n auto`, pytest-xdist, in
+  CI too); the ones that build projects are marked `slow`.
 - `pk new` with no name, on a terminal, asks for the name and every choice
   (tree, package manager, test framework, generator, standards, license,
   description), numbered, with your `pk config` defaults as what Enter keeps.

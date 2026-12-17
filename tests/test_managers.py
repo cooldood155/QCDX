@@ -107,6 +107,7 @@ def test_config_new_deps(pk, tmp_path):
 
 # fetch, end to end and offline: an archive pinned by its sha256, built and run;
 # a changed archive stops the configure with PK507
+@pytest.mark.slow
 @requires_cmake
 @requires_ninja
 def test_fetch_archive_builds(pk, tmp_path):
@@ -138,11 +139,58 @@ def test_fetch_archive_builds(pk, tmp_path):
     code, out = pk("build", "--no-tests", cwd=project)
     assert code == 0, out
     assert "CMake fetches their sources" in out
+    cached = tmp_path / "pk-home" / "fetch" / f"hello_{sha256[:16]}"
+    assert (cached / ".pk-fetched").is_file() and (cached / "include" / "hello.hpp").is_file()
+    assert not (project / "build" / "native-debug" / "_deps" / "hello-src").exists()
     code, out = pk("run", cwd=project)
     assert code == 0 and "rocket 0.0.0" in out, out
 
     data["packages"]["hello"]["fetch"]["sha256"] = "0" * 64
     (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
-    shutil.rmtree(project / "build" / "native-debug" / "_deps", ignore_errors=True)
     code, out = pk("build", "--reset", "--no-tests", cwd=project)
     assert code != 0 and "PK507" in out and sha256 in out, out
+
+
+# A second project reuses the fetched source instead of downloading it again
+@pytest.mark.slow
+@requires_cmake
+@requires_ninja
+def test_fetch_cache_is_shared(pk, tmp_path):
+    source = tmp_path / "hello"
+    (source / "include").mkdir(parents=True)
+    (source / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.25)\nproject(hello LANGUAGES CXX)\nadd_library(hello INTERFACE)\n"
+        "add_library(hello::hello ALIAS hello)\n"
+        "target_include_directories(hello INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)\n", encoding="utf-8")
+    (source / "include" / "hello.hpp").write_text("inline int hello_answer() { return 42; }\n", encoding="utf-8")
+    archive = tmp_path / "hello.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(source, arcname="hello")
+    sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+    for name in ("one", "two"):
+        assert pk("new", name, "--no-git", "--deps=none")[0] == 0
+        project = tmp_path / name
+        data = deps(project)
+        data["manager"] = "fetch"
+        data["packages"]["hello"] = {"ref": "hello/1.0", "kind": "requires",
+                                     "cmake": {"package": "hello", "targets": ["hello::hello"]},
+                                     "fetch": {"url": archive.as_posix(), "sha256": sha256}}
+        (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+        apps = project / "apps" / "CMakeLists.txt"
+        linked = f"LINK_PRIVATE {name}::{name}"
+        apps.write_text(read(apps).replace(linked + ")", linked + "\n  DEPS hello)"), encoding="utf-8")
+        if name == "two":
+            archive.unlink()  # from the cache now, or not at all
+        code, out = pk("build", "--no-tests", cwd=project)
+        assert code == 0, out
+
+
+# The archive check is read even when the path has spaces (Windows user folders)
+def test_pk507_with_spaces():
+    from pklib import readers
+
+    text = ("CMake Error at build/x/CMakeFiles/fc-stamp/hello/verify-hello.cmake:29 (message):\n"
+            "  error: SHA256 hash of\n\n    C:/Users/Some One/tmp/hello.tar.gz\n\n  does not match expected value\n\n"
+            "    expected: '00ff'\n      actual: 'abcd'\n\n")
+    found, _lines = readers.read("configure", "cmake", text, {"root": "."})
+    assert found is not None and found.code == "PK507" and "abcd" in str(found.fixes)

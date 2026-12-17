@@ -79,6 +79,7 @@ def test_generator_command_multi(pk, tmp_path):
 
 # One tree, three generators in turn: each switch configures fresh, builds,
 # runs from bin/ and stages (fetch manager, no tests: nothing is downloaded)
+@pytest.mark.slow
 @requires_cmake
 @requires_ninja
 @requires_make

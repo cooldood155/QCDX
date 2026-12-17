@@ -9,7 +9,7 @@ import pytest
 
 from conftest import ROOT, requires_cmake
 
-pytestmark = requires_cmake
+pytestmark = [requires_cmake, pytest.mark.slow]
 
 KIT = (ROOT / "cmake" / "projectkit").as_posix()
 

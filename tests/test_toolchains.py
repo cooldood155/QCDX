@@ -46,6 +46,7 @@ def test_native_profile_reads_pk_cc():
 
 
 # One tree: detected compiler, then clang (remembered), then auto again
+@pytest.mark.slow
 @requires_cmake
 @requires_ninja
 @requires_both

@@ -24,7 +24,9 @@ QCDX is three things kept in one version (`cmake/projectkit/VERSION`):
 ## Checking a change
 
 ```bash
-python -m pytest -q                       # everything, about a minute
+python -m pip install pytest pytest-xdist   # once
+python -m pytest -q -n auto               # everything, in parallel (run it from the repo root)
+python -m pytest -q -n auto -m "not slow" # without the tests that build projects
 pre-commit run --all-files                # lint, ASCII, whitespace, workflows
 pipx install -e . --suffix=_dev           # once: this clone as pk_dev
 pk_dev new probe --no-git && cd probe && pk_dev test && pk_dev stage
@@ -32,8 +34,9 @@ pk_dev new probe --no-git && cd probe && pk_dev test && pk_dev stage
 
 `tests/` has a file per area (`test_managers.py`, `test_generators.py`,
 `test_frameworks.py`, `test_toolchains.py`, `test_std.py`, `test_config.py`,
-...). Tests that build need CMake and Ninja and are skipped without them;
-none of them need the network.
+...). Tests that build are marked `slow`, need CMake and Ninja and are skipped
+without them; none of them need the network. Every test has its own
+`PK_HOME`, so they run in parallel safely.
 
 ## Docs
 
