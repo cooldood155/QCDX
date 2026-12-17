@@ -84,6 +84,12 @@ macro(pk_project_setup)
 
   pk_project_prefix(PK_PREFIX)
 
+  # Set by 'pk build --toolchain=NAME' so the tree remembers it; read here
+  # so CMake doesn't call it an unused variable.
+  if(DEFINED PK_TOOLCHAIN AND NOT PK_TOOLCHAIN STREQUAL "auto")
+    message(STATUS "ProjectKit: toolchain '${PK_TOOLCHAIN}'")
+  endif()
+
   if(PROJECT_SOURCE_DIR STREQUAL PROJECT_BINARY_DIR)
     message(FATAL_ERROR
       "In-source builds are not supported, please use a build directory")

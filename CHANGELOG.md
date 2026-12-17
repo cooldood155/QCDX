@@ -35,6 +35,13 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- Toolchains: `pk build --toolchain=NAME` (gcc, clang, gcc-14, a path, or
+  auto) builds a tree with that compiler instead of the one `PATH`, `CC` or
+  the MSYS2 environment would give, and the tree remembers it.
+  `PK_TOOLCHAIN` in pk.conf is the project's default, `build.toolchain` in
+  `pk config` yours. Conan follows it through the native profile (`PK_CC`,
+  `PK_CXX`), and the dependencies reinstall when it changes. `pk status`
+  shows each tree's compiler.
 - Test frameworks: `pk_create_test(... FRAMEWORK catch2|gtest|doctest|boost|none)`
   and `pk new --tests=FRAMEWORK` (`new.tests` in `pk config`). pk_create_test
   finds the framework's package and includes its CMake module itself; each

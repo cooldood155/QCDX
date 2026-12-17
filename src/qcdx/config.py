@@ -77,6 +77,8 @@ KEYS = (
         one_of("conan", "fetch", "system", "none")),
     Key("new.tests", "test framework of new projects: catch2, gtest, doctest, boost or none",
         one_of("catch2", "gtest", "doctest", "boost", "none")),
+    Key("build.toolchain", "compiler every build uses unless a project or flag says otherwise: gcc, clang, "
+        "gcc-14, a path, or auto", any_text),
     Key("new.generator", "CMake generator of new projects: Ninja, Unix Makefiles, multi, ...", any_text),
 )
 NAMES = [key.name for key in KEYS]

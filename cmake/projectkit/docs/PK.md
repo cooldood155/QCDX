@@ -108,6 +108,37 @@ cannot be run: `run`, `test`, `memcheck` and `sanitize` refuse `-x`.
 with its own remembered options. `analyze`, `memcheck` and `sanitize` use one
 automatically so your normal tree keeps compiling quick.
 
+## Toolchains
+
+Which compiler builds a tree is picked on purpose, not by whatever is first on
+`PATH` or in `CC`:
+
+```bash
+pk build --toolchain=clang        # this tree; it remembers it
+pk build --toolchain=gcc-14       # a versioned one
+pk build --toolchain=/opt/llvm/bin/clang
+pk build --toolchain=auto         # back to detection
+```
+
+`PK_TOOLCHAIN=clang` in `scripts/helpers/pk/pk.conf` is the project's default,
+`pk config set build.toolchain clang` yours (every project). The flag wins,
+then the tree's remembered one, the project's, yours; with none of them,
+detection decides as before (`CC`/`CXX`, the MSYS2 environment, Conan's
+default).
+
+The C++ compiler is the C compiler's sibling (`clang` -> `clang++`, `gcc-14`
+-> `g++-14`, same folder). CMake gets both as `CMAKE_C_COMPILER` and
+`CMAKE_CXX_COMPILER`; Conan gets them through `PK_CC`/`PK_CXX`, which the
+native profile reads (it detects that compiler's version and sets
+`tools.build:compiler_executables`), and they're part of the dependency
+checksum, so switching reinstalls the dependencies for the new compiler. A
+tree that changes compiler configures from scratch. The banner and
+`pk status` show it; `pk doctor` checks your default.
+
+Projects made before QCDX 0.4.0 need the native profile's `PK_CC` lines for
+Conan to follow (copy them from QCDX's `template/profiles/native`); on the
+fetch and system managers it works without them.
+
 ## Generators
 
 CMake is always the meta build system; the generator is the build system it
