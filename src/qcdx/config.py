@@ -1,0 +1,239 @@
+"""Per-user defaults for 'pk new', and 'pk config' to read and change them.
+
+    ~/.pk/config  # PK_HOME moves ~/.pk
+
+One KEY=value per line, '#' starts a comment. Flags given to 'pk new' always
+win over the file. A team can share one file: copy it to each ~/.pk/config,
+or point PK_HOME at a shared folder.
+
+    new.tree=minimal
+    new.omit=tools,clangd
+    new.author=Evan R. Reumann <evanrileyreumann@gmail.com>
+    new.license=MIT
+    new.git=off
+    new.cxx-std=20
+    new.c-std=17
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+
+from . import errors, registry
+
+HEADER = """\
+# pk's per-user defaults ('pk config --help'). Flags given to a command win
+# over these. Written by 'pk config set'; edit it by hand just as well.
+"""
+
+TRUE = ("1", "on", "yes", "true")
+FALSE = ("0", "off", "no", "false")
+
+
+class Key(NamedTuple):
+    name: str
+    meaning: str
+    check: Callable[[str], str]
+
+
+class ConfigError(Exception):
+    pass
+
+
+def any_text(value: str) -> str:
+    if '"' in value or "\n" in value:
+        return "cannot contain quotes or newlines"
+    return ""
+
+
+def switch(value: str) -> str:
+    return "" if value.lower() in TRUE + FALSE else "is on or off"
+
+
+def one_of(*choices: str) -> Callable[[str], str]:
+    def check(value: str) -> str:
+        return "" if value in choices else f"is one of {', '.join(choices)}"
+    return check
+
+
+def semver(value: str) -> str:
+    return "" if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value) else "is X.Y.Z"
+
+
+KEYS = (
+    Key("new.tree", "tree of new projects: classic, minimal, yours, or a tree file", any_text),
+    Key("new.omit", "parts new projects leave out, comma separated (tools,clangd,...)", any_text),
+    Key("new.author", "recipe author, e.g. 'Name <mail>' (default: git's user.name/email)", any_text),
+    Key("new.license", "SPDX license of new projects, e.g. MIT", any_text),
+    Key("new.url", "recipe url of new projects; {name} becomes the project's name", any_text),
+    Key("new.version", "first version of new projects, X.Y.Z", semver),
+    Key("new.git", "create a git repository and first commit (on, off)", switch),
+    Key("new.cxx-std", "C++ standard of new projects", one_of("17", "20", "23", "26")),
+    Key("new.c-std", "C standard of new projects", one_of("99", "11", "17", "23")),
+)
+NAMES = [key.name for key in KEYS]
+
+USAGE = """\
+usage: pk config [list]           every setting, and where the file is
+       pk config get KEY          one setting's value (exit 1 when unset)
+       pk config set KEY VALUE    change one
+       pk config unset KEY        back to pk's own default
+       pk config path             the file's path
+
+Per-user defaults, in {path}. Flags given to a command
+always win over them. PK_HOME moves ~/.pk.
+
+keys:
+{keys}"""
+
+
+def config_file() -> Path:
+    return registry.home() / "config"
+
+
+def find(name: str) -> Optional[Key]:
+    return next((key for key in KEYS if key.name == name), None)
+
+
+def parse(text: str, origin: str) -> Dict[str, str]:
+    values: Dict[str, str] = {}
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, sep, value = line.partition("=")
+        name, value = name.strip(), value.strip().strip("\"'")
+        if not sep or not name:
+            raise ConfigError(f"{origin}:{number}: '{line}' is not KEY=value")
+        values[name] = value
+    return values
+
+
+def load() -> Dict[str, str]:
+    """Every setting in the file; {} when there is no file."""
+    path = config_file()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise ConfigError(f"cannot read {path}: {error}") from error
+    return parse(text, str(path))
+
+
+def save(values: Dict[str, str]) -> None:
+    """Keeps the file's comments and order; new keys go at the end."""
+    path = config_file()
+    try:
+        old = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        old = HEADER.splitlines()
+    left = dict(values)
+    lines: List[str] = []
+    for line in old:
+        name = line.partition("=")[0].strip()
+        if line.strip() and not line.strip().startswith("#") and "=" in line:
+            if name in left:
+                lines.append(f"{name}={left.pop(name)}")
+            continue
+        lines.append(line)
+    lines += [f"{name}={value}" for name, value in left.items()]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    with open(temporary, "w", encoding="utf-8", newline="\n") as file:
+        file.write("\n".join(lines).rstrip("\n") + "\n")
+    os.replace(temporary, path)
+
+
+def problem(name: str, value: str) -> str:
+    key = find(name)
+    if key is None:
+        right = errors.closest(name, NAMES)
+        return f"no key '{name}'" + (f" (did you mean {right}?)" if right else "")
+    why = key.check(value)
+    return f"{name} {why}, not '{value}'" if why else ""
+
+
+def flag(value: str) -> bool:
+    return value.lower() in TRUE
+
+
+def defaults() -> Tuple[Dict[str, str], List[str]]:
+    """The 'pk new' defaults, and a warning per setting that is ignored
+    because it is wrong (a broken file never stops 'pk new')."""
+    try:
+        values = load()
+    except ConfigError as error:
+        return {}, [f"{error}; ignoring {config_file()}"]
+    good: Dict[str, str] = {}
+    warnings = []
+    for name, value in values.items():
+        why = problem(name, value)
+        if why:
+            warnings.append(f"{config_file()}: {why}; ignored")
+        else:
+            good[name] = value
+    return good, warnings
+
+
+def main(argv: List[str]) -> int:
+    path = config_file()
+    command = argv[0] if argv else "list"
+    args = argv[1:]
+    if command in ("-h", "--help", "help"):
+        width = max(len(name) for name in NAMES)
+        print(USAGE.format(path=path, keys="\n".join(f"  {key.name:<{width}}  {key.meaning}" for key in KEYS)))
+        return 0
+    if command == "path":
+        print(path)
+        return 0
+    try:
+        values = load()
+    except ConfigError as error:
+        errors.report("PK906", f"pk config: {error}", fixes=[f"fix or delete {path}"])
+        return 1
+
+    if command == "list" and not args:
+        if not values:
+            print(f"nothing set yet ({path}): 'pk config set KEY VALUE', 'pk config --help' lists the keys")
+            return 0
+        width = max(len(name) for name in values)
+        for name, value in values.items():
+            why = problem(name, value)
+            print(f"{name:<{width}}  {value}" + (f"    <- ignored: {why}" if why else ""))
+        print(f"\n({path})")
+        return 0
+    if command == "get" and len(args) == 1:
+        if find(args[0]) is None:
+            errors.report("PK906", f"pk config: {problem(args[0], '')}", fixes=["pk config --help    (the keys)"])
+            return 2
+        if args[0] not in values:
+            return 1
+        print(values[args[0]])
+        return 0
+    if command == "set" and len(args) >= 2:
+        name, value = args[0], " ".join(args[1:])
+        why = problem(name, value)
+        if why:
+            errors.report("PK906", f"pk config: {why}", fixes=["pk config --help    (keys and values)"])
+            return 2
+        values[name] = value
+        save(values)
+        print(f"{name}={value}")
+        return 0
+    if command == "unset" and len(args) == 1:
+        if args[0] not in values:
+            print(f"{args[0]} is not set")
+            return 0
+        del values[args[0]]
+        save(values)
+        print(f"unset {args[0]}")
+        return 0
+    right = errors.closest(command, ["list", "get", "set", "unset", "path"])
+    errors.report("PK106", f"pk config: cannot read '{' '.join(argv)}'",
+                  fixes=([f"pk config {right} ..."] if right and right != command else [])
+                  + ["pk config --help    (every form)"])
+    return 2

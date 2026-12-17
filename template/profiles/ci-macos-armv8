@@ -4,6 +4,8 @@
 # the Xcode one that xcrun resolves. Naming bare 'clang' would let a
 # Homebrew LLVM earlier on PATH win and silently contradict the setting.
 
+include(standards)
+
 [settings]
 os=Macos
 arch=armv8

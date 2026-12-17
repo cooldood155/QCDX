@@ -1,0 +1,12 @@
+# The project's C and C++ standards. Every other profile includes this one.
+#
+# '&:' sets them for this project only: dependencies build with the default
+# profile's standards, which Conan Center has binaries for. Conan's toolchain
+# passes them on to CMake, so they win over pk_project_setup()'s.
+#
+# Change them with 'pk std CXX C' (e.g. 'pk std 20 17'), which keeps
+# pk_project_setup() in CMakeLists.txt the same.
+
+[settings]
+&:compiler.cppstd=23
+&:compiler.cstd=23

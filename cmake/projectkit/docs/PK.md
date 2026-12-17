@@ -28,7 +28,7 @@ scripts), `pk build` then works anywhere inside the project, with
 tab completion for commands, flags, build types and app names.
 
 If you want to define a `pk` function that works in any `QCDX` templated
-project, save the funtion to a file once, then nothing depends on where the
+project, save the function to a file once, then nothing depends on where the
 script is located. Replace `$HOME` with any absolute prefix you wish:
 
 ```bash
@@ -60,7 +60,7 @@ type pk
 | `format`    | clang-format all C/C++ files, `--check` only reports            |
 | `status`    | build trees, their options, Conan output, compile_commands.json |
 | `list`      | build types, apps, cross targets and whether each is ready      |
-| `doctor`    | required and optional tools; `--fix` creates Conan's profile    |
+| `doctor`    | tools, versions, standards; `--fix` creates Conan's profile     |
 | `fix`       | apply the last error's fix, then run the failed command again   |
 | `explain`   | what an error code means (`why` too); the last error without one|
 | `sync`      | update the kit from the QCDX template, as one commit            |
@@ -69,9 +69,10 @@ type pk
 | `package`   | runs `scripts/package.py` with the given arguments              |
 | `release`   | runs `scripts/release.py` with the given arguments              |
 | `rename`    | runs `scripts/bootstrap.py` with the given arguments            |
+| `std`       | show or set the project's C and C++ standards (`pk std 20 17`)  |
 | `shell-init`| prints the `pk` function and completion for `~/.bashrc`         |
 
-Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install, `st`
+Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install,
 `st` status, `ls` list, `fmt` format, `purge` or `distclean` full-clean,
 `upgrade` sync, plus any *unambiguous* prefix.
 
@@ -82,7 +83,7 @@ Build types are `debug` (`d`), `release` (`r`), `relwithdebinfo` (`rwd`) and
 
 **Dependencies.** After each install pk writes `build/<Type>/pk-deps.stamp`
 with a checksum of `conanfile.py`, `deps.json`, `conan.lock` and the profiles
-used. Conan runs again only when that checksum changes, the toolchain is
+used (`profiles/standards` included). Conan runs again only when that checksum changes, the toolchain is
 missing, `--update` is given, or the tests need Catch2 and the last install
 skipped it. Without tests pk passes `tools.build:skip_test=True` and
 `tools.graph:skip_test=True`, so Catch2 is neither downloaded nor built.
@@ -105,6 +106,41 @@ cannot be run: `run`, `test`, `memcheck` and `sanitize` refuse `-x`.
 **Variants.** `--variant=NAME` builds in `build/<preset>-NAME`, a separate tree
 with its own remembered options. `analyze`, `memcheck` and `sanitize` use one
 automatically so your normal tree keeps compiling quick.
+
+## Standards
+
+The project's C and C++ standards live in two places that `pk std` keeps the
+same:
+
+- `profiles/standards`, a Conan profile that every other profile includes.
+  It sets `&:compiler.cppstd` and `&:compiler.cstd`: the `&:` means *this
+  project only*. Conan's toolchain hands them to CMake, so they win.
+- `pk_project_setup(CXX_STANDARD .. C_STANDARD ..)` in `CMakeLists.txt`,
+  which CMake uses when it configures without Conan.
+
+```bash
+pk std              # C++23  C23   from profiles/standards
+pk std 20           # C++20, C stays
+pk std 17 11        # C++17 and C11
+pk std --c=17 -n    # what would change, nothing written
+```
+
+C++ takes 17, 20, 23 or 26; C takes 99, 11, 17 or 23. The next build
+reinstalls the dependencies (the profile is in their checksum) and configures
+again.
+
+Dependencies are built with the default profile's standard (Conan's
+`profile detect` picks the compiler's own, e.g. `gnu17`), not the project's.
+Conan Center has prebuilt binaries for those, and Conan only checks plain
+`compiler.cstd` against the compiler, so GCC 13 builds a C23 project
+(CMake passes `-std=c2x`).
+
+A project made with QCDX 0.3.x or older has no `profiles/standards`: its
+profiles set the standards themselves, for the dependencies too. `pk std` shows them, and
+`pk std CXX C` creates `profiles/standards` and makes every profile include
+it (the native profile loses its `compiler.cppstd`/`compiler.cstd` lines,
+cross and CI profiles their `&:` ones). `pk doctor` says when the profile and
+`pk_project_setup()` disagree.
 
 ## Output and errors
 
@@ -354,6 +390,9 @@ PK_VERBOSE=1                             # --verbose by default
 ```
 
 A fork of the template should set `PK_UPSTREAM_URL` to its own repository.
+
+Defaults for new projects (`pk new`) are per user, not per project: `pk
+config`, in [`RUNNING_PK.md`](https://github.com/cooldood155/QCDX/blob/main/docs/RUNNING_PK.md#per-user-defaults).
 
 `NO_COLOR=1` turns colors off, `PK_LINKS=0` the clickable links.
 

@@ -36,7 +36,7 @@ function(pk_create_tool)
 
   if(NOT ARG_SOURCE_DIR AND NOT ARG_SOURCES)
     message(FATAL_ERROR
-      "'pk_create_tool' (func): No sources were recieved; 'SOURCE_DIR' and "
+      "'pk_create_tool' (func): No sources were received; 'SOURCE_DIR' and "
       "'SOURCES' are empty?")
   endif()
 

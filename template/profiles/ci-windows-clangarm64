@@ -1,3 +1,5 @@
+include(standards)
+
 [settings]
 os=Windows
 arch=armv8

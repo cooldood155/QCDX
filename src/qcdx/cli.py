@@ -8,12 +8,13 @@ vendored decides what 'pk build' does, never the installed QCDX version.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional
 
-from . import errors, new, registry, resources
+from . import config, errors, new, registry, resources
 from .layout import project_script, tree_part
 from .errors import _ensure_utf8
 
@@ -26,6 +27,7 @@ usage:
                                 removing old projects
   pk tree [NAME|FILE]           the trees 'pk new --tree=' takes, or one of them
                                 drawn (to copy and edit: pk tree minimal > my.tree)
+  pk config [get|set|unset] ... per-user defaults for 'pk new' ('pk config --help')
   pk cmake-dir                  print the QCDX CMake package directory, for
                                 -DQCDX_DIR=... or CMAKE_PREFIX_PATH
   pk explain [CODE]             what an error code (error[PK401]) means and how
@@ -34,6 +36,18 @@ usage:
 
 Inside a project every other command (build, run, test, sync, ...) runs the
 project's own scripts/pk.py; 'pk help' there lists them all.{where}"""
+
+
+def self_name() -> str:
+    """The name pk was run as: pk, or pk_dev for an editable install made
+    with 'pipx install --suffix=_dev -e .', so messages name the right one."""
+    name = os.path.splitext(re.split(r"[\\/]", sys.argv[0] or "")[-1])[0]
+    return name if re.fullmatch(r"(pk|qcdx)(_\w+)?", name) else "pk"
+
+
+def where_installed() -> str:
+    root = resources.source_root()
+    return f" (source: {root})" if root is not None else ""
 
 
 def find_project(start: Path) -> Optional[Path]:
@@ -67,7 +81,7 @@ def tool_path(env: dict) -> None:
 
 def delegate(project: Path, argv: List[str]) -> int:
     registry.remember(project)
-    env = dict(os.environ, PK_SELF_NAME="pk")
+    env = dict(os.environ, PK_SELF_NAME=self_name())
     tool_path(env)
     script = str(project_script(project))
     try:
@@ -78,7 +92,7 @@ def delegate(project: Path, argv: List[str]) -> int:
 
 def list_projects(argv: List[str]) -> int:
     """'pk list' outside a project: every project known to QCDX pk, most
-    recently used (by gloabl pk) listed first."""
+    recently used (by the global pk) listed first."""
     prune = False
     for arg in argv:
         if arg == "--prune":
@@ -168,8 +182,10 @@ def run(argv: List[str]) -> int:
 
     if command == "new":
         return new.main(argv[1:])
+    if command == "config":
+        return config.main(argv[1:])
     if command in ("--version", "-V", "version"):
-        print(f"QCDX {resources.version()}")
+        print(f"QCDX {resources.version()}{where_installed()}")
         if project is not None:
             print(f"kit {project_kit_version(project)} in {project}")
         return 0
@@ -187,7 +203,7 @@ def run(argv: List[str]) -> int:
     if command in ("", "help", "-h", "--help"):
         print(HELP.format(version=resources.version(), where="\n\n(no project here)"))
         return 0
-    here = ("new", "list", "tree", "cmake-dir", "explain", "help", "--version")
+    here = ("new", "list", "tree", "config", "cmake-dir", "explain", "help", "--version")
     right = errors.closest(command, here)
     fixes = [f"pk {right}    ({right}, not {command}, works here)"] if right else []
     errors.report("PK200", f"'pk {command}' needs a project, and there is none in {Path.cwd()} or above",

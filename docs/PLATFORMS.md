@@ -22,25 +22,25 @@ Tools needed on the **development machine** are listed within the
 | Windows       | `x86_64`  | `windows-ucrt64`, `windows-clang64`   | `cross-x86_64-mingw-w64`       | yes (`windows-ucrt64`)       |
 | Windows       | `arm64`   | `windows-clangarm64`                  | `cross-aarch64-mingw-llvm-w64` | yes (`windows-clangarm64`)   |
 
-"Released by default" corrosponds to the variable `PK_RELEASE_TARGETS` within
-`scripts/helpers/releases/release/release.conf`
+"Released by default" corresponds to the variable `PK_RELEASE_TARGETS` in
+`scripts/helpers/release/release.conf`
 
 ## Native Targets
 
-Native targets build on the machine its binaries are meant to run on, and runs
-tests on the binaries.
+Native targets build on the machine their binaries are meant to run on, and
+run the tests on those binaries.
 
 | Target | Build machine | Toolchain | ABI | C runtime | C++ runtime |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| `linux-x86_64` | Linux `x86_64` | GCC 14+ or Clang 18+ | Itanium | glibc | libstdc++ (GCC), libstdc++ or libc++ (Clang) |
-| `linux-armv8` | Linux `aarch64` | GCC 14+ or Clang 18+ | Itanium | glibc | same as above |
+| `linux-x86_64` | Linux `x86_64` | GCC 13+ or Clang 18+ | Itanium | glibc | libstdc++ (GCC), libstdc++ or libc++ (Clang) |
+| `linux-armv8` | Linux `aarch64` | GCC 13+ or Clang 18+ | Itanium | glibc | same as above |
 | `macos-armv8` | macOS, Apple silicon | AppleClang | Itanium | libSystem | libc++ |
 | `macos-x86_64` | macOS, Intel | AppleClang | Itanium | libSystem | libc++ |
-| `windows-ucrt64` | Windows `x86_64`, MSYS2 UCRT64 | GCC 14+ | MinGW | UCRT | libstdc++ |
+| `windows-ucrt64` | Windows `x86_64`, MSYS2 UCRT64 | GCC 13+ | MinGW | UCRT | libstdc++ |
 | `windows-clang64` | Windows `x86_64`, MSYS2 CLANG64 | Clang 18+ | MinGW | UCRT | libc++ |
 | `windows-clangarm64` | Windows on Arm, MSYS2 CLANGARM64 | Clang 18+ | MinGW | UCRT | libc++ |
 
-## Cross Targets
+## Checks per Native Target
 
 | Target | Sanitizers | Valgrind | Fuzzing |
 | :-- | :-- | :-- | :-- |
@@ -51,7 +51,7 @@ tests on the binaries.
 | `windows-clang64` | address, undefined | no | not checked |
 | `windows-clangarm64` | not checked | no | not checked |
 
-The table lists what the toolchains provides. The kit does not trust it.
+The table lists what the toolchains provide. The kit does not trust it.
 Therefore, each sanitizer and libFuzzer is probed during configuration, and a
 missing runtime stops the configuration **with a message**. "Not checked" means
 no QCDX target has tried it yet.

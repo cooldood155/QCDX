@@ -1,6 +1,6 @@
 # Running pk from anywhere
 
-There are two different ways `pk` is ran:
+There are two different ways `pk` is run:
 
 - **As a command** from the `qcdx` package. The installer puts a `pk`
   executable on the systems `PATH`, allowing it to work from every shell: bash,
@@ -14,11 +14,11 @@ The installed command knows where it runs:
 
 | Where you run it | What `pk` does |
 | --- | --- |
-| Outside any project | `pk new`, `pk list`, `pk tree`, `pk --version`, `pk cmake-dir` and `pk help` |
+| Outside any project | `pk new`, `pk list`, `pk tree`, `pk config`, `pk --version`, `pk cmake-dir` and `pk help` |
 | Anywhere inside a project | runs that project's own `scripts/pk.py` (wherever its tree puts the scripts) with the same arguments |
 
-Inside of QCDX kitted project, the pk version the project vendors is the
-version used. Upgrading QCDX does not change your existing projects: `pk sync`
+Inside a QCDX project, the pk version the project vendors is the version
+used (`pk config` is the one exception: it is always the installed QCDX's). Upgrading QCDX does not change your existing projects: `pk sync`
 inside of that project does, when asked for.
 
 Pick the section that matches how you want to use/install QCDX:
@@ -112,6 +112,34 @@ in [Make sure shell finds pk](#make-sure-shell-finds-pk).
 For working on QCDX. The editable install runs the code in your clone; all
 changes take effect instantly.
 
+### Next to the released pk: pk_dev (recommended)
+
+Keep the released `pk` from PyPI for real work and install the clone as
+`pk_dev`. pipx's `--suffix` renames the clone's commands, so both are
+installed side by side:
+
+```bash
+git clone https://github.com/cooldood155/QCDX.git
+cd QCDX
+pipx install qcdx                      # the released pk
+pipx install -e . --suffix=_dev        # this clone, as pk_dev and qcdx_dev
+```
+
+```bash
+pk --version        # QCDX 0.3.1
+pk_dev --version    # QCDX 0.3.1 (source: /path/to/QCDX)
+pk_dev new probe    # a project from the clone's template and kit
+```
+
+Inside a project, `pk_dev build` runs the *project's* vendored kit like `pk
+build` does; messages and fixes name `pk_dev`. To try the clone's kit on a
+project, `pk_dev sync --from /path/to/QCDX` brings it in (see
+[`PK.md`](../cmake/projectkit/docs/PK.md#sync-kit-updates-from-the-template)).
+
+Remove it with `pipx uninstall qcdx_dev`.
+
+### Instead of the released pk
+
 ```bash
 git clone https://github.com/cooldood155/QCDX.git
 cd QCDX
@@ -125,7 +153,8 @@ not install the clone. Replace it with:
 pipx install -e . --force
 ```
 
-Moving or deleting the clone will then break `pk` until you install it again.
+Moving or deleting the clone will then break `pk` (or `pk_dev`) until you
+install it again.
 
 ## 3. Run the single-file pk.pyz
 
@@ -216,6 +245,39 @@ The shell function and the installed command are both `pk`. Use one or the
 other: a shell runs a function before it searches `PATH`, and the
 function hides the installed command. The installed command does everything
 the function does while also working outside of a project.
+
+## Per-user defaults
+
+`pk config` keeps defaults for `pk new` in `~/.pk/config` (`PK_HOME` moves
+`~/.pk`). Flags given to `pk new` always win.
+
+```bash
+pk config set new.license MIT
+pk config set new.author "Evan R. Reumann <evanrileyreumann@gmail.com>"
+pk config set new.url "https://github.com/cooldood155/{name}"
+pk config set new.tree minimal
+pk config set new.cxx-std 20
+pk config                         # every setting, and the file's path
+pk config get new.tree            # one value (exit 1 when unset)
+pk config unset new.tree          # back to pk's own default
+pk config --help                  # every key and the values it takes
+```
+
+| Key | Same as |
+| --- | --- |
+| `new.tree` | `pk new --tree=` |
+| `new.omit` | `pk new --omit=` (a comma separated list) |
+| `new.author` | `pk new --author=` |
+| `new.license` | `pk new --license=` |
+| `new.url` | `pk new --url=`; `{name}` becomes the project's name |
+| `new.version` | `pk new --version=` |
+| `new.git` | `on` or `off`; `pk new --git` / `--no-git` |
+| `new.cxx-std` | `pk new --cxx-std=` |
+| `new.c-std` | `pk new --c-std=` |
+
+The file is one `KEY=value` per line, with `#` comments, so it can be edited
+by hand or shared by a team. A wrong line never stops `pk new`: it is skipped
+with a warning, and `pk config` marks it.
 
 ## Make sure shell finds pk
 

@@ -148,12 +148,13 @@ a profile the compiler does not fit, or a package that failed to build from
 source.""",
                    ("kit:PK_DEP.md",)),
     "PK401": Entry("C or C++ standard not supported by the compiler", """\
-The package manager checks the profile's C and C++ standards against the
-compiler, and the profile asks for one this compiler does not have (for
-Conan, gcc 13 has no compiler.cstd=23, gcc 14 does). Either lower the
-standard in the profile, which 'pk fix' does, or use a newer compiler. The
-project's own standard (pk_project_setup) is not affected: the profile only
-says how the dependencies are built.""",
+The package manager checks a profile's C and C++ standards against the
+compiler, and a profile asks for one this compiler does not have (for Conan,
+gcc 13 has no compiler.cstd=23, gcc 14 does). Either lower the standard in
+the profile, which 'pk fix' does, or use a newer compiler. The project's own
+standards are in <profiles>/standards ('pk std'), set for the project only,
+which Conan does not check this way: a plain compiler.cppstd or compiler.cstd
+line is what the dependencies build with.""",
                    ("kit:PK_DEP.md",)),
     "PK402": Entry("package remote not reachable", """\
 The package manager could not reach a remote (a server it downloads packages
@@ -325,6 +326,17 @@ commit it yourself once git is happy.""",
 The list of known projects (in ~/.pk) could not be read. Delete the file the
 message names; running pk inside a project adds it again.""",
                    (f"{REPO_URL}#readme",)),
+    "PK906": Entry("pk config refused", """\
+The per-user defaults (~/.pk/config, or $PK_HOME/config) could not be read,
+or the key or value given is not one pk takes. 'pk config --help' lists
+every key and the values it takes; 'pk config path' says where the file is.""",
+                   (f"{REPO_URL}#readme",)),
+    "PK907": Entry("project standards", """\
+The project's C and C++ standards are in <profiles>/standards (a Conan profile
+every other profile includes) and in pk_project_setup() in CMakeLists.txt.
+'pk std' shows them; 'pk std CXX C' sets both, so they always agree. Conan's
+toolchain passes the profile's to CMake, so the profile wins when they differ.""",
+                   ("kit:PK.md#standards",)),
 }
 
 

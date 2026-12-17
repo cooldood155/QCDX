@@ -35,6 +35,31 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- `pk std`: shows the project's C and C++ standards and changes them
+  (`pk std 20 17`, `pk std --c=11`, `-n` to see what would change). They now
+  live in `profiles/standards`, a Conan profile every other profile includes,
+  and `pk std` keeps `pk_project_setup()` in `CMakeLists.txt` the same. On a
+  project made with 0.3.x or older, the first `pk std CXX C` creates
+  `profiles/standards` and makes every profile include it.
+- `pk new --cxx-std=N --c-std=N`: a project's standards from the start.
+- `pk config` (`list`, `get`, `set`, `unset`, `path`): per-user defaults for
+  `pk new` in `~/.pk/config` (`PK_HOME` moves it): tree, parts to leave out,
+  author, license, url (`{name}` becomes the project's name), first version,
+  git, and the standards. Flags given to `pk new` win. A wrong line is skipped
+  with a warning, never stopping `pk new`. `pk new --git` undoes
+  `new.git=off`.
+- `pk_dev`: `pipx install -e . --suffix=_dev` in a QCDX clone installs it as
+  `pk_dev` next to the released `pk`. Messages, fixes and help name the
+  command that was run, and `pk --version` says when QCDX runs from a source
+  checkout.
+- `pk doctor` checks versions, not only that tools exist: Python 3.9+, CMake
+  3.30+, Conan 2.4 or newer below 3, the compiler against the project's
+  standards, and the MSYS2 environment (MINGW64 and MSYS aren't supported).
+  Every problem prints the command that fixes it, and it says when
+  `profiles/standards` and `pk_project_setup()` disagree.
+- `docs/DISTRIBUTION.md`: what a major, minor and patch version mean, for
+  QCDX and for a `pk new` project's ABI. `docs/RELEASING.md`: every step of a
+  QCDX release.
 - `pk full-clean --keep-deps`: deletes everything `full-clean` does except
   Conan's output (every folder in `build/` with Conan's toolchain, and the
   presets Conan wrote). The next build only configures and compiles, it
@@ -70,6 +95,18 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Changed
 
+- The native profile no longer sets `compiler.cppstd` and `compiler.cstd`
+  for everything. The project's standards are set for the project only
+  (`&:`), and dependencies build with the default profile's standard (what
+  `conan profile detect` picked, e.g. `gnu17`), as the cross profiles already
+  did. Conan Center has prebuilt binaries for that, so fewer packages build
+  from source; the first build after upgrading reinstalls the dependencies.
+- GCC 13 (Ubuntu 24.04's default) builds the default C++23 / C23 project
+  natively: Conan's profile plugin only checks plain `compiler.cstd`, which
+  the profiles no longer set. `CC=gcc-14` isn't needed any more.
+- The README starts from installing QCDX and `pk new`, not from the GitHub
+  template, and its requirements match `REQUIREMENTS.md` (Python 3.9+, Conan
+  2.4+, no MSVC yet).
 - `pk build`, `configure`, `deps`, `test`, `install` and the other build
   commands are quiet: one line per step (with what the tool is doing right
   now on a terminal, then its time), plus warnings, failing tests and errors.
@@ -84,6 +121,17 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Fixed
 
+- `pk_project_setup(CXX_STANDARD .. C_STANDARD ..)` was silently overruled
+  by the native profile's standards, which Conan's toolchain hands to CMake
+  first. `pk std` now writes both, and `pk doctor` says when they differ.
+- A native build with GCC 13 failed with `compiler.cstd=23 is not supported by
+  gcc 13` (PK401) on a fresh project.
+- `README.md` and `BUILDING.md` listed MSVC as supported; it isn't yet.
+  `DISTRIBUTION.md` and `RELEASING.md`, which this changelog points to, were
+  placeholders. Typos and wrong paths in the docs (`PLATFORMS.md` named
+  `scripts/helpers/releases/release/release.conf`, `REQUIREMENTS.md`
+  misspelled `compiler.cppstd`); `tests/test_docs.py` now catches the known
+  ones.
 - `pk list` inside a project crashed with `KeyError` when listing libraries
   because it looked up a non-existent `libraries` layout key instead of
   `headers`.
