@@ -127,7 +127,7 @@ def test_fetch_archive_builds(pk, tmp_path):
     data = deps(project)
     data["packages"]["hello"] = {"ref": "hello/1.0", "kind": "requires",
                                  "cmake": {"package": "hello", "targets": ["hello::hello"]},
-                                 "fetch": {"url": archive.as_uri(), "sha256": sha256}}
+                                 "fetch": {"url": archive.as_posix(), "sha256": sha256}}
     (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     apps = project / "apps" / "CMakeLists.txt"
     apps.write_text(read(apps).replace("LINK_PRIVATE rocket::rocket)", "LINK_PRIVATE rocket::rocket\n  DEPS hello)"),

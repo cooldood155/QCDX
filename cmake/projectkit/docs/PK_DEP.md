@@ -423,6 +423,9 @@ entry, one of:
   branch, so don't.
 - `sha256` pins an archive: a different file at the url stops the configure
   (PK507) instead of building something else.
+- `url` can also be a local path (`C:/archives/zlib-1.3.1.tar.gz`); prefer the
+  plain path over `file://`, which CMake reads wrongly on Windows (`/C:/...`,
+  `%20` left in).
 - `module_path` (optional) is added to `CMAKE_MODULE_PATH`, for a package's
   own CMake modules (Catch2's `include(Catch)`).
 
