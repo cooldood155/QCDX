@@ -292,6 +292,7 @@ myproject/
   tools/                   build-time tools
   cmake/projectkit/        the kit, updated with pk sync
   scripts/                 pk.py, verify.py, package.py, release.py, bootstrap.py, settings
+  AGENTS.md                how to work on the project, for AI agents and new contributors
 ```
 
 Where each part goes can be changed: [`TREE.md`](cmake/projectkit/docs/TREE.md).
@@ -301,7 +302,7 @@ Where each part goes can be changed: [`TREE.md`](cmake/projectkit/docs/TREE.md).
 The kit is also a CMake package, for a project of your own layout:
 
 ```cmake
-find_package(QCDX 0.3 REQUIRED)    # 'pk cmake-dir' prints where it is
+find_package(QCDX 0.4 REQUIRED)    # 'pk cmake-dir' prints where it is
 include(ProjectKit)
 ```
 
@@ -344,7 +345,7 @@ GitHub template ("Use this template") instead.
 
 ## Contributing
 
-Work on QCDX from a clone installed as `pk_dev`, next to the released `pk`
+[`AGENTS.md`](AGENTS.md) is the short version for AI agents. Work on QCDX from a clone installed as `pk_dev`, next to the released `pk`
 ([how](docs/RUNNING_PK.md#2-install-from-a-clone)). `python -m pytest` runs
 the tests. A change users would notice goes in [`CHANGELOG.md`](CHANGELOG.md)
 under `## [Unreleased]`, in the same pull request. Issues and ideas:
