@@ -126,8 +126,8 @@ pipx install -e . --suffix=_dev        # this clone, as pk_dev and qcdx_dev
 ```
 
 ```bash
-pk --version        # QCDX 0.3.1
-pk_dev --version    # QCDX 0.3.1 (source: /path/to/QCDX)
+pk --version        # QCDX 0.4.0
+pk_dev --version    # QCDX 0.4.0 (source: /path/to/QCDX)
 pk_dev new probe    # a project from the clone's template and kit
 ```
 

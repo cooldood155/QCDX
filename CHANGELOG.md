@@ -33,6 +33,8 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
 ### Added
 
 - `pk new` with no name, on a terminal, asks for the name and every choice
@@ -40,6 +42,9 @@ and/or fixes that directly impact users and is not logged in this document.
   description), numbered, with your `pk config` defaults as what Enter keeps.
   Without a terminal a missing name is still an error, so scripts and CI
   never wait for an answer.
+- `AGENTS.md` in every new project: the rules, commands, error workflow and
+  conventions an AI agent (or a new contributor) needs to work on it through
+  `pk`. QCDX has its own for work on QCDX.
 - Toolchains: `pk build --toolchain=NAME` (gcc, clang, gcc-14, a path, or
   auto) builds a tree with that compiler instead of the one `PATH`, `CC` or
   the MSYS2 environment would give, and the tree remembers it.
@@ -449,7 +454,8 @@ with a global `pk` command that creates projects and works inside them.
   `ci.yml`, then publishes the tested files to PyPI (trusted publishing) and
   GitHub Releases, with `SHA256SUMS` and provenance attestations.
 
-[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.4.0
 [0.3.1]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.1
 [0.3.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.0
 [0.2.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.2.0
