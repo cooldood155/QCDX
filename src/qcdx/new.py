@@ -20,7 +20,7 @@ from . import config, errors, registry, resources
 from .layout import tree_part
 
 TEMPLATE_NAME = "qcdx"
-MANAGERS = ("conan", "fetch", "system")
+MANAGERS = ("conan", "fetch", "system", "none")
 TEMPLATE_DESCRIPTION = "Template project built on ProjectKit"
 
 USAGE = """\
@@ -40,8 +40,12 @@ build-time tool, all named NAME, that configures and builds right away.
                         yours in ~/.pk/trees, or a tree file ('pk tree --help')
   --omit=PART,...       leave parts out, e.g. --omit=tools,clangd,pre-commit
   --deps=MANAGER        where dependencies come from: conan (default), fetch
-                        (CMake downloads their sources) or system (what the
-                        system has); 'pk dep switch' changes it later
+                        (CMake downloads their sources), system (what the
+                        system has), or none (system, no packages, and plain
+                        tests unless --tests says otherwise); 'pk dep switch'
+                        changes it later
+  --tests=FRAMEWORK     catch2 (default), gtest, doctest, boost (Boost.Test), or
+                        none (plain executables, no test package at all)
   --generator=NAME      CMake generator: Ninja (default), "Unix Makefiles",
                         "Ninja Multi-Config", ... or make, mingw, msys, multi
   --cxx-std=N           C++ standard: 17, 20, 23 (default) or 26
@@ -121,13 +125,18 @@ def kit_names() -> types.SimpleNamespace:
     return types.SimpleNamespace(**namespace)
 
 
-def kit_generators() -> types.SimpleNamespace:
+def kit_module(name: str) -> types.SimpleNamespace:
+    """One of the kit's own stand-alone modules (pklib/<name>.py)."""
     source = resources.kit_root()
-    for part in ("cmake", "projectkit", "scripts", "pklib", "generators.py"):
+    for part in ("cmake", "projectkit", "scripts", "pklib", f"{name}.py"):
         source = source / part
-    namespace = {"__name__": "pklib_generators"}
-    exec(compile(source.read_text(encoding="utf-8"), "pklib/generators.py", "exec"), namespace)
+    namespace = {"__name__": f"pklib_{name}"}
+    exec(compile(source.read_text(encoding="utf-8"), f"pklib/{name}.py", "exec"), namespace)
     return types.SimpleNamespace(**namespace)
+
+
+def kit_generators() -> types.SimpleNamespace:
+    return kit_module("generators")
 
 
 def resolve_tree(spec: str, omit: List[str]):
@@ -196,13 +205,24 @@ def project_pk(target: Path, args: List[str], what: str) -> None:
         raise NewError(f"setting {what} failed (output above)")
 
 
+def drop_tool_pins(target: Path) -> None:
+    """--deps=none: no 'kind: tool' packages either (the CMake pin is Conan's)."""
+    import json
+
+    path = target / "deps.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["packages"] = {name: entry for name, entry in data.get("packages", {}).items()
+                        if entry.get("kind") != "tool"}
+    write_lf(path, json.dumps(data, indent=2) + "\n")
+
+
 def set_manager(target: Path, manager: str) -> None:
     project_pk(target, ["dep", "switch", manager], "the package manager")
 
 
 def create(name: str, directory: Optional[str], description: str, version: str, author: str, url: str,
            license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
-           cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "") -> Path:
+           cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "", tests: str = "") -> Path:
     names = kit_names()
     if names.problem(name):
         raise NewError(names.problem(name))
@@ -214,6 +234,9 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
             raise NewError(f"--{label} is one of {', '.join(choices)}, not '{value}'")
     if deps and deps not in MANAGERS:
         raise NewError(f"--deps is one of {', '.join(MANAGERS)}, not '{deps}'")
+    frameworks = kit_module("frameworks")
+    if tests and tests not in frameworks.FRAMEWORKS:
+        raise NewError(f"--tests is one of {', '.join(frameworks.FRAMEWORKS)}, not '{tests}'")
     if generator:
         known = kit_generators()
         if not known.resolve(generator):
@@ -270,6 +293,14 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     write_lf(state, STATE.format(url=resources.UPSTREAM_URL, branch=resources.UPSTREAM_BRANCH,
                                  commit=resources.commit()))
 
+    if deps == "none":
+        tests = tests or "none"
+    if tests and tests != frameworks.DEFAULT:
+        frameworks.apply(str(target), name, tests)
+        print(f"  tests: {tests}")
+    if deps == "none":
+        drop_tool_pins(target)
+
     if name != TEMPLATE_NAME and names.kit_uses(name, str(target / "cmake" / "projectkit")):
         print(f"  note: the kit uses '{name}' as its own word, 'pk rename' away from it needs --allow-ambiguous")
 
@@ -284,7 +315,7 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         print(f"  standards: C++{cxx_std or '23'}, C{c_std or '23'}")
 
     if deps and deps != "conan":
-        set_manager(target, deps)
+        set_manager(target, "system" if deps == "none" else deps)
         print(f"  dependencies: {deps}")
 
     if generator and generator.lower() != "ninja":
@@ -328,7 +359,7 @@ def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
     options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
-               "cxx-std": "", "c-std": "", "deps": "", "generator": ""}
+               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": ""}
     omit: List[str] = []
     use_git, force = True, False
 
@@ -385,7 +416,8 @@ def main(argv: List[str]) -> int:
     try:
         target = create(name, directory, options["description"], options["version"], options["author"],
                         url, options["license"], use_git, force, options["tree"], omit,
-                        options["cxx-std"], options["c-std"], options["deps"], options["generator"])
+                        options["cxx-std"], options["c-std"], options["deps"], options["generator"],
+                        options["tests"])
     except NewError as error:
         errors.report("PK904", f"pk new: {error}")
         return 1

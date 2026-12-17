@@ -35,6 +35,18 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- Test frameworks: `pk_create_test(... FRAMEWORK catch2|gtest|doctest|boost|none)`
+  and `pk new --tests=FRAMEWORK` (`new.tests` in `pk config`). pk_create_test
+  finds the framework's package and includes its CMake module itself; each
+  framework discovers its test cases its own way (Boost.Test and `none`, plain
+  executables passing when `main()` returns 0, are one CTest test each). `pk
+  new` writes the framework's deps.json entry and a sample test. Tested with
+  every framework on the system and fetch managers.
+- `pk new --deps=none`: no package at all (the system manager, no CMake pin,
+  plain tests unless `--tests` says otherwise); builds, tests and stages with
+  only CMake, Ninja, Python and a compiler.
+- `pk build` locks a deps.json package `conan.lock` doesn't pin yet (`pk dep
+  lock`) before installing, instead of failing on the lock.
 - `pk_create_test(... PRIVATE_INCLUDES <dir-or-file>...)`: tests can include
   the library's private headers. Each path is a directory, or a file meaning
   its directory, relative to the calling `CMakeLists.txt` or the project

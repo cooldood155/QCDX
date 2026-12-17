@@ -43,6 +43,8 @@ MEANING = {
 # 'include(Catch)').
 KNOWN_FETCH: Dict[str, Dict[str, str]] = {
     "catch2": {"git": "https://github.com/catchorg/Catch2.git", "tag": "v3.8.1", "module_path": "extras"},
+    "gtest": {"git": "https://github.com/google/googletest.git", "tag": "v1.17.0"},
+    "doctest": {"git": "https://github.com/doctest/doctest.git", "tag": "v2.5.3", "module_path": "scripts/cmake"},
 }
 
 TYPES = ("Debug", "Release", "RelWithDebInfo", "MinSizeRel")

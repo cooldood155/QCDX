@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime
 import glob
+import json
 import os
 import re
 import subprocess
@@ -969,6 +970,13 @@ class Pk:
             why = "--update given"
         heading = f"deps {build_type} ({label}): {why}"
 
+        unpinned = self.unpinned_packages()
+        if unpinned and not self.dry_run:
+            self.info(f"conan.lock doesn't pin {', '.join(unpinned)} yet: {self.self_name} dep lock")
+            if self.deps_tool(["lock"]) != 0:
+                self.die(f"conan.lock could not pin {', '.join(unpinned)}", "PK404",
+                         fixes=[fix_run(["pk", "dep", "lock"], "try again (it needs the Conan remote)")])
+
         args = [f"--build_type={build_type}"]
         if os.path.isfile(self.layout.rel("profiles", self.native_profile)):
             args.append(f"--profile={self.native_profile}")
@@ -1000,6 +1008,19 @@ class Pk:
         with open(os.path.join(conan_dir, STAMP_NAME), "w", newline="\n") as file:
             file.write(f"key={self.deps_key(host_profile)}\ntests={1 if want_tests else 0}\n")
         self.deps_changed = True
+
+    def unpinned_packages(self) -> List[str]:
+        """deps.json packages conan.lock has no pin for (a framework 'pk new --tests'
+        just added, or a hand edit)."""
+        try:
+            with open("deps.json", encoding="utf-8") as file:
+                wanted = set(json.load(file).get("packages", {}))
+            with open("conan.lock", encoding="utf-8") as file:
+                lock = json.load(file)
+        except (OSError, ValueError):
+            return []
+        pinned = {ref.split("/", 1)[0] for key in ("requires", "build_requires") for ref in lock.get(key, [])}
+        return sorted(wanted - pinned)
 
     def ensure_host_tools(self) -> None:
         tools = self.preset_dirs("host-tools")

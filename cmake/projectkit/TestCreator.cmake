@@ -23,6 +23,58 @@ function(pk_toolchain_dll_dirs out_var)
   set(${out_var} "${dirs}" PARENT_SCOPE)
 endfunction()
 
+# The test frameworks pk_create_test(FRAMEWORK ...) knows. For each: the
+# deps.json package it comes from, the CMake module with its discovery
+# command (none: one CTest test per executable), and what the test links.
+#
+#   catch2   Catch2 3      Catch          catch_discover_tests  Catch2::Catch2WithMain
+#   gtest    GoogleTest    GoogleTest     gtest_discover_tests  GTest::gtest_main
+#   doctest  doctest       doctest        doctest_discover_tests  doctest::doctest (one source
+#                                                               defines DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN)
+#   boost    Boost.Test    -              -                     Boost::headers (the header-only
+#                                                               'included' variant)
+#   none     plain executables: a test passes when main() returns 0
+set(PK_TEST_FRAMEWORKS catch2 gtest doctest boost none)
+set(_PK_TEST_catch2_PACKAGE catch2)
+set(_PK_TEST_catch2_MODULE Catch)
+set(_PK_TEST_catch2_DISCOVER catch_discover_tests)
+set(_PK_TEST_catch2_LINK Catch2::Catch2WithMain)
+set(_PK_TEST_gtest_PACKAGE gtest)
+set(_PK_TEST_gtest_MODULE GoogleTest)
+set(_PK_TEST_gtest_DISCOVER gtest_discover_tests)
+set(_PK_TEST_gtest_LINK GTest::gtest_main)
+set(_PK_TEST_doctest_PACKAGE doctest)
+set(_PK_TEST_doctest_MODULE doctest)
+set(_PK_TEST_doctest_DISCOVER doctest_discover_tests)
+set(_PK_TEST_doctest_LINK doctest::doctest)
+set(_PK_TEST_boost_PACKAGE boost)
+set(_PK_TEST_boost_MODULE "")
+set(_PK_TEST_boost_DISCOVER "")
+set(_PK_TEST_boost_LINK Boost::headers)
+set(_PK_TEST_none_PACKAGE "")
+set(_PK_TEST_none_MODULE "")
+set(_PK_TEST_none_DISCOVER "")
+set(_PK_TEST_none_LINK "")
+
+# Finds the framework's package (deps.json) and includes its CMake module,
+# unless the caller already did (pk_deps_find(catch2) + include(Catch)).
+macro(_pk_test_framework_setup name framework)
+  if(NOT "${framework}" IN_LIST PK_TEST_FRAMEWORKS)
+    string(JOIN ", " _pk_frameworks ${PK_TEST_FRAMEWORKS})
+    message(FATAL_ERROR
+      "pk_create_test (func): FRAMEWORK of '${name}' is '${framework}', expected one "
+      "of: ${_pk_frameworks}.")
+  endif()
+  set(_pk_test_discover "${_PK_TEST_${framework}_DISCOVER}")
+  set(_pk_test_link "${_PK_TEST_${framework}_LINK}")
+  if(_pk_test_link AND NOT TARGET ${_pk_test_link})
+    pk_deps_find(${_PK_TEST_${framework}_PACKAGE})
+  endif()
+  if(_pk_test_discover AND NOT COMMAND ${_pk_test_discover})
+    include(${_PK_TEST_${framework}_MODULE})
+  endif()
+endmacro()
+
 # PRIVATE_INCLUDES: directories (or files, meaning the directory they're in)
 # the test may include from besides the library's public headers, usually the
 # library's own private headers. Relative paths are tried against the calling
@@ -58,6 +110,45 @@ function(_pk_test_private_includes OUT_VAR name)
   set(${OUT_VAR} "${dirs}" PARENT_SCOPE)
 endfunction()
 
+# Registers a test executable with CTest the framework's way. The MinGW
+# runtime DLL folders (dll_dirs) go first on PATH: Catch2's discovery takes
+# DL_PATHS, every other test gets ENVIRONMENT_MODIFICATION; GoogleTest and
+# doctest discover their cases by running the executable, which can't be
+# given that PATH, so with MinGW they're one CTest test per executable.
+function(_pk_test_register target framework label dll_dirs)
+  set(path_fix "")
+  foreach(dir IN LISTS dll_dirs)
+    list(APPEND path_fix "PATH=path_list_prepend:${dir}")
+  endforeach()
+
+  if(framework STREQUAL "catch2")
+    set(dl_paths "")
+    if(dll_dirs)
+      set(dl_paths DL_PATHS ${dll_dirs})
+    endif()
+    catch_discover_tests(${target}
+      TEST_PREFIX "${target}: "
+      PROPERTIES LABELS "${label}"
+      DISCOVERY_MODE PRE_TEST
+      ${dl_paths})
+  elseif(framework STREQUAL "gtest" AND NOT dll_dirs)
+    gtest_discover_tests(${target}
+      TEST_PREFIX "${target}: "
+      PROPERTIES LABELS "${label}"
+      DISCOVERY_MODE PRE_TEST)
+  elseif(framework STREQUAL "doctest" AND NOT dll_dirs)
+    doctest_discover_tests(${target}
+      TEST_PREFIX "${target}: "
+      PROPERTIES LABELS "${label}")
+  else()
+    add_test(NAME ${target} COMMAND ${target})
+    set_tests_properties(${target} PROPERTIES LABELS "${label}")
+    if(path_fix)
+      set_tests_properties(${target} PROPERTIES ENVIRONMENT_MODIFICATION "${path_fix}")
+    endif()
+  endif()
+endfunction()
+
 function(pk_create_test)
   set(options
     NO_DEFAULT_LINKS
@@ -65,6 +156,7 @@ function(pk_create_test)
 
   set(one_value_args
     NAME
+    FRAMEWORK
     SOURCE_DIR
     LABEL
     BASE_DIR)
@@ -88,11 +180,10 @@ function(pk_create_test)
       "pk_create_test (func): unrecognized arguments for '${ARG_NAME}': "
       "${ARG_UNPARSED_ARGUMENTS}")
   endif()
-  if(NOT COMMAND catch_discover_tests)
-    message(FATAL_ERROR
-      "pk_create_test (func): 'catch_discover_tests' is not defined; call "
-      "pk_deps_find(catch2) and include(Catch) first.")
+  if(NOT ARG_FRAMEWORK)
+    set(ARG_FRAMEWORK catch2)
   endif()
+  _pk_test_framework_setup("${ARG_NAME}" "${ARG_FRAMEWORK}")
 
   if(NOT ARG_LABEL)
     set(ARG_LABEL "unit")
@@ -148,10 +239,6 @@ function(pk_create_test)
   endif()
 
   pk_toolchain_dll_dirs(dll_dirs)
-  set(discover_args "")
-  if(dll_dirs)
-    list(APPEND discover_args DL_PATHS ${dll_dirs})
-  endif()
 
   foreach(library IN LISTS library_variants)
     if(library MATCHES "_static$")
@@ -186,7 +273,7 @@ function(pk_create_test)
       LINK_PRIVATE
         ${library}
         ${ARG_LINK_PRIVATE}
-        Catch2::Catch2WithMain)
+        ${_pk_test_link})
 
     pk_deps_link(
       ROLE TEST
@@ -199,11 +286,7 @@ function(pk_create_test)
       add_test(NAME ${test_target} COMMAND ${test_target})
       set_tests_properties(${test_target} PROPERTIES DISABLED TRUE)
     else()
-      catch_discover_tests(${test_target}
-        TEST_PREFIX "${test_target}: "
-        PROPERTIES LABELS "${ARG_LABEL}"
-        DISCOVERY_MODE PRE_TEST
-        ${discover_args})
+      _pk_test_register(${test_target} "${ARG_FRAMEWORK}" "${ARG_LABEL}" "${dll_dirs}")
 
       if(NOT ARG_NO_VALGRIND)
         pk_add_valgrind_test(${test_target})

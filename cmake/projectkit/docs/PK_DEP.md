@@ -389,7 +389,7 @@ Conan.
 
 | Manager | Where packages come from | Pin | Nothing else needed but |
 | :-- | :-- | :-- | :-- |
-| `conan` | Conan installs them before CMake configures | `conan.lock` | Conan |
+| `conan` | Conan installs them before CMake configures | `conan.lock` (a package it doesn't pin yet is locked by the next `pk build`) | Conan |
 | `fetch` | CMake downloads each one's source while configuring (FetchContent) | the git tag, or the archive's `sha256` | git, for git sources |
 | `system` | CMake finds what the system has (`find_package`) | whatever the system has | the packages, installed by the system's package manager |
 

@@ -276,6 +276,7 @@ pk config --help                  # every key and the values it takes
 | `new.c-std` | `pk new --c-std=` |
 | `new.deps` | `pk new --deps=`: `conan`, `fetch` or `system` |
 | `new.generator` | `pk new --generator=` |
+| `new.tests` | `pk new --tests=`: `catch2`, `gtest`, `doctest`, `boost` or `none` |
 
 The file is one `KEY=value` per line, with `#` comments, so it can be edited
 by hand or shared by a team. A wrong line never stops `pk new`: it is skipped

@@ -78,8 +78,9 @@ fails, `pk fix` fixes it and `pk explain` says what the error means.
 
 `pk new --help` lists every option: the tree (`--tree=minimal`), parts to
 leave out (`--omit=tools,clangd`), the standards (`--cxx-std=20 --c-std=17`),
-the package manager (`--deps=fetch`), the generator (`--generator=make`), no
-git repository (`--no-git`). Options you always pass can be set once:
+the package manager (`--deps=fetch`, or `--deps=none` for a project that needs
+no package at all), the test framework (`--tests=gtest`), the generator
+(`--generator=make`), no git repository (`--no-git`). Options you always pass can be set once:
 
 ```bash
 pk config set new.license MIT
@@ -135,7 +136,7 @@ Each kind of target lives in its own directory, named after the target:
 | :-- | :-- | :-- |
 | Library | `src/<name>/`, public headers in `include/<name>/` | `src/CMakeLists.txt` |
 | Application | `apps/<name>/` | `apps/CMakeLists.txt` |
-| Tests (Catch2) | `tests/<name>/` | `tests/CMakeLists.txt` |
+| Tests (Catch2, GoogleTest, doctest, Boost.Test or plain) | `tests/<name>/` | `tests/CMakeLists.txt` |
 | Build-time tool | `tools/` | `tools/CMakeLists.txt` |
 
 ```cmake
