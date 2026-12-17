@@ -23,6 +23,41 @@ function(pk_toolchain_dll_dirs out_var)
   set(${out_var} "${dirs}" PARENT_SCOPE)
 endfunction()
 
+# PRIVATE_INCLUDES: directories (or files, meaning the directory they're in)
+# the test may include from besides the library's public headers, usually the
+# library's own private headers. Relative paths are tried against the calling
+# CMakeLists.txt's directory first, then the project root.
+function(_pk_test_private_includes OUT_VAR name)
+  set(dirs "")
+  foreach(item IN LISTS ARGN)
+    set(found "")
+    if(IS_ABSOLUTE "${item}")
+      set(candidates "${item}")
+    else()
+      set(candidates "${CMAKE_CURRENT_SOURCE_DIR}/${item}" "${PROJECT_SOURCE_DIR}/${item}")
+    endif()
+    foreach(candidate IN LISTS candidates)
+      if(EXISTS "${candidate}")
+        set(found "${candidate}")
+        break()
+      endif()
+    endforeach()
+    if(NOT found)
+      message(FATAL_ERROR
+        "pk_create_test (func): PRIVATE_INCLUDES of '${name}': '${item}' is not a "
+        "directory or file (looked in '${CMAKE_CURRENT_SOURCE_DIR}' and "
+        "'${PROJECT_SOURCE_DIR}').")
+    endif()
+    if(NOT IS_DIRECTORY "${found}")
+      cmake_path(GET found PARENT_PATH found)
+    endif()
+    cmake_path(NORMAL_PATH found)
+    list(APPEND dirs "${found}")
+  endforeach()
+  list(REMOVE_DUPLICATES dirs)
+  set(${OUT_VAR} "${dirs}" PARENT_SCOPE)
+endfunction()
+
 function(pk_create_test)
   set(options
     NO_DEFAULT_LINKS
@@ -36,6 +71,7 @@ function(pk_create_test)
 
   set(multi_value_args
     SOURCES
+    PRIVATE_INCLUDES
     LINK_PRIVATE
     DEPS)
 
@@ -103,6 +139,8 @@ function(pk_create_test)
       "Was pk_create_library(NAME ${ARG_NAME} ...) called first?")
   endif()
 
+  _pk_test_private_includes(private_includes "${ARG_NAME}" ${ARG_PRIVATE_INCLUDES})
+
   if(ARG_NO_DEFAULT_LINKS)
     set(default_links NO_DEFAULT_LINKS)
   else()
@@ -137,6 +175,10 @@ function(pk_create_test)
 
     target_compile_features(${test_target} PRIVATE
       cxx_std_${${prefix}_CXX_STANDARD})
+
+    if(private_includes)
+      target_include_directories(${test_target} PRIVATE ${private_includes})
+    endif()
 
     pk_link_targets(
       ${default_links}

@@ -35,6 +35,10 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- `pk_create_test(... PRIVATE_INCLUDES <dir-or-file>...)`: tests can include
+  the library's private headers. Each path is a directory, or a file meaning
+  its directory, relative to the calling `CMakeLists.txt` or the project
+  root; one that doesn't exist stops the configure and says where it looked.
 - Generators: `pk build -G NAME` (`--generator`) builds a tree with another
   CMake generator, remembered per tree; `pk generator NAME` changes the
   project's default (the base preset, and the generator Conan builds the

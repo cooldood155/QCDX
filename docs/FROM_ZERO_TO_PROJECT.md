@@ -230,6 +230,18 @@ include(Catch)
 pk_create_test(NAME myproject)
 ```
 
+A test can include the library's private headers too, from the directories
+(or files) given to `PRIVATE_INCLUDES`, relative to `tests/CMakeLists.txt` or
+the project root:
+
+```cmake
+pk_create_test(NAME myproject PRIVATE_INCLUDES src/myproject)
+```
+
+Only header-only private code, or code built into the static library, links
+from a test: a shared library exports only what is marked
+`MYPROJECT_EXPORT`.
+
 Catch2 comes from `deps.json`, just as all third-party package do. To use
 another one, declare it and use it:
 
