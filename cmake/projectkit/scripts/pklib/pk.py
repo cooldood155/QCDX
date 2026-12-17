@@ -30,7 +30,7 @@ import zlib
 from functools import lru_cache
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import problems, readers, standards, targets
+from . import managers, problems, readers, standards, targets
 from . import tree as pktree
 from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
                      have, host_arch, host_platform, lines, load_conf, native_path, out, output, remove,
@@ -309,6 +309,7 @@ class Pk:
             die_tree(pktree.TreeError("it does not match the files:\n" + "\n".join(missing)), root)
         conf = load_conf(root, self.layout.rel("helpers", "pk/pk.conf"))
         self.self_name = os.environ.get("PK_SELF_NAME") or "./" + self.layout.rel("scripts", "pk.py")
+        self.manager = managers.read(root)
         self.default_type = conf.get("PK_DEFAULT_TYPE", "Debug")
         self.default_jobs = conf.get("PK_DEFAULT_JOBS")
         self.stage_dir = conf.get("PK_STAGE_DIR", "stage")
@@ -875,8 +876,18 @@ class Pk:
         self.tree, self.toolchain = dirs
         if self.variant:
             self.tree = f"{self.tree}-{self.variant}"
+        self.platform_label = f"cross {self.cross}" if self.cross else "native"
+        if self.manager != "conan":
+            if self.cross:
+                self.die(f"cross builds need Conan, and this project's deps.json says \"manager\": "
+                         f"\"{self.manager}\"", "PK301",
+                         fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
+                         status=2)
+            self.conan_dir = self.tree
+            return
         if not self.toolchain:
-            self.die(f"preset '{self.preset}' has no toolchainFile, pk needs Conan's", "PK204")
+            self.die(f"preset '{self.preset}' has no toolchainFile, pk needs Conan's", "PK204",
+                     fixes=[fix_run(["pk", "dep", "switch", "conan"], "give the presets Conan's toolchain again")])
         self.conan_dir = os.path.dirname(os.path.dirname(self.toolchain))
         self.platform_label = f"cross {self.cross}" if self.cross else "native"
 
@@ -913,6 +924,10 @@ class Pk:
 
     def ensure_deps(self, build_type: str, cross: str, conan_dir: str, toolchain: str,
                     want_tests: bool) -> None:
+        if self.manager != "conan":
+            self.info(f"deps {build_type}: {managers.MEANING[self.manager]} (deps.json \"manager\": "
+                      f"\"{self.manager}\")")
+            return
         host_profile = self.layout.rel("profiles", cross) if cross else ""
         label = f"cross {cross}" if cross else "native"
         want_tests = want_tests and not cross
@@ -1025,6 +1040,8 @@ class Pk:
         elif not (os.path.isfile(os.path.join(self.tree, "build.ninja"))
                   or os.path.isfile(os.path.join(self.tree, "Makefile"))):
             reason = "last configure did not finish"
+        elif (self.manager == "conan") != ("conan_toolchain" in (cache_get(self.tree, "CMAKE_TOOLCHAIN_FILE") or "")):
+            reason, fresh = f"package manager is now {self.manager}", True
         elif self.cmd == "rebuild":
             reason = "rebuild"
         elif self.reset:
@@ -1922,7 +1939,9 @@ class Pk:
         out(f"{C.bold}project{C.reset}  {self.project} at {self.root}\n")
 
         out(f"{C.bold}required{C.reset}")
-        for tool in ("conan", "cmake", "ctest", "ninja", "git"):
+        required = ("conan", "cmake", "ctest", "ninja", "git") if self.manager == "conan" else \
+            ("cmake", "ctest", "ninja", "git")
+        for tool in required:
             if not self.tool_line(tool, "required"):
                 failed = True
                 hint = self.install_hint(tool)
@@ -1984,6 +2003,11 @@ class Pk:
             failed = not self.check_line(ok, "msys2", msystem + ("" if ok else " is not supported"),
                                          "open the MSYS2 UCRT64 (or CLANG64, CLANGARM64) shell instead") or failed
 
+        out(f"\n{C.bold}dependencies{C.reset}")
+        out(f"  {C.green}OK{C.reset}    {'manager':<13} {self.manager}: {managers.MEANING[self.manager]}")
+        if self.manager != "conan":
+            self.tool_line("conan", "cross builds, verify, package and release")
+
         out(f"\n{C.bold}standards{C.reset}")
         where = self.layout.rel("profiles", standards.PROFILE_NAME)
         drift = standards.disagreement(self.root, profiles)
@@ -1995,7 +2019,9 @@ class Pk:
                             f"{self.self_name} std {wanted.cxx} {wanted.c}   (creates it)", warn=True)
 
         out(f"\n{C.bold}Conan{C.reset}")
-        if have("conan"):
+        if self.manager != "conan":
+            out(f"  {C.yellow}--{C.reset}    not used: deps.json says \"manager\": \"{self.manager}\"")
+        elif have("conan"):
             default_profile = output(["conan", "profile", "path", "default"])
             if default_profile:
                 out(f"  {C.green}OK{C.reset}    default profile {default_profile}")
@@ -2039,6 +2065,55 @@ class Pk:
             out(BASH_INIT.replace("@PYTHON@", native_path(python).replace('"', '\\"')))
         else:
             self.usage_die(f"shell-init takes bash or powershell, not '{args[0]}'", "PK105")
+        return 0
+
+    def cmd_dep_switch(self, args: List[str]) -> int:
+        self.cmd = "dep"
+        dry = False
+        given: List[str] = []
+        for arg in args:
+            if arg in ("-h", "--help"):
+                out(f"usage: {self.self_name} dep switch MANAGER [-n]\n\n"
+                    f"Moves the project to another package manager: {', '.join(managers.MANAGERS)}.\n"
+                    + "".join(f"  {name:<8} {managers.MEANING[name]}\n" for name in managers.MANAGERS)
+                    + f"\nNow: {self.manager}. Writes \"manager\" in deps.json, fills in the \"fetch\" entries "
+                      "QCDX knows,\nand adds or drops the native presets' Conan toolchain. "
+                      "Details: PK_DEP.md, 'Package managers'.")
+                return 0
+            if arg in ("-n", "--dry-run"):
+                dry = True
+            elif arg.startswith("-"):
+                self.usage_die(f"dep switch: unknown option {arg}", "PK102")
+            else:
+                given.append(arg)
+        if len(given) != 1:
+            self.usage_die(f"dep switch takes one package manager: {', '.join(managers.MANAGERS)}", "PK106")
+        wanted = given[0].lower()
+        if wanted not in managers.MANAGERS:
+            right = problems.closest(wanted, list(managers.MANAGERS))
+            self.usage_die(f"dep switch: '{given[0]}' is not one of {', '.join(managers.MANAGERS)}", "PK105",
+                           [fix_hint(f"{self.self_name} dep switch {right}")] if right else [])
+        presets = os.path.join(self.root, "CMakePresets.json")
+        if dry:
+            out(f"would move {self.project} from {self.manager} to {wanted}: deps.json \"manager\", "
+                f"{'the native presets get' if wanted == 'conan' else 'the native presets lose'} Conan's toolchain")
+            return 0
+        try:
+            changed, unknown = managers.switch(self.root, presets, wanted)
+        except managers.ManagerError as error:
+            self.die(f"dep switch: {error}", "PK105", status=2)
+            return 2
+        for path in changed:
+            self.info(f"wrote {os.path.relpath(path, self.root).replace(os.sep, '/')}")
+        if wanted == self.manager and not changed:
+            out(f"already {wanted}")
+            return 0
+        out(f"{C.green}{wanted}{C.reset}: {managers.MEANING[wanted]}. The next build configures from scratch.")
+        if wanted != "conan":
+            self.info("cross builds, verify, package, release and the other 'pk dep' commands still need Conan")
+        for name in unknown:
+            self.warn(f"'{name}' has no \"fetch\" entry in deps.json: add {{\"git\": URL, \"tag\": TAG}} "
+                      "or {\"url\": URL, \"sha256\": HASH}")
         return 0
 
     def cmd_std(self, args: List[str]) -> int:
@@ -2132,7 +2207,7 @@ class Pk:
             out("\n".join(["reference", "install", "create", "build", "export", "export-pkg", "list", "info",
                            "path", "editable", "remove", "upload", "cache-clean", "help"]))
         elif resolved == "dep":
-            words = ["ls", "add", "set", "rm", "update", "lock", "check", "why", "tree", "help"]
+            words = ["ls", "add", "set", "rm", "update", "lock", "check", "why", "tree", "switch", "help"]
             if os.path.isfile("deps.json"):
                 with open("deps.json", encoding="utf-8") as file:
                     words += re.findall(r'^    "([a-z0-9_.+-]*)": \{$', file.read(), re.MULTILINE)
@@ -2193,6 +2268,10 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         pk.usage_die(f"unknown command '{word}'", "PK100", fixes)
     pk.cmd = resolved
 
+    if resolved in ("verify", "package", "release") and pk.manager != "conan":
+        pk.die(f"'pk {resolved}' needs Conan for now, and deps.json says \"manager\": \"{pk.manager}\"", "PK301",
+               fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
+               docs=["kit:PK_DEP.md#package-managers"], status=2)
     if resolved == "verify":
         from . import verify
 
@@ -2208,6 +2287,15 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
 
         return bootstrap.main(args, root)
     if resolved == "dep":
+        if args and args[0] == "switch":
+            return pk.cmd_dep_switch(args[1:])
+        if pk.manager != "conan" and args and args[0] not in ("help", "-h", "--help"):
+            pk.die(f"'pk dep {args[0]}' works with Conan only for now, and deps.json says \"manager\": "
+                   f"\"{pk.manager}\"", "PK301",
+                   why="edit deps.json by hand: each package's \"cmake\" section, and its \"fetch\" entry "
+                       "for the fetch manager",
+                   fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
+                   docs=["kit:PK_DEP.md#package-managers"], status=2)
         return pk.deps_tool(args)
     if resolved == "explain":
         return problems.explain(args, root, pk.self_name)

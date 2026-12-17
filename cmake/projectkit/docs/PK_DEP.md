@@ -382,6 +382,75 @@ Every configuration writes `<build tree>/pk-deps-usage.json`:
 Attribution goes by target name. Packages linked by hand through `LINK_*` get
 reported too, as long as `deps.json` lists the target.
 
+## Package managers
+
+`deps.json`'s `"manager"` says where the packages come from. Without it, it's
+Conan.
+
+| Manager | Where packages come from | Pin | Nothing else needed but |
+| :-- | :-- | :-- | :-- |
+| `conan` | Conan installs them before CMake configures | `conan.lock` | Conan |
+| `fetch` | CMake downloads each one's source while configuring (FetchContent) | the git tag, or the archive's `sha256` | git, for git sources |
+| `system` | CMake finds what the system has (`find_package`) | whatever the system has | the packages, installed by the system's package manager |
+
+```bash
+pk new rocket --deps=fetch     # a new project on another manager
+pk dep switch fetch            # move this one (-n shows what would change)
+pk dep switch conan            # and back
+pk config set new.deps fetch   # every new project
+```
+
+`pk dep switch` writes `"manager"`, fills in the `"fetch"` entries QCDX
+knows (Catch2), and drops (or, for Conan, adds back) the native presets'
+Conan toolchain. The next build configures from scratch. `pk doctor` shows
+the manager, and leaves Conan out of the required tools when it isn't used.
+
+Every manager reads the same `"cmake"` section: package, targets and
+components are what `pk_deps_find()` and the `DEPS_*` arguments find and
+link, so `CMakeLists.txt` doesn't change when the manager does.
+
+### fetch
+
+Each package (but `kind: tool`, which only Conan uses) needs a `"fetch"`
+entry, one of:
+
+```json
+"fetch": { "git": "https://github.com/catchorg/Catch2.git", "tag": "v3.8.1", "module_path": "extras" }
+"fetch": { "url": "https://example.com/zlib-1.3.1.tar.gz", "sha256": "9a93b2b7..." }
+```
+
+- `tag` is a tag or a commit: the pin. A branch name would follow the
+  branch, so don't.
+- `sha256` pins an archive: a different file at the url stops the configure
+  (PK507) instead of building something else.
+- `module_path` (optional) is added to `CMAKE_MODULE_PATH`, for a package's
+  own CMake modules (Catch2's `include(Catch)`).
+
+The package is added to the build with `SYSTEM` (its headers don't get the
+project's warnings), `EXCLUDE_FROM_ALL` (only what the project links is
+built) and `OVERRIDE_FIND_PACKAGE` (the `find_package()` after it finds the
+fetched targets). Its sources are downloaded once per build tree, into
+`build/<preset>/_deps/`. The package must build with CMake and define the
+targets the `"cmake"` section names (most do, under the same `pkg::name`
+aliases).
+
+### system
+
+Nothing is downloaded: `find_package()` searches the system, so each
+package has to be installed there, with its development files (headers,
+CMake config). When one is missing, the error says to install it, or to
+switch to `fetch`. Build without the tests when Catch2 isn't installed:
+`pk build --no-tests`.
+
+### What still needs Conan
+
+Cross builds, `pk verify`, `pk package`, `pk release` and every `pk dep`
+command but `switch` work with Conan only, for now. On another manager they
+stop with PK301 and the command that moves the project back; edit
+`deps.json` by hand meanwhile. The Conan files (`conanfile.py`,
+`conan.lock`, `profiles/`) stay in the project either way, so switching back
+is one command.
+
 ## Moving an existing project over
 
 `pk sync` brings over the kit parts (`cmake/projectkit/`, the scripts). Four

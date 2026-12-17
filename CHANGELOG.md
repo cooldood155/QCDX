@@ -35,6 +35,17 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- Package managers: `deps.json`'s `"manager"` is `conan` (the default),
+  `fetch` or `system`. `fetch` has CMake download each package's source while
+  configuring (FetchContent), pinned by the git tag or the archive's sha256 in
+  its new `"fetch"` entry; `system` finds what the system has. The same
+  `"cmake"` section is found and linked either way, so `CMakeLists.txt` doesn't
+  change. `pk new --deps=MANAGER`, `pk config set new.deps MANAGER`, and
+  `pk dep switch MANAGER` to move a project (it fills in the `"fetch"` entries
+  QCDX knows and adds or drops the native presets' Conan toolchain). Neither
+  needs Conan installed. Cross builds, `verify`, `package`, `release` and the
+  other `pk dep` commands still need Conan and say so (PK301). A fetched
+  archive that doesn't match its sha256 stops the configure (PK507).
 - `pk std`: shows the project's C and C++ standards and changes them
   (`pk std 20 17`, `pk std --c=11`, `-n` to see what would change). They now
   live in `profiles/standards`, a Conan profile every other profile includes,

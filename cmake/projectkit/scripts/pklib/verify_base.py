@@ -363,10 +363,13 @@ class Verify:
                 file.write("int main() { return 0; }\n")
 
         build = os.path.join(consumer, "b")
+        # Conan's toolchain when the project has one; a project on the fetch
+        # or system manager has none, and its consumer needs none either.
+        toolchain = self.toolchain(self.build_type)
+        uses_toolchain = [f"-DCMAKE_TOOLCHAIN_FILE={toolchain}"] if os.path.isfile(toolchain) else []
         if not self.attempt(f"configure consumer ({self.build_type})", [
                 "cmake", "-S", native_path(consumer), "-B", native_path(build), "-G", "Ninja",
-                f"-DCMAKE_BUILD_TYPE={self.build_type}",
-                f"-DCMAKE_TOOLCHAIN_FILE={self.toolchain(self.build_type)}",
+                f"-DCMAKE_BUILD_TYPE={self.build_type}", *uses_toolchain,
                 f"-DCMAKE_PREFIX_PATH={native_path(stage)}"]):
             return False
         if not self.attempt(f"build consumer ({self.build_type})", ["cmake", "--build", native_path(build)]):

@@ -48,7 +48,7 @@ type pk
 | `test`      | turn tests on, build, run ctest (`-R`, `-L`, args after `--`)   |
 | `configure` | deps, then always reconfigure (args after `--` go to CMake)     |
 | `deps`      | Conan install for one build type (args after `--` go to Conan)  |
-| `dep`       | manage `deps.json` and `conan.lock`, see `PK_DEP.md`            |
+| `dep`       | manage `deps.json` and `conan.lock`; `dep switch` the manager   |
 | `install`   | build, then `cmake --install` into `stage/` or `--prefix`       |
 | `stage`     | fresh install into `stage/`, checked like verify, with a report |
 | `rebuild`   | delete the build tree, then build                               |
@@ -134,6 +134,9 @@ Dependencies are built with the default profile's standard (Conan's
 Conan Center has prebuilt binaries for those, and Conan only checks plain
 `compiler.cstd` against the compiler, so GCC 13 builds a C23 project
 (CMake passes `-std=c2x`).
+
+On the `fetch` and `system` package managers there is no Conan toolchain, and
+`pk_project_setup()`'s standards are the ones CMake uses.
 
 A project made with QCDX 0.3.x or older has no `profiles/standards`: its
 profiles set the standards themselves, for the dependencies too. `pk std` shows them, and

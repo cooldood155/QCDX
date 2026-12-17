@@ -274,6 +274,7 @@ pk config --help                  # every key and the values it takes
 | `new.git` | `on` or `off`; `pk new --git` / `--no-git` |
 | `new.cxx-std` | `pk new --cxx-std=` |
 | `new.c-std` | `pk new --c-std=` |
+| `new.deps` | `pk new --deps=`: `conan`, `fetch` or `system` |
 
 The file is one `KEY=value` per line, with `#` comments, so it can be edited
 by hand or shared by a team. A wrong line never stops `pk new`: it is skipped

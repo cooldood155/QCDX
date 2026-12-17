@@ -20,6 +20,7 @@ from . import config, errors, registry, resources
 from .layout import tree_part
 
 TEMPLATE_NAME = "qcdx"
+MANAGERS = ("conan", "fetch", "system")
 TEMPLATE_DESCRIPTION = "Template project built on ProjectKit"
 
 USAGE = """\
@@ -38,6 +39,9 @@ build-time tool, all named NAME, that configures and builds right away.
   --tree=NAME|FILE      where each part goes: classic (default), minimal, one of
                         yours in ~/.pk/trees, or a tree file ('pk tree --help')
   --omit=PART,...       leave parts out, e.g. --omit=tools,clangd,pre-commit
+  --deps=MANAGER        where dependencies come from: conan (default), fetch
+                        (CMake downloads their sources) or system (what the
+                        system has); 'pk dep switch' changes it later
   --cxx-std=N           C++ standard: 17, 20, 23 (default) or 26
   --c-std=N             C standard: 99, 11, 17 or 23 (default)
   --no-git, --git       skip (or make) the git repository and first commit
@@ -170,9 +174,20 @@ def set_standards(target: Path, cxx: str, c: str) -> None:
         raise NewError("setting the standards failed (output above)")
 
 
+def set_manager(target: Path, manager: str) -> None:
+    """The project's own 'pk dep switch'."""
+    script = tree_part(target, "scripts", "scripts") / "pk.py"
+    env = dict(os.environ, PK_REPO_ROOT=str(target), PK_SELF_NAME="pk", NO_COLOR="1")
+    result = subprocess.run([sys.executable, str(script), "dep", "switch", manager], cwd=str(target), env=env,
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.stderr.write(result.stdout + result.stderr)
+        raise NewError("setting the package manager failed (output above)")
+
+
 def create(name: str, directory: Optional[str], description: str, version: str, author: str, url: str,
            license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
-           cxx_std: str = "", c_std: str = "") -> Path:
+           cxx_std: str = "", c_std: str = "", deps: str = "") -> Path:
     names = kit_names()
     if names.problem(name):
         raise NewError(names.problem(name))
@@ -182,6 +197,8 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
                                   ("c-std", c_std, ("99", "11", "17", "23"))):
         if value and value not in choices:
             raise NewError(f"--{label} is one of {', '.join(choices)}, not '{value}'")
+    if deps and deps not in MANAGERS:
+        raise NewError(f"--deps is one of {', '.join(MANAGERS)}, not '{deps}'")
 
     for label, value in (("description", description), ("author", author), ("url", url),
                          ("license", license_id)):
@@ -246,6 +263,10 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         set_standards(target, cxx_std, c_std)
         print(f"  standards: C++{cxx_std or '23'}, C{c_std or '23'}")
 
+    if deps and deps != "conan":
+        set_manager(target, deps)
+        print(f"  dependencies: {deps}")
+
     if use_git:
         init_git(target, name)
     return target
@@ -283,7 +304,7 @@ def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
     options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
-               "cxx-std": "", "c-std": ""}
+               "cxx-std": "", "c-std": "", "deps": ""}
     omit: List[str] = []
     use_git, force = True, False
 
@@ -340,7 +361,7 @@ def main(argv: List[str]) -> int:
     try:
         target = create(name, directory, options["description"], options["version"], options["author"],
                         url, options["license"], use_git, force, options["tree"], omit,
-                        options["cxx-std"], options["c-std"])
+                        options["cxx-std"], options["c-std"], options["deps"])
     except NewError as error:
         errors.report("PK904", f"pk new: {error}")
         return 1
