@@ -22,6 +22,7 @@ import platform
 import re
 import shutil
 import tempfile
+import zlib
 from typing import Callable, List, Optional, Tuple, Union
 
 from . import targets
@@ -54,8 +55,10 @@ class Verify:
         self.consumer_source = conf.get("PK_CONSUMER_SOURCE")
         self.scratch_dir = conf.get("PK_SCRATCH_DIR", layout.path(root, "sources", self.project, "scratch"))
         self.prefix = make_prefix(self.project)
+        # One per project folder: two projects of the same name never share it
+        place = zlib.crc32(os.path.normcase(os.path.abspath(root)).encode("utf-8"))
         self.consumer_dir = conf.get(
-            "PK_CONSUMER_DIR", os.path.join(tempfile.gettempdir(), f"{self.project}-consumer"))
+            "PK_CONSUMER_DIR", os.path.join(tempfile.gettempdir(), f"{self.project}-consumer-{place:08x}"))
         self.platform_label = conf.get(
             "PK_PLATFORM_LABEL", f"{platform.system() or 'unknown'} {platform.machine() or 'unknown'}")
         self.build_profile = conf.get("PK_BUILD_PROFILE", layout.path(root, "profiles", "native"))

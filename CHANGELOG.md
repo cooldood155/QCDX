@@ -115,6 +115,10 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Fixed
 
+- `pk stage` and `pk verify` built their consumer project in
+  `$TMPDIR/<project>-consumer`, shared by every project of that name: two of
+  them staging at once (or one's `pk full-clean`) broke the other's. The folder
+  now ends in a hash of the project's folder.
 - The README of a new project said `pipx install <project>` (the rename
   changed QCDX's name in it too); it says `pipx install qcdx` again.
 
