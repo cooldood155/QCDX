@@ -33,6 +33,8 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
 ### Added
 
 - Shared kits: a kit installed once per machine, in `~/.pk/kits` (`PK_KITS`
@@ -543,7 +545,8 @@ with a global `pk` command that creates projects and works inside them.
   `ci.yml`, then publishes the tested files to PyPI (trusted publishing) and
   GitHub Releases, with `SHA256SUMS` and provenance attestations.
 
-[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.5.0
 [0.4.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.4.0
 [0.3.1]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.1
 [0.3.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.0
