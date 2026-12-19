@@ -33,6 +33,89 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+### Added
+
+- Shared kits: a kit installed once per machine, in `~/.pk/kits` (`PK_KITS`
+  moves it), and used by every project on it instead of a copy in each one.
+  `pk new --kit=shared` (or `--kit=VERSION|NAME`, `new.kit` in `pk config`)
+  makes such a project, `pk kit share` moves one over and `pk kit vendor`
+  back. The project keeps only `.pk/kit.conf` (which kit) and `.pk/kit.cmake`
+  (finds it for CMake); its launchers in `scripts/`, CMake, the recipe and
+  `pk-setup` all find the kit there, and pk installs its own version's kit by
+  itself the first time a project needs it. Details: `cmake/projectkit/docs/KIT.md`.
+- `pk kit`: `list` (size, projects using each, `--check`), `install` (this
+  QCDX's kit, a release's from PyPI checked against its sha256, or one from a
+  checkout, wheel, sdist or archive), `remove`, `prune`, `check`, `path`,
+  `export` and `import`; and in a project `status`, `share`, `use`, `vendor`,
+  `diff`, `pull` (kit files into the project, to change them), `drop` and
+  `save` (the project's kit with its changes, as a kit of your own that other
+  projects use). Pulled files are laid over the shared kit for pk
+  (`build/pk-kit/`) and CMake (each build tree's `pk-kit/`), composed again
+  only when one changed. Commands that would lose changes ask (or take
+  `--save=NAME`, `--keep`, `--discard`); `pk kit pull --changes` turns a saved
+  kit back into pulled files on the stock kit, for CI.
+- `pk adopt [DIR]`: an existing CMake project becomes a QCDX project. pk's
+  files go next to the project's own (presets, `deps.json`, `scripts/`,
+  profiles, toolchains, the kit, the format files it has none of), two lines
+  after `project()` load the kit, and `.pk/adopted.json` records it all.
+- `pk eject`: a QCDX project becomes a plain CMake project. The kit's CMake
+  modules move to `cmake/modules/` (`--into=DIR`) as the project's own; pk's
+  scripts, settings, `.pk/`, `pk-setup`, the workflows that run pk's scripts
+  and `AGENTS.md` go, and `README.md` gets the commands that build without pk.
+  On an adopted project it leaves the project byte for byte as it was before
+  `pk adopt` (line endings included), and takes away what pk's commands made
+  since (build trees, `stage/`, the presets Conan writes, clangd's cache).
+  Only when the project's own CMake calls `pk_*` functions by then do the
+  kit's CMake modules stay, in `cmake/modules/`, for those calls.
+- Tools: `PK_<TOOL>` (`PK_CMAKE`, `PK_CTEST`, `PK_NINJA`, `PK_CONAN`, `PK_GIT`,
+  `PK_CLANG_FORMAT`, ...) names the program pk runs; `ctest` and `cpack` come
+  from the folder `cmake` came from; versioned names (`clang-format-19`) count;
+  and tools installers leave off `PATH` are found where they put them (the
+  Python running pk, `~/.local/bin`, Homebrew's keg-only `llvm`, MacPorts,
+  `CMake.app`, `/snap/bin`, `/usr/lib/llvm-*/bin`, Program Files, Visual
+  Studio's CMake and Ninja, Scoop, Chocolatey, WinGet). Their folders go on
+  `PATH` for Conan and CMake too (`PK_TOOLS_PATH=0` leaves it alone). `pk
+  doctor` says where each tool came from, and reports an override that names
+  nothing (PK303).
+- `pk doctor` has a kit section: vendored or shared, installed, unchanged.
+- Error codes PK206 to PK212 (kits), PK303 (tool override), PK908 (`pk
+  adopt`) and PK909 (`pk eject`), each with its fix and docs.
+- Every error code has a usual fix (`DEFAULT_FIX` in `pklib/problems.py`): an
+  error that comes with no fix line of its own prints that one, and `pk
+  explain CODE` shows it.
+- `pk-setup` installs a project's shared kit; `kit-only: 'true'` does only
+  that (and Python), for jobs that run the kit's scripts but build nothing.
+  The release workflow of new projects uses it in its plan and publish jobs.
+- The kit carries QCDX's license (`cmake/projectkit/LICENSE`).
+
+### Changed
+
+- Inside a project, the global `pk` runs the project's `pk.py` in its own
+  Python instead of starting a second one, and imports only what each command
+  needs: `pk help` and `pk tree` take about half the time, `pk status` a third
+  less.
+  `PK_SUBPROCESS=1` runs the project's pk in a process of its own again.
+- pk reads each build tree's `CMakeCache.txt` once per command, not once per
+  value, and keeps CMake's answers about the presets in `build/pk-presets.json`
+  until a presets file changes: a command no longer starts CMake to ask.
+- A Ninja tree is built by running its ninja directly (what `cmake --build`
+  runs anyway), without starting CMake first; `PK_CMAKE_BUILD=1` goes through
+  `cmake --build` again. An up-to-date `pk build`, `pk run` or `pk clean -n`
+  takes a third of the time it did.
+- `pk doctor` asks every tool for its version at once, and each only once:
+  it takes about half the time.
+- `pk rename` leaves the files `pk sync` and `pk kit` own alone: the
+  `scripts/*.py` launchers, `pk-setup` and `.pk/kit.*`.
+- `pk run NAME` finds the executable anywhere in the build tree when it is not
+  in `bin/` (a project with its own output folders, an adopted one).
+- `pk-setup`'s `target` input is optional (`kit-only` needs none).
+- Errors of the global `pk` link the error code's page first.
+
+### Fixed
+
+- The README of a new project said `pipx install <project>` (the rename
+  changed QCDX's name in it too); it says `pipx install qcdx` again.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

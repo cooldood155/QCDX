@@ -54,6 +54,12 @@ jobs:
         with:
           persist-credentials: false
 
+      # The kit's scripts, when the project is on a shared kit ('pk kit')
+      - if: hashFiles('.pk/kit.conf') != ''
+        uses: ./.github/actions/pk-setup
+        with:
+          kit-only: 'true'
+
       - name: Plan
         id: plan
         env:
@@ -167,6 +173,12 @@ jobs:
           pattern: release-*
           path: build/release/dist
           merge-multiple: true
+
+      # The kit's scripts, when the project is on a shared kit ('pk kit')
+      - if: hashFiles('.pk/kit.conf') != ''
+        uses: ./.github/actions/pk-setup
+        with:
+          kit-only: 'true'
 
       - name: Checksums and notes
         id: final

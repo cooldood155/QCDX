@@ -59,6 +59,13 @@ def one_of(*choices: str) -> Callable[[str], str]:
     return check
 
 
+def kit_choice(value: str) -> str:
+    if value in ("vendored", "shared") or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", value) \
+            or re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", value):
+        return ""
+    return "is vendored, shared, a version or a saved kit's name"
+
+
 def semver(value: str) -> str:
     return "" if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value) else "is X.Y.Z"
 
@@ -80,6 +87,8 @@ KEYS = (
     Key("build.toolchain", "compiler every build uses unless a project or flag says otherwise: gcc, clang, "
         "gcc-14, a path, or auto", any_text),
     Key("new.generator", "CMake generator of new projects: Ninja, Unix Makefiles, multi, ...", any_text),
+    Key("new.kit", "where new projects' kit is: vendored (a copy in each), shared, or a kit 'pk kit list' "
+        "shows", kit_choice),
 )
 NAMES = [key.name for key in KEYS]
 

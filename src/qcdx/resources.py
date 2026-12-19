@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import stat
-from importlib import resources
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -32,6 +31,14 @@ SKIP = {"__pycache__", ".pytest_cache", ".ruff_cache", "build", "stage", "compil
 
 
 def _data():  # -> Traversable
+    """qcdx/data: a real folder for a wheel (pathlib, fast), a Traversable
+    inside the zip for pk.pyz (importlib.resources, which costs ~20 ms to
+    import, so only then)."""
+    here = Path(__file__).resolve().parent
+    if here.is_dir():
+        return here / "data"
+    from importlib import resources
+
     return resources.files("qcdx") / "data"
 
 
@@ -118,6 +125,57 @@ def copy_kit(target: Path) -> None:
             script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def cache_dir() -> Path:
+    """QCDX's own cache, per user: the kit of a zipapp, extracted."""
+    if os.name == "nt":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "qcdx" / "cache"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "qcdx"
+
+
+def real_kit_root() -> Path:
+    """The kit this QCDX ships as real files, laid out like QCDX (cmake/,
+    scripts/, .github/actions/pk-setup/): the kit itself for a wheel or a
+    source checkout, extracted once per version for a zipapp."""
+    root = kit_root()
+    real = Path(str(root))
+    if real.is_dir() and (real / "cmake" / "projectkit" / "ProjectKit.cmake").is_file():
+        return real
+    target = cache_dir() / version() / "kit"
+    if not (target / "cmake" / "projectkit" / "scripts" / "pklib" / "kits.py").is_file():
+        copy_kit(target)
+        for name in ("QCDXConfig.cmake", "QCDXConfigVersion.cmake"):
+            copy_tree(root / "cmake" / name, target / "cmake" / name)
+    return target
+
+
+_kits = None
+
+
+def kits():  # -> module pklib.kits of the kit this QCDX ships
+    """pklib/kits.py of QCDX's own kit, loaded on its own (it imports nothing
+    from pklib), like kit_tree()."""
+    global _kits
+    if _kits is None:
+        source = kit_root()
+        for part in ("cmake", "projectkit", "scripts", "pklib", "kits.py"):
+            source = source / part
+        real = Path(str(source))
+        if real.is_file():  # imported from the file: Python caches its bytecode
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location("qcdx_kits", str(real))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)  # type: ignore[union-attr]
+        else:
+            import types
+
+            module = types.ModuleType("qcdx_kits")
+            module.__file__ = "pklib/kits.py"
+            exec(compile(source.read_text(encoding="utf-8"), "pklib/kits.py", "exec"), module.__dict__)
+        _kits = module
+    return _kits
+
+
 def kit_tree():
     """The tree model of the kit this QCDX ships (presets included), loaded
     from real files: a zipapp's kit is extracted first, like cmake_dir()."""
@@ -141,11 +199,7 @@ def cmake_dir() -> Path:
     real = Path(str(source))
     if real.is_dir() and (real / "QCDXConfig.cmake").is_file():
         return real
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "qcdx" / "cache"
-    else:
-        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "qcdx"
-    target = base / version() / "cmake"
+    target = cache_dir() / version() / "cmake"
     if not (target / "QCDXConfig.cmake").is_file():
         for name in ("QCDXConfig.cmake", "QCDXConfigVersion.cmake"):
             copy_tree(source / name, target / name)

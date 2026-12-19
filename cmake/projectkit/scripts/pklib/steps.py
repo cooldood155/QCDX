@@ -26,7 +26,7 @@ import sys
 import time
 from typing import Dict, List, NamedTuple, Optional
 
-from . import readers
+from . import readers, tools
 from .common import C, flush, out, shown
 
 LOG_DIR = "build/pk-logs"
@@ -78,7 +78,7 @@ class Runner:
         flush()
         started = time.monotonic()
         try:
-            process = subprocess.Popen([shutil.which(argv[0]) or argv[0], *argv[1:]], cwd=cwd,
+            process = subprocess.Popen([tools.find(argv[0]) or argv[0], *argv[1:]], cwd=cwd,
                                        env=self.env(env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except OSError as error:
             text = f"{argv[0]}: {error.strerror or error}"

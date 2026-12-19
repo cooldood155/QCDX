@@ -57,7 +57,9 @@ def report(code: str, message: str, why: str = "", fixes: Sequence[str] = (), de
             sys.stderr.write(f"   {'fix' if index == 0 else ' or'}  {hint}\n")
         sys.stderr.write(f"  docs  pk explain {code}\n")
         return
-    docs = [f"{problems.REPO_URL}/blob/v{resources.version()}/docs/RUNNING_PK.md"]
+    # The code's own page first, then how the global pk runs.
+    entry = problems.CATALOG.get(code)
+    docs = [*(entry.docs[:1] if entry else ()), f"{problems.REPO_URL}/blob/v{resources.version()}/docs/RUNNING_PK.md"]
     problems.report(problems.Problem(code, message, why, [problems.fix_hint(hint) for hint in fixes], details,
                                      docs=docs))
 

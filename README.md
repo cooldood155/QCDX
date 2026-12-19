@@ -27,6 +27,11 @@ day-to-day step for you.
   Valgrind and coverage, each one option away.
 - **Your tree**: put each part of the project where you want it, or hide the
   infrastructure in `.pk/` (`pk new --tree=minimal`).
+- **Shared kits**: install the kit once per machine and keep none in your
+  projects (`pk new --kit=shared`, `pk kit share`); change any of its files
+  per project, or save your changes as a kit of your own for other projects.
+- **Any CMake project**: `pk adopt` brings pk to an existing one, `pk eject`
+  leaves a plain CMake project behind.
 - **`pk`**, one command line for all of it. Conan and CMake rarely have to be
   typed by hand, and when something fails `pk` says why and how to fix it.
 
@@ -278,6 +283,20 @@ pk sync
 Only QCDX's changes are applied, as a 3-way merge: changes made to the kit in
 your project are kept. The result is a single commit.
 
+Or keep no copy at all: on a shared kit, the kit is installed once per machine
+(`~/.pk/kits`) and every project on it uses that one copy, with the files you
+change pulled into the project and laid over it.
+
+```bash
+pk kit share                 # this project: its kit moves out to ~/.pk/kits
+pk kit pull Dependencies.cmake   # a kit file to change, in this project only
+pk kit save mykit --use      # those changes as a kit of your own, for other projects too
+pk kit use 0.6.0             # later: the next release's kit
+pk kit list                  # the kits here, and how many projects use each
+```
+
+Details: [`KIT.md`](cmake/projectkit/docs/KIT.md).
+
 ## Layout
 
 The classic tree (`pk tree` shows a project's own; `pk tree minimal` another):
@@ -322,6 +341,13 @@ find_package(QCDX X.Y REQUIRED)
 include(ProjectKit)
 ```
 
+Or let pk adopt it: `pk adopt` adds what pk needs next to the project's own
+files (presets, settings, profiles, the kit, two lines after `project()`), so
+`pk build`, `pk test` and the rest work on it; `pk eject` takes it all back.
+`pk eject` in a `pk new` project leaves a plain CMake project, with the kit's
+CMake modules as the project's own in `cmake/modules/`
+([`KIT.md`](cmake/projectkit/docs/KIT.md#adopting-and-ejecting)).
+
 [QCDX-template](https://github.com/cooldood155/QCDX-template) is what
 `pk new qcdx` creates, kept up to date on every release, for anyone who wants a
 GitHub template ("Use this template") instead.
@@ -338,6 +364,7 @@ GitHub template ("Use this template") instead.
 | [`PK.md`](cmake/projectkit/docs/PK.md) | every `pk` command, flag and setting |
 | [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md) | `deps.json`, `conan.lock`, `pk dep` and `DEPS_*` |
 | [`TREE.md`](cmake/projectkit/docs/TREE.md) | where each part of a project lives: `pk tree` and `pk new --tree` |
+| [`KIT.md`](cmake/projectkit/docs/KIT.md) | vendored and shared kits, `pk kit`, `pk adopt` and `pk eject` |
 | [`VERIFY.md`](cmake/projectkit/docs/VERIFY.md) | the verification pipeline and its targets |
 | [`PACKAGE.md`](cmake/projectkit/docs/PACKAGE.md) | Conan packaging, editable mode and uploads |
 | [`RELEASE.md`](cmake/projectkit/docs/RELEASE.md) | a project's tagged releases: targets, archives, checks, signing |

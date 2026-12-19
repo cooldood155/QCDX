@@ -31,11 +31,11 @@ import zlib
 from functools import lru_cache
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import generators, managers, problems, readers, standards, targets, toolchains
+from . import generators, managers, problems, readers, standards, targets, toolchains, tools
 from . import tree as pktree
-from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
-                     have, host_arch, host_platform, lines, load_conf, native_path, out, output, remove,
-                     repo_root, run, script_env, setup_output, shown, walk_files)
+from .common import (BUILD_TYPES, KIT_DIR, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
+                     have, host_arch, host_platform, lines, load_conf, native_path, out, output, prefetch_versions,
+                     remove, repo_root, run, script_env, setup_output, shown, walk_files)
 from .problems import Problem, fix_hint, fix_run
 from .steps import Result, Runner
 from .verify_base import Verify
@@ -269,16 +269,29 @@ def resolve_command(word: str) -> Tuple[str, str]:
     return "", ("ambiguous: " + " ".join(matches)) if matches else "unknown"
 
 
+_CACHE_ENTRY = re.compile(r"([^:\r\n]+):[A-Z_]*=(.*)")
+_caches: Dict[str, Tuple[Tuple[int, int], Dict[str, str]]] = {}
+
+
 def cache_get(tree: str, key: str) -> Optional[str]:
+    """A CMakeCache.txt entry's value; "" when it has none, None without a
+    cache. Each cache is read once, and again only after it changed."""
+    path = os.path.join(tree, "CMakeCache.txt")
     try:
-        with open(os.path.join(tree, "CMakeCache.txt"), encoding="utf-8", errors="replace") as file:
-            for line in file:
-                match = re.match(rf"{re.escape(key)}:[A-Z_]*=(.*)", line.rstrip("\r\n"))
-                if match:
-                    return match.group(1)
+        info = os.stat(path)
+        known = _caches.get(path)
+        if known is None or known[0] != (info.st_mtime_ns, info.st_size):
+            entries: Dict[str, str] = {}
+            with open(path, encoding="utf-8", errors="replace") as file:
+                for line in file:
+                    match = _CACHE_ENTRY.match(line.rstrip("\r\n"))
+                    if match and match.group(1) not in entries:
+                        entries[match.group(1)] = match.group(2)
+            known = ((info.st_mtime_ns, info.st_size), entries)
+            _caches[path] = known
     except OSError:
         return None
-    return ""
+    return known[1].get(key, "")
 
 
 def stamp_get(conan_dir: str, key: str) -> Optional[str]:
@@ -292,11 +305,47 @@ def stamp_get(conan_dir: str, key: str) -> Optional[str]:
     return None
 
 
+PRESETS_CACHE = os.path.join("build", "pk-presets.json")
+
+
+def presets_stamp() -> List[object]:
+    """What a preset query depends on: the presets files and the script."""
+    stamp: List[object] = []
+    for path in ("CMakePresets.json", "CMakeUserPresets.json", PRESETS_SCRIPT):
+        try:
+            info = os.stat(path)
+            stamp.append([path, info.st_mtime_ns, info.st_size])
+        except OSError:
+            stamp.append([path])
+    return stamp
+
+
 @lru_cache(maxsize=None)
 def preset_query(query: str, preset: str = "") -> Tuple[str, ...]:
+    """CMake's answer about the presets (it expands them: macros, inherits).
+    The answers are kept in build/pk-presets.json until a presets file
+    changes, so a command does not start CMake just to ask again."""
+    stamp = presets_stamp()
+    key = f"{query}|{preset}"
+    try:
+        with open(PRESETS_CACHE, encoding="utf-8") as file:
+            known = json.load(file)
+        if known.get("stamp") == stamp and key in known.get("answers", {}):
+            return tuple(known["answers"][key])
+    except (OSError, ValueError, AttributeError):
+        known = {}
     code, text = capture(["cmake", f"-DPK_QUERY={query}", f"-DPK_PRESET={preset}",
                           "-DPK_PRESETS_FILE=CMakePresets.json", "-P", PRESETS_SCRIPT])
-    return tuple(line[len("-- pk|"):] for line in text.splitlines() if line.startswith("-- pk|"))
+    answer = tuple(line[len("-- pk|"):] for line in text.splitlines() if line.startswith("-- pk|"))
+    if code == 0 and os.path.isdir("build"):
+        answers = known.get("answers", {}) if known.get("stamp") == stamp else {}
+        answers[key] = list(answer)
+        try:
+            with open(PRESETS_CACHE, "w", encoding="utf-8") as file:
+                json.dump({"stamp": stamp, "answers": answers}, file)
+        except OSError:
+            pass
+    return answer
 
 
 class Pk:
@@ -1182,17 +1231,36 @@ class Pk:
         """--config for a multi-config generator, whose tree holds this one build type."""
         return ["--config", self.type] if self.multi_config else []
 
+    def ninja_of(self) -> str:
+        """The tree's ninja (CMAKE_MAKE_PROGRAM) when its generator is plain
+        Ninja: pk runs it itself, as 'cmake --build' would, without starting
+        CMake first. '' otherwise, or with PK_CMAKE_BUILD=1."""
+        if self.multi_config or os.environ.get("PK_CMAKE_BUILD") == "1":
+            return ""
+        if cache_get(self.tree, "CMAKE_GENERATOR") != "Ninja":
+            return ""
+        program = cache_get(self.tree, "CMAKE_MAKE_PROGRAM") or ""
+        return program if os.path.isfile(program) else ""
+
     def build(self, *build_targets: str) -> None:
-        args = ["cmake", "--build", self.tree, *self.config_args()]
-        if self.jobs:
-            args += ["-j", self.jobs]
-        if self.verbose:
-            args.append("-v")
         chosen = list(build_targets) or self.targets
-        if chosen:
-            args += ["--target", *chosen]
-        if self.cmd in ("build", "rebuild", "install", "analyze") and self.extra:
-            args += ["--", *self.extra]
+        ninja = self.ninja_of()
+        if ninja:
+            jobs = self.jobs or os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL", "")
+            args = [ninja, "-C", self.tree, *(["-j", jobs] if jobs else []), *(["-v"] if self.verbose else []),
+                    *chosen]
+            if self.cmd in ("build", "rebuild", "install", "analyze") and self.extra:
+                args += self.extra
+        else:
+            args = ["cmake", "--build", self.tree, *self.config_args()]
+            if self.jobs:
+                args += ["-j", self.jobs]
+            if self.verbose:
+                args.append("-v")
+            if chosen:
+                args += ["--target", *chosen]
+            if self.cmd in ("build", "rebuild", "install", "analyze") and self.extra:
+                args += ["--", *self.extra]
         what = f" ({' '.join(chosen)})" if chosen else ""
         self.build_step(args, f"build {self.tree}{what}", f"{os.path.basename(self.tree)}.build",
                         f"build failed in {self.tree}", self.tree)
@@ -1311,6 +1379,8 @@ class Pk:
 
         exe = f"{self.tree}/bin/{app}{self.v.exe_suffix}"
         if not self.dry_run and not os.path.isfile(exe):
+            exe = self.find_executable(app) or exe
+        if not self.dry_run and not os.path.isfile(exe):
             bin_dir = os.path.join(self.tree, "bin")
             found = sorted(n for n in os.listdir(bin_dir) if os.path.isfile(os.path.join(bin_dir, n))) \
                 if os.path.isdir(bin_dir) else []
@@ -1339,6 +1409,17 @@ class Pk:
         if self.dry_run:
             return 0
         return run(command, cwd=self.orig_pwd, env=env)
+
+    def find_executable(self, app: str) -> str:
+        """The app's executable anywhere in the build tree, for projects that
+        do not put them in bin/ (an adopted one): the one nearest the top."""
+        name = f"{app}{self.v.exe_suffix}"
+        found = []
+        for directory, dirs, files in os.walk(self.tree):
+            dirs[:] = [d for d in dirs if d not in ("CMakeFiles", "_deps", "pk-kit", "generators")]
+            if name in files and os.access(os.path.join(directory, name), os.X_OK):
+                found.append(os.path.relpath(os.path.join(directory, name), self.root).replace(os.sep, "/"))
+        return min(found, key=lambda path: (path.count("/"), path)) if found else ""
 
     def variant_command(self, default_variant: str, needs_tests: bool) -> None:
         self.variant = self.variant or default_variant
@@ -1851,6 +1932,13 @@ class Pk:
 
     def cmd_sync(self) -> int:
         self.no_positionals()
+        shared = pktree.shared_kit(self.root)
+        if shared:
+            self.die(f"this project is on the shared kit {shared}: there is no kit in it to sync", "PK209",
+                     "a shared kit is updated by moving the project to another one",
+                     [fix_hint("pk kit use VERSION    (a newer kit; 'pk kit list' shows them)"),
+                      fix_hint("pk kit vendor    (the kit back in the tree, then sync)")],
+                     docs=["kit:KIT.md"], status=2)
         handle, patch = tempfile.mkstemp(prefix="pk-sync.")
         os.close(handle)
         try:
@@ -1996,7 +2084,9 @@ class Pk:
         if have(tool):
             text = [line.strip() for line in capture([tool, "--version"])[1].splitlines() if line.strip()]
             version = next((line for line in text if re.search(r"\d+\.\d+", line)), text[0] if text else "")
-            out(f"  {C.green}OK{C.reset}    {tool:<13} {version}")
+            source = tools.where(tool)
+            found = "" if source == "PATH" else f"  {C.dim}({tools.find(tool)}, from {source}){C.reset}"
+            out(f"  {C.green}OK{C.reset}    {tool:<13} {version}{found}")
             return True
         if need == "required":
             out(f"  {C.red}MISS{C.reset}  {tool:<13} required")
@@ -2040,6 +2130,52 @@ class Pk:
             out(f"  {C.dim}      {'':<13} fix: {fix}{C.reset}")
         return warn
 
+    def doctor_kit(self) -> bool:
+        """The kit's lines of 'pk doctor': where it comes from, and whether a
+        shared one is installed and unchanged."""
+        from . import kits
+
+        version = kits.version_of(KIT_DIR) or "?"
+        ref = pktree.shared_kit(self.root)
+        newer = self.newer_qcdx(version)
+        if not ref:
+            ok = self.check_line(True, "kit", f"{version} in {self.layout.rel('kit')}/ "
+                                 f"(vendored; 'pk kit share' shares it)")
+            if newer:
+                self.check_line(False, "update", newer, f"{self.self_name} sync", warn=True)
+            return ok
+        found = kits.find(ref)
+        if found is None:
+            return self.check_line(False, "kit", f"shared kit {ref} is not installed", f"pk kit install "
+                                   f"{ref}" if kits.is_version(ref) else "pk kit import FILE")
+        problems_ = kits.check(found)
+        pulled = kits.pulled(self.root)
+        ok = self.check_line(not problems_, "kit", f"shared {ref} ({kits.kind_of(ref)}, {version}) in {found}"
+                             + (f"; {len(pulled)} pulled file{'s' if len(pulled) != 1 else ''}" if pulled else ""),
+                             "pk kit install --force" if kits.is_version(ref) else
+                             f"pk kit save {ref} --force    (where it was made)", warn=True)
+        for problem in problems_:
+            out(f"  {C.dim}      {'':<13} {problem}{C.reset}")
+        if newer and kits.is_version(ref):
+            installed = os.environ.get("PK_QCDX_VERSION", "")
+            self.check_line(False, "update", newer, f"pk kit use {installed}", warn=True)
+        return ok
+
+    @staticmethod
+    def newer_qcdx(version: str) -> str:
+        """What 'pk doctor' says when the global pk (QCDX) that ran this is
+        another version than the kit: '' when they are the same."""
+        installed = os.environ.get("PK_QCDX_VERSION", "")
+
+        def key(text: str) -> Tuple[int, ...]:
+            return tuple(int(part) for part in re.findall(r"\d+", text.split("-")[0])[:3])
+
+        if not installed or not version or installed == version or not key(installed) or not key(version):
+            return ""
+        if key(installed) > key(version):
+            return f"QCDX {installed} is installed, the kit is {version}"
+        return f"the kit ({version}) is newer than QCDX {installed}: 'pipx upgrade qcdx'"
+
     def cmd_doctor(self) -> int:
         self.no_positionals()
         failed = False
@@ -2055,6 +2191,13 @@ class Pk:
         build_tool = generators.tool(generators.preset_generator(self.root, "native-debug") or "Ninja") or "ninja"
         required = ("conan", "cmake", "ctest", build_tool, "git") if self.manager == "conan" else \
             ("cmake", "ctest", build_tool, "git")
+        picked = self.compilers
+        every = [*required, "conan", "clang-format", "clang-tidy", "cppcheck", "ccache", "pkg-config", "valgrind",
+                 *([picked.cc, picked.cxx] if picked else []), "gcc", "cc", "clang"]
+        found = [tool for tool in dict.fromkeys(every) if have(tool)]
+        compilers = {"gcc", "cc", "clang", *([picked.cc, picked.cxx] if picked else [])}
+        prefetch_versions([([tool, "--version"], False) for tool in found] +
+                          [([tool, "--version"], True) for tool in found if tool in compilers])
         for tool in required:
             if not self.tool_line(tool, "required"):
                 failed = True
@@ -2116,6 +2259,12 @@ class Pk:
             ok = msystem in ("UCRT64", "CLANG64", "CLANGARM64")
             failed = not self.check_line(ok, "msys2", msystem + ("" if ok else " is not supported"),
                                          "open the MSYS2 UCRT64 (or CLANG64, CLANGARM64) shell instead") or failed
+
+        for bad in tools.bad_overrides():
+            failed = not self.check_line(False, "override", bad, "point it at the program, or unset it") or failed
+
+        out(f"\n{C.bold}kit{C.reset}")
+        failed = not self.doctor_kit() or failed
 
         out(f"\n{C.bold}dependencies{C.reset}")
         out(f"  {C.green}OK{C.reset}    {'manager':<13} {self.manager}: {managers.MEANING[self.manager]}")

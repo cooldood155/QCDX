@@ -122,11 +122,57 @@ This project's tree leaves out the part the command needs (the tests, for
 example). 'pk tree' shows the tree; 'pk tree apply' can bring the part
 back.""",
                    ("kit:TREE.md",)),
+    "PK206": Entry("shared kit not installed", """\
+The project is on a shared kit (.pk/kit.conf names it) and this machine does
+not have it in ~/.pk/kits (PK_KITS, PK_HOME move it). A stock kit, named by its
+version, installs anywhere: 'pk kit install VERSION', or on CI 'pip install
+qcdx==VERSION' then 'python -m qcdx kit install VERSION' (pk-setup does that).
+A saved kit is only where it was saved: 'pk kit export' it there and 'pk kit
+import' it here, or 'pk kit pull --changes' there, which puts its changes in
+the project and moves it onto the stock kit they were made on.""",
+                   ("kit:KIT.md#where-a-shared-kit-comes-from",)),
+    "PK207": Entry("kit changes not saved", """\
+The command would drop changes made to the kit in this project (pulled files,
+or the kit in the tree), so it asks what to do with them: --save=NAME keeps
+them as a saved kit of your own (and the project uses it), --keep (pk kit
+share) keeps them in the project as pulled files over the shared kit, and
+--discard drops them. 'pk kit diff' shows what they are.""",
+                   ("kit:KIT.md#changing-a-shared-kit",)),
+    "PK208": Entry("not a kit pk can use", """\
+The name is not an installed kit, not a valid kit name, or the kit cannot be
+shared. A kit is named by its version (0.5.0, a stock kit) or by the name it
+was saved as (a letter first; letters, digits and _ . -). Kits from QCDX 0.4.0
+and older only work as a copy in each project ('pk sync' updates such a
+project's kit first). 'pk kit list' shows what is installed.""",
+                   ("kit:KIT.md",)),
+    "PK209": Entry("not for a shared kit", """\
+The command works on a kit in the project's tree, and this project is on a
+shared kit (or the other way round). 'pk sync' updates a kit in the tree; a
+project on a shared kit moves to another one with 'pk kit use', or puts the
+kit back in its tree with 'pk kit vendor'.""",
+                   ("kit:KIT.md",)),
+    "PK210": Entry("pk kit failed", """\
+The message says what 'pk kit' could not do. 'pk kit --help' lists the
+commands; 'pk kit' inside a project shows where its kit comes from.""",
+                   ("kit:KIT.md",)),
+    "PK211": Entry("kit already there", """\
+A kit by that name is installed (or saved) already. --force replaces it;
+'pk kit remove NAME' deletes it first. Projects on it use the new one from
+their next command.""",
+                   ("kit:KIT.md#the-kits-on-this-machine",)),
+    "PK212": Entry("kit in the store changed", """\
+A kit in ~/.pk/kits no longer has the files it was installed with (an edit,
+a disk problem). Kits in the store are shared, so they are never edited:
+'pk kit pull' brings files into one project to change them. 'pk kit install
+--force VERSION' writes a stock kit again.""",
+                   ("kit:KIT.md#the-kits-on-this-machine",)),
 
     # tools and the machine
     "PK300": Entry("tool missing", """\
-A program the command runs is not on PATH. The fix line is the usual way to
-install it on this system; 'pk doctor' checks every tool pk uses at once.
+A program the command runs is not on PATH, not named by PK_<TOOL> (PK_CMAKE,
+PK_NINJA, ...) and not where its installers put it. The fix line is the usual
+way to install it on this system; 'pk doctor' checks every tool pk uses at
+once, and says where each one was found.
 When QCDX was installed with pipx, 'pipx install "qcdx[tools]"' brings Conan,
 CMake and Ninja along (a compiler is still needed).""",
                    ("kit:PK.md#commands",)),
@@ -138,6 +184,12 @@ only runs on Linux, a cross-compiled binary does not run here).""",
 The command changes or deletes files and asks first, but there is no terminal
 to ask on (CI, a pipe). Pass --yes when that is really wanted.""",
                    ("kit:PK.md#flags",)),
+    "PK303": Entry("tool override names nothing", """\
+An environment variable PK_<TOOL> (PK_CMAKE, PK_CTEST, PK_NINJA, PK_CONAN,
+PK_GIT, PK_CLANG_FORMAT, ...) names the program pk should run for that tool,
+and what it names is not a program. Point it at the program (a path or a
+name on PATH), or unset it to let pk find the tool itself.""",
+                   ("kit:PK.md#tools",)),
 
     # dependencies: the package manager
     "PK400": Entry("installing the dependencies failed", """\
@@ -344,6 +396,19 @@ every other profile includes) and in pk_project_setup() in CMakeLists.txt.
 'pk std' shows them; 'pk std CXX C' sets both, so they always agree. Conan's
 toolchain passes the profile's to CMake, so the profile wins when they differ.""",
                    ("kit:PK.md#standards",)),
+    "PK908": Entry("pk adopt failed", """\
+'pk adopt' makes an existing CMake project a QCDX project, and the message
+says what stopped it: no CMakeLists.txt, a CMakePresets.json or a folder of
+the project's own where pk needs to put its files, a name pk cannot use
+(--name=NAME), or a conanfile of its own with --deps=conan. Nothing changed.""",
+                   ("kit:KIT.md#adopting-and-ejecting",)),
+    "PK909": Entry("pk eject failed", """\
+'pk eject' makes the project a plain CMake project. It stops before changing
+anything when the repository has uncommitted changes (git is how to undo it;
+--force goes on anyway), when the folder the CMake modules move to is not
+empty (--into=DIR), or when a shared kit it needs is not installed.""",
+                   ("kit:KIT.md#adopting-and-ejecting",)),
+
 }
 
 
@@ -404,6 +469,80 @@ def kit_version() -> str:
         return ""
 
 
+# What to do, for an error that came with no fix line of its own: every code
+# has one ({pk} is the command that ran, 'pk' or './scripts/pk.py').
+DEFAULT_FIX: Dict[str, str] = {
+    "PK100": "{pk} help    (every command)",
+    "PK101": "type more of the command's name ({pk} help lists them)",
+    "PK102": "{pk} help COMMAND    (the flags it takes)",
+    "PK103": "{pk} help COMMAND    (the flags it takes)",
+    "PK104": "--flag=VALUE    ({pk} help COMMAND says what it takes)",
+    "PK105": "{pk} help COMMAND    (the values it takes)",
+    "PK106": "{pk} help COMMAND    (what it takes)",
+    "PK107": "keep only one of them",
+    "PK200": "cd into a project, or {pk} new NAME",
+    "PK201": "{pk} tree check    (what is missing, and where)",
+    "PK202": "fix the value or delete the line (pk.conf, or the environment variable)",
+    "PK203": "{pk} list    (the cross targets this project has)",
+    "PK204": "compare CMakePresets.json with the template's (git show, or {pk} sync)",
+    "PK205": "{pk} tree apply TREE    (a tree with the part in it)",
+    "PK206": "pk kit install VERSION",
+    "PK207": "--save=NAME, --keep or --discard    (pk kit diff: what changed)",
+    "PK208": "pk kit list    (the kits installed here)",
+    "PK209": "pk kit    (where this project's kit comes from)",
+    "PK210": "pk kit --help",
+    "PK211": "--force replaces it",
+    "PK212": "pk kit install --force VERSION",
+    "PK300": "{pk} doctor    (every tool, and how to install the missing ones)",
+    "PK301": "run it on a system that has it",
+    "PK302": "--yes answers yes",
+    "PK303": "point PK_<TOOL> at the program, or unset it",
+    "PK400": "{pk} build -v    (the package manager's whole output)",
+    "PK401": "{pk} std CXX C    (standards the compiler has)",
+    "PK402": "check the network or proxy, and the remotes (conan remote list)",
+    "PK403": "{pk} dep set NAME RANGE    (a version that exists)",
+    "PK404": "{pk} dep lock",
+    "PK405": "conan profile detect",
+    "PK406": "pip install -U conan",
+    "PK407": "{pk} build -v    (the package's build output); another version may have a prebuilt binary",
+    "PK408": "another version of the package, or an option that fixes its recipe",
+    "PK409": "target_link_libraries() the system library to the package's target",
+    "PK410": "{pk} dep help",
+    "PK411": "{pk} help package",
+    "PK500": "{pk} configure -v    (everything CMake prints)",
+    "PK501": "{pk} doctor    (installs a compiler: the fix line there)",
+    "PK502": "pip install -U cmake",
+    "PK503": "{pk} dep add NAME/RANGE    (or install the system's development files)",
+    "PK504": "{pk} configure --reset",
+    "PK505": "{pk} build    (installs the dependencies again)",
+    "PK506": "put the files back, or drop the REQUIRE_ option",
+    "PK507": "check the url; a new archive you trust: its sha256 into deps.json",
+    "PK600": "fix the first error; {pk} build -v shows the compiler's command",
+    "PK601": "define it, add its source to the target, or link the library that has it",
+    "PK602": "check the #include, deps.json, and the target's include directories",
+    "PK603": "{pk} configure --reset",
+    "PK604": "{pk} build -v    (the failing step's whole output)",
+    "PK605": "{pk} build first; check the destination is writable",
+    "PK606": "add the file with main() to the executable's sources",
+    "PK700": "{pk} test -- --rerun-failed",
+    "PK701": "{pk} run NAME    (an executable the build made)",
+    "PK800": "commit or stash, then {pk} sync",
+    "PK801": "{pk} sync --from /path/to/QCDX",
+    "PK802": "{pk} sync --base COMMIT",
+    "PK803": "git commit    (the change is staged)",
+    "PK900": "{pk} tree help",
+    "PK901": "{pk} help rename",
+    "PK902": "{pk} help release",
+    "PK903": "{pk} help verify",
+    "PK904": "pk new --help",
+    "PK905": "delete the file the message names",
+    "PK906": "pk config --help",
+    "PK907": "{pk} std    (the standards; '{pk} std CXX C' sets both)",
+    "PK908": "pk adopt --help",
+    "PK909": "pk eject --help",
+}
+
+
 def doc_target(doc: str, online: bool = False) -> Tuple[str, str]:
     """(text to show, link target) of a CATALOG doc: a URL as it is, a kit
     doc as its path here (relative when below the current directory), or
@@ -460,7 +599,10 @@ def render(problem: Problem, self_name: str = "pk") -> List[str]:
         row("why", *[part for line in problem.why.splitlines()
                      for part in (textwrap.wrap(line, width, break_on_hyphens=False) or [""])])
     told = False
-    for index, item in enumerate(problem.fixes):
+    fixes = list(problem.fixes)
+    if not fixes and problem.code in DEFAULT_FIX:
+        fixes = [fix_hint(DEFAULT_FIX[problem.code].format(pk=self_name))]
+    for index, item in enumerate(fixes):
         text = fix_text(item, self_name)
         if index and text.startswith("or "):
             text = text[3:]
@@ -556,6 +698,8 @@ def explain(words: Sequence[str], root: Optional[str], self_name: str = "pk") ->
         return 2
     out(f"{C.bold}{code}{C.reset}: {entry.title}\n")
     out(entry.explain)
+    if code in DEFAULT_FIX:
+        out(f"\n{C.bold}usual fix{C.reset}\n  {DEFAULT_FIX[code].format(pk=self_name)}")
     if recorded and recorded.get("code") == code:
         problem = Problem.from_json(recorded)
         command = shown([self_name, *[str(word) for word in recorded.get("argv", [])]])  # type: ignore[union-attr]

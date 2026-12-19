@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import List, Optional
 
-from . import config, errors, new, registry, resources
+# Only what every run needs; the commands import their modules when they run.
+from . import errors, registry, resources
 from .layout import project_script, tree_part
 from .errors import _ensure_utf8
 
@@ -28,6 +28,11 @@ usage:
   pk tree [NAME|FILE]           the trees 'pk new --tree=' takes, or one of them
                                 drawn (to copy and edit: pk tree minimal > my.tree)
   pk config [get|set|unset] ... per-user defaults for 'pk new' ('pk config --help')
+  pk kit [COMMAND]              kits installed once and shared by projects: list,
+                                install, share, pull, save, ... ('pk kit --help')
+  pk adopt [DIR]                make an existing CMake project a QCDX project
+  pk eject                      make this QCDX project a plain CMake project, without
+                                pk, its scripts or the kit
   pk cmake-dir                  print the QCDX CMake package directory, for
                                 -DQCDX_DIR=... or CMAKE_PREFIX_PATH
   pk explain [CODE]             what an error code (error[PK401]) means and how
@@ -58,6 +63,14 @@ def find_project(start: Path) -> Optional[Path]:
 
 
 def project_kit_version(project: Path) -> str:
+    ref = resources.kits().shared_ref(str(project)) if (project / ".pk" / "kit.conf").is_file() else ""
+    if ref:
+        kits = resources.kits()
+        found = kits.find(ref)
+        if not found:
+            return f"{ref} (shared, not installed)"
+        version = kits.version_of(kits.body(found))
+        return f"{version} (shared)" if version == ref else f"{ref} (shared, {version})"
     try:
         return (tree_part(project, "kit", "cmake/projectkit") / "VERSION").read_text(encoding="utf-8").strip()
     except OSError:
@@ -81,13 +94,54 @@ def tool_path(env: dict) -> None:
 
 def delegate(project: Path, argv: List[str]) -> int:
     registry.remember(project)
-    env = dict(os.environ, PK_SELF_NAME=self_name())
+    if (project / ".pk" / "kit.conf").is_file():
+        # A project on this QCDX's own shared kit gets it installed the first time.
+        kits = resources.kits()
+        ref = kits.shared_ref(str(project))
+        if ref == resources.version() and not kits.find(ref):
+            from . import kit
+
+            try:
+                path = kit.install_own()
+                sys.stderr.write(f"pk: installed kit {ref} in {kit.short(path)} (this project shares it)\n")
+            except OSError as error:
+                sys.stderr.write(f"pk: could not install kit {ref}: {error}\n")
+    env = dict(os.environ, PK_SELF_NAME=self_name(), PK_QCDX_VERSION=resources.version())
     tool_path(env)
     script = str(project_script(project))
+    if os.environ.get("PK_SUBPROCESS") != "1" and "pklib" not in sys.modules:
+        return run_here(script, argv, env)
+    import subprocess
+
     try:
         return subprocess.call([sys.executable, script, *argv], env=env)
     except KeyboardInterrupt:
         return 130
+
+
+def run_here(script: str, argv: List[str], env: dict) -> int:
+    """Runs the project's pk.py in this Python instead of a second one (a
+    Python start saved on every command). It is the same as running it:
+    its own sys.argv, environment and __main__; PK_SUBPROCESS=1 runs it in a
+    process of its own instead."""
+    import runpy
+
+    os.environ.clear()
+    os.environ.update(env)
+    sys.argv = [script, *argv]
+    try:
+        runpy.run_path(script, run_name="__main__")
+    except SystemExit as stop:
+        code = stop.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        sys.stderr.write(f"{code}\n")
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
 
 
 def list_projects(argv: List[str]) -> int:
@@ -181,8 +235,12 @@ def run(argv: List[str]) -> int:
     command = argv[0] if argv else ""
 
     if command == "new":
+        from . import new
+
         return new.main(argv[1:])
     if command == "config":
+        from . import config
+
         return config.main(argv[1:])
     if command in ("--version", "-V", "version"):
         print(f"QCDX {resources.version()}{where_installed()}")
@@ -194,6 +252,18 @@ def run(argv: List[str]) -> int:
         return 0
     if command == "explain" and project is None:
         return errors.explain(argv[1:])
+    if command == "kit":
+        from . import kit
+
+        return kit.main(argv[1:], project)
+    if command == "adopt":
+        from . import adopt
+
+        return adopt.adopt_main(argv[1:])
+    if command == "eject":
+        from . import adopt
+
+        return adopt.eject_main(argv[1:], project)
     if project is not None:
         return delegate(project, argv)
     if command == "list":
@@ -203,7 +273,7 @@ def run(argv: List[str]) -> int:
     if command in ("", "help", "-h", "--help"):
         print(HELP.format(version=resources.version(), where="\n\n(no project here)"))
         return 0
-    here = ("new", "list", "tree", "config", "cmake-dir", "explain", "help", "--version")
+    here = ("new", "list", "tree", "config", "kit", "adopt", "cmake-dir", "explain", "help", "--version")
     right = errors.closest(command, here)
     fixes = [f"pk {right}    ({right}, not {command}, works here)"] if right else []
     errors.report("PK200", f"'pk {command}' needs a project, and there is none in {Path.cwd()} or above",
