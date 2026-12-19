@@ -4,7 +4,7 @@ QCDX is three things kept in one version (`cmake/projectkit/VERSION`):
 
 | Part | Where | What it is |
 | :-- | :-- | :-- |
-| the global `pk` | `src/qcdx/` | `pk new`, `pk list`, `pk tree`, `pk config`; inside a project it runs the project's own `pk.py` |
+| the global `pk` | `src/qcdx/` | `pk new`, `pk list`, `pk tree`, `pk config`, `pk kit`, `pk adopt`, `pk eject`; inside a project it runs the project's own `pk.py` |
 | the kit | `cmake/projectkit/`, `scripts/*.py` | CMake modules and `pklib/` (Python): what every project vendors and `pk sync` updates |
 | the template | `template/` | what `pk new` copies before renaming it |
 
@@ -20,6 +20,10 @@ QCDX is three things kept in one version (`cmake/projectkit/VERSION`):
   `build/pk-logs/`; `-v` shows it all.
 - Don't break existing projects: a kit change has to work on a project that
   ran `pk sync` without its template files changing (profiles, presets).
+- `pklib/kits.py`, `pklib/tree.py` and `pklib/tools.py` import nothing from
+  `pklib`: the global pk and the launchers load them by path. The store
+  layout (`~/.pk/kits`) and `.pk/kit.conf` are read by every QCDX version, so
+  they only ever grow.
 
 ## Checking a change
 

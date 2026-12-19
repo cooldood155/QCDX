@@ -51,6 +51,10 @@ build-time tool, all named NAME, that configures and builds right away.
                         "Ninja Multi-Config", ... or make, mingw, msys, multi
   --cxx-std=N           C++ standard: 17, 20, 23 (default) or 26
   --c-std=N             C standard: 99, 11, 17 or 23 (default)
+  --kit=KIT             where the kit is: vendored (default, a copy in the
+                        project), shared (this QCDX's kit, installed once in
+                        ~/.pk/kits and shared), or a kit 'pk kit list' shows
+                        (a version, or a saved kit's name); 'pk kit' changes it
   --no-git, --git       skip (or make) the git repository and first commit
   --force               allow a DIR that exists and is not empty
   -h, --help            this message
@@ -223,7 +227,8 @@ def set_manager(target: Path, manager: str) -> None:
 
 def create(name: str, directory: Optional[str], description: str, version: str, author: str, url: str,
            license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
-           cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "", tests: str = "") -> Path:
+           cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "", tests: str = "",
+           kit_spec: str = "") -> Path:
     names = kit_names()
     if names.problem(name):
         raise NewError(names.problem(name))
@@ -244,6 +249,16 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
             raise NewError(f"--generator: unknown generator '{generator}': {', '.join(known.known())}, or "
                            "make, mingw, msys, multi, nmake, xcode, vs")
 
+    shared_ref = ""
+    if kit_spec and kit_spec != "vendored":
+        kits = resources.kits()
+        shared_ref = resources.version() if kit_spec == "shared" else kit_spec
+        problem = kits.ref_problem(shared_ref)
+        if problem:
+            raise NewError(f"--kit: {problem}; or vendored, shared")
+        if shared_ref != resources.version() and not kits.find(shared_ref):
+            raise NewError(f"--kit: kit '{shared_ref}' is not installed ('pk kit list' shows what is; "
+                           f"'pk kit install {shared_ref}' for a release)")
     for label, value in (("description", description), ("author", author), ("url", url),
                          ("license", license_id)):
         if '"' in value or "\n" in value:
@@ -287,6 +302,8 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     readme = target / "README.md"
     if readme.is_file():
         text = readme.read_text(encoding="utf-8").replace(TEMPLATE_DESCRIPTION, description or name, 1)
+        # the rename made 'pipx install qcdx' install the project
+        text = text.replace(f"pipx install {name}`", "pipx install qcdx`")
         write_lf(readme, text + README_FOOTER.format(version=resources.version()))
 
     state = target / "scripts" / "helpers" / "pk" / "upstream.conf"
@@ -322,6 +339,18 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     if generator and generator.lower() != "ninja":
         project_pk(target, ["generator", generator], "the generator")
         print(f"  generator: {generator}")
+
+    if shared_ref:
+        from . import kit
+
+        try:
+            kit.share(target, shared_ref, "discard", quiet=True)
+        except kit.Fail as fail:
+            raise NewError(f"--kit={kit_spec}: {fail.message}")
+        print(f"  kit: shared {shared_ref} ({kit.short(resources.kits().kit_dir(shared_ref))}), none in the project")
+        made = resources.kits().version_of(resources.kits().body(resources.kits().kit_dir(shared_ref)))
+        if made != resources.version():
+            print(f"  note: kit {shared_ref} is QCDX {made}'s, the rest of the project QCDX {resources.version()}'s")
 
     if use_git:
         init_git(target, name)
@@ -359,6 +388,8 @@ def init_git(target: Path, name: str) -> None:
 QUESTIONS = (
     # key, question, choices (empty: free text)
     ("tree", "tree (where each part goes)", ("classic", "minimal")),
+    ("kit", "kit (vendored: a copy in the project; shared: installed once, in ~/.pk/kits)",
+     ("vendored", "shared")),
     ("deps", "package manager", ("conan", "fetch", "system", "none")),
     ("tests", "test framework", ("catch2", "gtest", "doctest", "boost", "none")),
     ("generator", "generator", ("Ninja", "Unix Makefiles", "Ninja Multi-Config")),
@@ -421,7 +452,7 @@ def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
     options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
-               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": ""}
+               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": "", "kit": ""}
     omit: List[str] = []
     use_git, force = True, False
 
@@ -482,7 +513,7 @@ def main(argv: List[str]) -> int:
         target = create(name, directory, options["description"], options["version"], options["author"],
                         url, options["license"], use_git, force, options["tree"], omit,
                         options["cxx-std"], options["c-std"], options["deps"], options["generator"],
-                        options["tests"])
+                        options["tests"], options["kit"])
     except NewError as error:
         errors.report("PK904", f"pk new: {error}")
         return 1

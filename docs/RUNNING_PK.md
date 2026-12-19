@@ -278,6 +278,7 @@ pk config --help                  # every key and the values it takes
 | `new.generator` | `pk new --generator=` |
 | `build.toolchain` | `pk build --toolchain=` for every project (a project's `PK_TOOLCHAIN` and the flag win) |
 | `new.tests` | `pk new --tests=`: `catch2`, `gtest`, `doctest`, `boost` or `none` |
+| `new.kit` | `pk new --kit=`: `vendored` (a copy in each project), `shared`, or a kit `pk kit list` shows |
 
 The file is one `KEY=value` per line, with `#` comments, so it can be edited
 by hand or shared by a team. A wrong line never stops `pk new`: it is skipped
@@ -394,3 +395,17 @@ outside of a project. `cd` into one, or create one via `pk new NAME`.
 
 **`pk` broke after moving a clone.** An editable install points at the
 clone's folder. Run `pipx install -e . --force` from its new location.
+
+**`pk` cannot find CMake (or Ninja, Conan, clang-format) that is installed.**
+pk looks on `PATH` and where installers usually put them; `pk doctor` shows
+where it found each one. Point it at the program with `PK_CMAKE=/path/to/cmake`
+(`PK_NINJA`, `PK_CONAN`, `PK_CLANG_FORMAT`, ...): see
+[Tools](../cmake/projectkit/docs/PK.md#tools).
+
+**error PK206 after cloning a project.** The project is on a shared kit
+(`.pk/kit.conf`) this machine does not have yet: `pk kit install VERSION`, as
+the error says ([`KIT.md`](../cmake/projectkit/docs/KIT.md)).
+
+**A shared kit project changed after editing a pk_dev clone.** A kit in
+`~/.pk/kits` is a copy made when it was installed. `pk_dev kit install --force`
+copies the clone's kit again.

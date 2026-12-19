@@ -2,7 +2,8 @@
 file contents, in that order.
 
 The kit (cmake/projectkit/, or wherever .pk/tree.conf puts it) is never changed
-because nothing in it uses a specific project name. Git is how you undo; the
+because nothing in it uses a specific project name, and neither are the files
+'pk sync' and 'pk kit' keep (the scripts/*.py launchers, pk-setup, .pk/kit.*). Git is how you undo; the
 script won't run on a dirty git repository tree unless the --force flag is given.
 """
 
@@ -17,7 +18,7 @@ from . import tree as pktree
 from .problems import Problem
 from .problems import report as report_problem
 from .names import kit_uses, name_forms, name_pattern, problem
-from .common import (C, capture, confirm, detect_project, entry, err, has_file, out, repo_root, run,
+from .common import (KIT_DIR, C, capture, confirm, detect_project, entry, err, has_file, out, repo_root, run,
                      setup_output)
 
 USAGE = """\
@@ -100,7 +101,7 @@ def text_files(top: str, skip: Set[str], suffixes: tuple = (), skip_paths: Set[s
         dirs[:] = sorted(d for d in dirs if d not in skip and relative(os.path.join(directory, d)) not in skip_paths)
         for name in sorted(files):
             path = os.path.join(directory, name)
-            if (suffixes and not name.endswith(suffixes)) or os.path.islink(path):
+            if (suffixes and not name.endswith(suffixes)) or os.path.islink(path) or relative(path) in skip_paths:
                 continue
             yield path
 
@@ -167,6 +168,9 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     setup_output()
     layout = pktree.load_or_exit(root)
     kit_path = layout.rel("kit")
+    # The kit and the files 'pk sync' and 'pk kit' own are QCDX's, never renamed.
+    kept = {kit_path, pktree.PK_SETUP, ".pk/kit.conf", ".pk/kit.cmake"}
+    kept |= {layout.rel("scripts", name) for name in pktree.SCRIPT_NAMES}
     self_name = "./" + layout.rel("scripts", "bootstrap.py")
 
     new_name = old_name = description = url = version = ""
@@ -221,7 +225,8 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     mapping = {old.encode(): new.encode() for old, new in zip(name_forms(old_name), name_forms(new_name))}
 
     os.chdir(root)
-    kit = os.path.join(*kit_path.split("/"))
+    # A project on a shared kit has none in its tree: the kit it runs is this one.
+    kit = KIT_DIR if pktree.shared_kit(root) else os.path.join(*kit_path.split("/"))
 
     uses = kit_uses(old_name, kit)
     # Trying to rename a project using the same name as a kit word:
@@ -257,13 +262,13 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         found = []
         for directory, dirs, files in os.walk("."):
             dirs[:] = sorted(d for d in dirs if d not in GENERATED and d != "projectkit"
-                             and relative(os.path.join(directory, d)) != kit_path)
+                             and relative(os.path.join(directory, d)) not in kept)
             found.extend(os.path.join(directory, n) for n in dirs + sorted(files) if pattern.search(n.encode()))
         return sorted(found, key=lambda p: p.count(os.sep), reverse=True)
 
     def files_to_edit() -> List[str]:
         found = []
-        for path in text_files(".", GENERATED | {"projectkit"}, skip_paths={kit_path}):
+        for path in text_files(".", GENERATED | {"projectkit"}, skip_paths=kept):
             data = read_text_bytes(path)
             if data is not None and pattern.search(data):
                 found.append(path)
@@ -342,9 +347,9 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         out(f"{C.green}renamed{C.reset} ('{new_name}' contains '{old_name}', leftovers not checked)")
         out(NEXT.format(scripts=layout.rel("scripts")))
         return 0
-    left = matching_lines(pattern, ".", {".git", "build", "projectkit"}, skip_paths={kit_path})
+    left = matching_lines(pattern, ".", {".git", "build", "projectkit"}, skip_paths=kept)
     inside = files_containing(".", {".git", "build", "projectkit"}, [old_name.lower().encode()],
-                              ignore_case=True, skip_paths={kit_path})
+                              ignore_case=True, skip_paths=kept)
     if left:
         out(f"{C.yellow}warning{C.reset}  still naming '{old_name}', a bug in the rename:")
         for line in left:

@@ -10,7 +10,8 @@ def files_mentioning(root, word):
     hits = []
     for path in root.rglob("*"):
         parts = set(path.relative_to(root).parts)
-        if path.is_dir() or ".git" in parts or "projectkit" in parts:
+        # the kit and pk-setup are QCDX's own (pk-setup installs the qcdx package)
+        if path.is_dir() or ".git" in parts or "projectkit" in parts or "pk-setup" in parts:
             continue
         if path.name == "upstream.conf" or path.name == "README.md":
             continue
@@ -48,6 +49,9 @@ def test_new_project_is_renamed_and_complete(pk, tmp_path):
     assert "Created with [QCDX]" in readme
     state = (project / "scripts/helpers/pk/upstream.conf").read_text()
     assert "url=https://github.com/cooldood155/QCDX.git" in state
+    assert "`pipx install qcdx`" in readme
+    action = ".github/actions/pk-setup/action.yml"
+    assert (project / action).read_text() == (ROOT / action).read_text()
 
 
 # The new project's kit is an exact copy of the source kit
@@ -123,7 +127,7 @@ def test_new_wizard(tmp_path):
 
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PK_HOME=str(tmp_path / "pk-home"), PK_INTERACTIVE="1",
                GIT_CONFIG_GLOBAL=str(tmp_path / "gitconfig"))
-    answers = "Bad Name\nrocket\n2\nfetch\n3\n\n\n17\nMIT\nA rocket\n"
+    answers = "Bad Name\nrocket\n2\n\nfetch\n3\n\n\n17\nMIT\nA rocket\n"
     result = subprocess.run([sys.executable, "-m", "qcdx", "new", "--no-git"], cwd=str(tmp_path), env=env,
                             input=answers, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr

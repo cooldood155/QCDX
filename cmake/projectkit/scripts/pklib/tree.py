@@ -67,7 +67,8 @@ FIXED = ("CMakeLists.txt", "CMakePresets.json", "conanfile.py", "deps.json", "co
          ".gitignore", ".gitattributes")
 
 # Folders no part may live in: generated, or owned by git and GitHub.
-RESERVED = ("build", "stage", "_install", ".git", ".github", ".pk/tree.conf", ".pk/tree.txt")
+RESERVED = ("build", "stage", "_install", ".git", ".github", ".pk/tree.conf", ".pk/tree.txt", ".pk/kit.conf",
+            ".pk/kit.cmake")
 
 # Parts CMake globs for sources: nothing of the kit may land inside them.
 CODE = ("headers", "sources", "apps", "tests", "tools")
@@ -196,10 +197,14 @@ class Tree:
 
     def missing(self, root: str, required_only: bool = False) -> List[str]:
         """Parts this tree places that are not on disk. An optional single file
-        (.clangd, a workflow) that is gone harms nothing and is not counted."""
+        (.clangd, a workflow) that is gone harms nothing and is not counted,
+        and neither is the kit of a project on a shared kit ('pk kit')."""
         found = []
+        shared = bool(shared_kit(root))
         for part in PARTS:
             if not self.has(part.key) or (part.optional and (not part.folder or required_only)):
+                continue
+            if part.key == "kit" and shared:
                 continue
             path = self.path(root, part.key)
             if part.folder and not os.path.isdir(path):
@@ -430,6 +435,25 @@ def resolve(spec: str) -> Tree:
 
 
 # -- what the rest of the kit asks ---------------------------------------------
+
+KIT_CONF = ".pk/kit.conf"
+
+
+def shared_kit(root: str) -> str:
+    """The shared kit .pk/kit.conf names ('pk kit'), or '' when the project's
+    kit is in its tree. pklib/kits.py has the rest; this module stays
+    stand-alone."""
+    value = ""
+    try:
+        with open(os.path.join(root, *KIT_CONF.split("/")), encoding="utf-8") as file:
+            for line in file:
+                match = re.match(r"\s*kit\s*=\s*([^\s#]+)", line, re.IGNORECASE)
+                if match:
+                    value = match.group(1).strip("\"'")
+    except OSError:
+        pass
+    return value
+
 
 def sync_map(tree: Tree) -> List[Tuple[str, str]]:
     """(QCDX path, path here) of every synced kit path this project has. QCDX

@@ -58,6 +58,10 @@ def setup_output() -> None:
             except Exception:
                 pass
 
+    if os.environ.get("PK_TOOLS_PATH", "1") != "0":
+        from . import tools
+
+        tools.setup_path()
     if C.reset or os.environ.get("NO_COLOR") or not sys.stdout.isatty() or not _console_ansi():
         return
 
@@ -153,8 +157,11 @@ def shown(argv: List[str]) -> str:
 
 
 def _resolve(argv: List[str]) -> List[str]:
-    """Resolves the base command to its absolute file system path."""
-    return [shutil.which(argv[0]) or argv[0], *argv[1:]]
+    """Resolves the base command to its absolute file system path: PK_<TOOL>,
+    PATH, or where installers put it (tools.py)."""
+    from . import tools
+
+    return [tools.find(argv[0]) or argv[0], *argv[1:]]
 
 
 def run(argv: List[str], cwd: Optional[str] = None, env: Optional[Dict[str, str]] = None) -> int:
@@ -168,17 +175,41 @@ def run(argv: List[str], cwd: Optional[str] = None, env: Optional[Dict[str, str]
         return 127
 
 
+_VERSIONS: Dict[Tuple[Tuple[str, ...], bool], Tuple[int, str]] = {}
+
+
 def capture(argv: List[str], cwd: Optional[str] = None, merge: bool = False,
             env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """Executes a command silently and grabs its stdout, optionally merging
-    stderr (`merge` parameter) or returning 127 on execution failure."""
+    stderr (`merge` parameter) or returning 127 on execution failure. A
+    tool's version (--version, -dumpversion) is asked once per run."""
+    key = (tuple(argv), merge)
+    version = len(argv) == 2 and argv[1] in ("--version", "-dumpversion") and cwd is None and env is None
+    if version and key in _VERSIONS:
+        return _VERSIONS[key]
     flush()
     try:
         result = subprocess.run(_resolve(argv), cwd=cwd, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT if merge else subprocess.DEVNULL)
     except OSError:
         return 127, ""
-    return result.returncode, result.stdout.decode("utf-8", "replace")
+    answer = (result.returncode, result.stdout.decode("utf-8", "replace"))
+    if version:
+        _VERSIONS[key] = answer
+    return answer
+
+
+def prefetch_versions(asks: List[Tuple[List[str], bool]]) -> None:
+    """Asks the tools for their versions all at once (threads), for the
+    capture(argv, merge=...) calls that follow: 'pk doctor' waits for the
+    slowest one instead of all of them in a row."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    wanted = [(argv, merge) for argv, merge in asks if (tuple(argv), merge) not in _VERSIONS]
+    if len(wanted) < 2:
+        return
+    with ThreadPoolExecutor(max_workers=min(8, len(wanted))) as pool:
+        list(pool.map(lambda ask: capture(ask[0], merge=ask[1]), wanted))
 
 
 def output(argv: List[str], cwd: Optional[str] = None) -> str:
@@ -219,8 +250,11 @@ def tee(argv: List[str], cwd: Optional[str] = None) -> Tuple[int, str]:
 
 
 def have(tool: str) -> bool:
-    """Checks if a cmd-line executable exists within the system env PATH."""
-    return shutil.which(tool) is not None
+    """Checks if a cmd-line executable can be found: PK_<TOOL>, PATH, or where
+    installers put it (tools.py)."""
+    from . import tools
+
+    return tools.find(tool) is not None
 
 
 def _retry_writable(function: Callable[[str], object], path: str, _info: object) -> None:
@@ -288,7 +322,9 @@ def host_arch() -> str:
 def tool_env(tool: str) -> str:
     """Extracts the uppercase grandparent directory (two levels up) name of a
     tool's path to get its installation environment prefix."""
-    found = shutil.which(tool)
+    from . import tools
+
+    found = tools.find(tool)
     if not found:
         return ""
     return os.path.basename(os.path.dirname(os.path.dirname(os.path.realpath(found)))).upper()

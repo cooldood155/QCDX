@@ -9,7 +9,9 @@ it knows this project's tree, presets, package manager and remembered options.
 
 - Build and test with `pk`, never by hand-made `cmake -B ...` trees.
 - Don't edit the kit or its scripts (`pk tree` names their folders):
-  `pk sync` owns them.
+  `pk sync` owns them. On a shared kit (`.pk/kit.conf`, `pk kit` shows it)
+  the kit is not in the tree at all; a kit file is changed only after
+  `pk kit pull FILE` brings it into the project.
 - Third-party packages are declared in `deps.json` only, through `pk dep`
   (with Conan) or by hand (with the fetch and system managers). Never add a
   `find_package()` or `target_link_libraries()` for one by hand; use the
@@ -22,6 +24,7 @@ it knows this project's tree, presets, package manager and remembered options.
 | Goal | Command |
 | :-- | :-- |
 | where each part of the project lives | `pk tree` |
+| where the kit comes from (in the tree, or shared) | `pk kit` |
 | tools, versions, standards, package manager | `pk doctor` |
 | build (Debug) / one build type | `pk build` / `pk build release` |
 | run the app, with arguments | `pk run -- ARGS` |

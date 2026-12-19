@@ -108,6 +108,36 @@ cannot be run: `run`, `test`, `memcheck` and `sanitize` refuse `-x`.
 with its own remembered options. `analyze`, `memcheck` and `sanitize` use one
 automatically so your normal tree keeps compiling quick.
 
+## Tools
+
+pk runs CMake, CTest, Ninja (or make), Conan, git and, for some commands,
+clang-format, clang-tidy, cppcheck, ccache and Valgrind. It finds each one in
+this order:
+
+1. `PK_<TOOL>`: an environment variable naming the program or its path
+   (`PK_CMAKE`, `PK_CTEST`, `PK_NINJA`, `PK_CONAN`, `PK_GIT`, `PK_MAKE`,
+   `PK_CLANG_FORMAT`, `PK_CLANG_TIDY`, `PK_CPPCHECK`, `PK_CCACHE`, ...). One
+   that names nothing is an error (PK303), never a silent fallback.
+2. `ctest` and `cpack` from the folder `cmake` came from, so one CMake never
+   runs another one's tests.
+3. `PATH`, then the newest versioned name on it (`clang-format-19`, as Debian
+   and Ubuntu install them).
+4. Where installers put tools without adding them to `PATH`: the Python
+   running pk (pip and pipx's `cmake`, `ninja`, `conan`), `~/.local/bin`,
+   Homebrew (its `llvm` is keg-only), MacPorts, `CMake.app`, `/snap/bin`,
+   `/usr/lib/llvm-*/bin`, and on Windows Program Files (CMake, LLVM, Git,
+   Cppcheck), the CMake and Ninja Visual Studio carries, Scoop, Chocolatey,
+   WinGet and Python's `Scripts` folders.
+
+The folders of tools found in 1 and 4 go on `PATH` for everything pk runs
+(an override's first, a found folder's last), so Conan and CMake use the same
+tools. `PK_TOOLS_PATH=0` leaves `PATH` alone. `pk doctor` shows where each tool
+came from when it was not `PATH`.
+
+A tree made with the Ninja generator is built by running its ninja (the
+`CMAKE_MAKE_PROGRAM` in its cache) directly, which is what `cmake --build`
+does after starting CMake; `PK_CMAKE_BUILD=1` builds through `cmake --build`.
+
 ## Toolchains
 
 Which compiler builds a tree is picked on purpose, not by whatever is first on

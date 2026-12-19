@@ -360,3 +360,12 @@ def test_global_explain(pk):
     assert code == 0 and all(code in out for code in P.CATALOG)
     code, out = pk("explain", "PK999")
     assert code == 2 and "no error code" in out
+
+
+# Every code has a fix line of its own, shown when an error came without one
+def test_every_code_has_a_default_fix():
+    assert set(P.DEFAULT_FIX) == set(P.CATALOG)
+    for code, text in P.DEFAULT_FIX.items():
+        assert text.strip() and text.format(pk="pk"), code
+    lines = P.render(P.Problem("PK604", "it broke"), "pk")
+    assert any("fix" in line and "pk build -v" in line for line in lines), lines

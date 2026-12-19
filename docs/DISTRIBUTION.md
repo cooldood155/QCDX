@@ -43,7 +43,10 @@ from 1.0, `find_package(QCDX 1.2)` accepts any `1.y` with `y >= 2`
 
 - every `pk` command and flag, its exit status, and the files it reads and
   writes (`pk.conf`, `verify.conf`, `release.conf`, `package.conf`,
-  `.pk/tree.conf`, `~/.pk/config`, `deps.json`)
+  `.pk/tree.conf`, `.pk/kit.conf`, `~/.pk/config`, `deps.json`)
+- the layout of the kit store (`~/.pk/kits/stock/VERSION`,
+  `~/.pk/kits/saved/NAME`, their `kit.json`), so every QCDX version finds the
+  kits another one installed
 - every `pk_*` CMake function and its arguments, and every `<PREFIX>_*` cache
   variable ([`QCDX_CMAKE_VARIABLES.md`](QCDX_CMAKE_VARIABLES.md))
 - error codes (`PK401` keeps meaning the same thing; a code is never reused)
