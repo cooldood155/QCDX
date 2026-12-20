@@ -144,6 +144,21 @@ def test_vcpkg(pk, tmp_path, monkeypatch):
         """), encoding="utf-8")
     monkeypatch.setenv("VCPKG_ROOT", str(root))
     project = project_with(pk, tmp_path, {"hello": {"vcpkg": {"features": ["extra"]}}}, manager="vcpkg")
+
+    # Visual Studio's vcpkg has no ports of its own: vcpkg.json needs a baseline first
+    code, out = pk("build", "--no-tests", cwd=project)
+    assert code != 0 and "PK413" in out and "needs a baseline" in out and "pk dep switch" in out, out
+    monkeypatch.setenv("PK_VCPKG_BASELINE", "b" * 40)
+    code, out = pk("dep", "switch", cwd=project)
+    assert code == 0 and "vcpkg baseline bbbbbbbbbbbb (PK_VCPKG_BASELINE)" in out, out
+    assert deps(project)["vcpkg"] == {"baseline": "b" * 40}
+    assert json.loads(read(project / "vcpkg.json"))["builtin-baseline"] == "b" * 40
+    data = deps(project)
+    del data["vcpkg"]
+    (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    monkeypatch.setenv("PK_VCPKG_BASELINE", "none")
+    assert pk("dep", "switch", cwd=project)[0] == 0
+    (root / "ports").mkdir()  # a clone, which has them
     assert json.loads(read(project / "vcpkg.json"))["dependencies"] == [{"name": "hello", "features": ["extra"]}]
     out = build_and_run(pk, project)
     assert "vcpkg installs them while CMake configures" in out, out
@@ -166,10 +181,13 @@ def test_vcpkg(pk, tmp_path, monkeypatch):
 
     tools.lookup.cache_clear()
     found, _why = managers.find_vcpkg_root()  # a vcpkg of this machine's own (Visual Studio's, ...)
-    if found:
-        assert code == 0, out
-    else:
+    if not found:
         assert code != 0 and "PK300" in out and "bootstrap-vcpkg" in out, out
+    elif not managers.vcpkg_has_ports(found):
+        # Visual Studio's, and deps.json has no baseline for it
+        assert code != 0 and "PK413" in out and "needs a baseline" in out, out
+    else:
+        assert "PK300" not in out and "PK413" not in out, out
 
 
 FAKE_SPACK = """\

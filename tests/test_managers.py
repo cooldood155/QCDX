@@ -442,3 +442,55 @@ def test_template_conanfile_filters():
         (__import__("pathlib").Path(folder) / "deps.json").write_text(json.dumps(data))
         Recipe.recipe_folder = folder
         assert sorted(namespace["_pk_deps"](Recipe())) == ["cmake", "zlib"]
+
+
+# A project on Conan with no package at all still gets Conan's install: the
+# presets' toolchain comes from it (pk adopt --deps=conan makes one)
+@pytest.mark.slow
+@requires_cmake
+@requires_ninja
+@pytest.mark.skipif(shutil.which("conan") is None, reason="needs conan")
+def test_conan_with_no_packages(pk, tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
+    subprocess.run(["conan", "profile", "detect", "--force"], capture_output=True, check=True)
+    assert pk("new", "rocket", "--no-git", "--tests=none")[0] == 0
+    project = tmp_path / "rocket"
+    data = deps(project)
+    data["packages"] = {}
+    (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    (project / "conan.lock").unlink()
+    code, out = pk("build", cwd=project)
+    assert code == 0 and "deps Debug (native)" in out, out
+    assert (project / "build" / "Debug" / "generators" / "conan_toolchain.cmake").is_file()
+
+
+# On Windows 'conan profile detect' picks Visual Studio, and MSYS2's gcc and
+# clang can't take that default profile's runtime settings
+@pytest.mark.skipif(shutil.which("conan") is None or shutil.which("gcc") is None, reason="needs conan and gcc")
+def test_native_profile_over_msvc_default(tmp_path, monkeypatch):
+    import subprocess
+
+    home = tmp_path / "conan-home"
+    (home / "profiles").mkdir(parents=True)
+    (home / "profiles" / "default").write_text("[settings]\narch=x86_64\nbuild_type=Release\nos=Windows\n"
+                                               "compiler=msvc\ncompiler.version=194\ncompiler.cppstd=14\n"
+                                               "compiler.runtime=dynamic\ncompiler.runtime_type=Release\n",
+                                               encoding="utf-8")
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    shutil.copy(ROOT / "template" / "profiles" / "standards", profiles)
+    native = read(ROOT / "template" / "profiles" / "native")
+    assert 'platform.system() == "Windows"' in native
+    (profiles / "native").write_text(native.replace('platform.system() == "Windows"', "True"), encoding="utf-8")
+    monkeypatch.setenv("CONAN_HOME", str(home))
+    for msystem, libcxx in (("UCRT64", "libstdc++11"), ("CLANG64", "libc++")):
+        if msystem == "CLANG64" and shutil.which("clang") is None:
+            continue
+        monkeypatch.setenv("MSYSTEM", msystem)
+        done = subprocess.run(["conan", "profile", "show", "-pr:a", str(profiles / "native")],
+                              capture_output=True, text=True)
+        host = done.stdout.split("Build profile")[0]
+        assert done.returncode == 0, done.stderr
+        assert "os=Windows" in host and f"compiler.libcxx={libcxx}" in host and "runtime" not in host, host

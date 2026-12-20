@@ -505,6 +505,67 @@ def find_vcpkg_root() -> Tuple[str, str]:
     return "", "not found"
 
 
+VCPKG_REGISTRY = "https://github.com/microsoft/vcpkg"
+
+
+def vcpkg_has_ports(root: str) -> bool:
+    """A vcpkg clone has the registry's ports; Visual Studio's (and the
+    one-line installer's) has none, and needs vcpkg.json's baseline."""
+    return bool(root) and os.path.isdir(os.path.join(root, "ports"))
+
+
+def vcpkg_baseline(root: str) -> Tuple[str, str]:
+    """(a registry commit for vcpkg.json's builtin-baseline, where it came
+    from): the clone's own commit when vcpkg is a clone with its ports, else
+    the registry's newest one (git ls-remote); ('', why) without either."""
+    import subprocess
+
+    from . import tools
+
+    forced = os.environ.get("PK_VCPKG_BASELINE", "").strip()
+    if forced.lower() in ("none", "off"):
+        return "", "PK_VCPKG_BASELINE=none"
+    if forced:
+        if not re.match(r"^[0-9a-f]{40}$", forced):
+            return "", f"PK_VCPKG_BASELINE={forced} is not a 40-hex commit"
+        return forced, "PK_VCPKG_BASELINE"
+    git = tools.find("git")
+    if not git:
+        return "", "git is not here"
+    if vcpkg_has_ports(root) and os.path.exists(os.path.join(root, ".git")):
+        try:
+            result = subprocess.run([git, "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                    timeout=30)
+            if result.returncode == 0 and re.match(r"^[0-9a-f]{40}$", result.stdout.strip()):
+                return result.stdout.strip(), f"the commit of {root}"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        result = subprocess.run([git, "ls-remote", VCPKG_REGISTRY, "HEAD"], capture_output=True, text=True,
+                                timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        return "", f"git ls-remote {VCPKG_REGISTRY}: {error}"
+    found = result.stdout.split()[:1]
+    if result.returncode != 0 or not found or not re.match(r"^[0-9a-f]{40}$", found[0]):
+        return "", f"git ls-remote {VCPKG_REGISTRY} failed: {(result.stderr or '').strip()[-200:]}"
+    return found[0], f"{VCPKG_REGISTRY}'s newest commit"
+
+
+def ensure_vcpkg_baseline(data: Dict[str, object], root: Optional[str] = None) -> Tuple[str, str]:
+    """Gives deps.json a vcpkg baseline when packages are on vcpkg and it has
+    none: (the commit, where it came from), ('', '') when nothing was needed,
+    ('', why) when none could be found."""
+    if not Plan(data).uses("vcpkg"):
+        return "", ""
+    settings = data.get("vcpkg") if isinstance(data.get("vcpkg"), dict) else {}
+    if settings.get("baseline"):
+        return "", ""
+    commit, where = vcpkg_baseline(find_vcpkg_root()[0] if root is None else root)
+    if commit:
+        data["vcpkg"] = dict(settings, baseline=commit)
+    return commit, where
+
+
 def conda_places() -> List[str]:
     """Folders conda, mamba and micromamba installers put them in, for this
     system only."""
@@ -726,6 +787,7 @@ def switch(root: str, presets: str, manager: str) -> Tuple[List[str], List[str]]
         if entry.get("manager") == manager:
             del entry["manager"]  # the default now
     fill_known(data)
+    ensure_vcpkg_baseline(data)
     data = ordered(data)
     Plan(data).toolchain  # raises when Conan and vcpkg would both be needed
 

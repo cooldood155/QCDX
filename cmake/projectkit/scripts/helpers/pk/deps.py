@@ -1221,6 +1221,17 @@ def _needs_entry(name, entry, manager):
             name, manager, example))
 
 
+def _vcpkg_baseline(manifest):
+    """deps.json pins vcpkg's versions with a registry commit; the first
+    package on vcpkg gets one written."""
+    commit, where = pkmanagers.ensure_vcpkg_baseline(manifest)
+    if commit:
+        info("vcpkg baseline {} ({})".format(commit[:12], where))
+    elif where:
+        warn("no vcpkg baseline ({}): a vcpkg clone uses its own ports, Visual Studio's vcpkg stops "
+             "without one; set \"vcpkg\": {{\"baseline\": \"<commit>\"}} in deps.json".format(where))
+
+
 def _apply_managers(repo, manifest):
     """The presets' toolchain and vcpkg.json follow deps.json's managers."""
     if repo.dry_run:
@@ -1277,6 +1288,7 @@ def cmd_add(repo, args):
         with Transaction(repo):
             step("add {} ({}, from {})".format(args.ref, kind, manager))
             manifest["packages"][name] = entry
+            _vcpkg_baseline(manifest)
             repo.save_manifest(manifest)
             _apply_managers(repo, manifest)
         _link_hint(name, kind)
@@ -1375,6 +1387,7 @@ def cmd_set(repo, args):
             entry.setdefault("cmake", False)
 
         manifest["packages"][name] = entry
+        _vcpkg_baseline(manifest)
         repo.save_manifest(manifest)
         _apply_managers(repo, manifest)
         before = repo.locked_versions(revisions=True)

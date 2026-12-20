@@ -38,7 +38,8 @@ and/or fixes that directly impact users and is not logged in this document.
 - Five more package managers: `vcpkg` (pk writes `vcpkg.json` from
   `deps.json`, test packages in its `tests` feature, the presets get vcpkg's
   toolchain from `VCPKG_ROOT`, MinGW builds get the `x64-mingw-dynamic`
-  triplet), `cpm` (CPM.cmake, from each package's `"cpm"` entry), `xrepo`
+  triplet, and the first package on vcpkg gets a registry baseline written
+  into `deps.json`, which Visual Studio's vcpkg needs), `cpm` (CPM.cmake, from each package's `"cpm"` entry), `xrepo`
   (xmake's xrepo through xrepo.cmake), `conda` (pk makes `build/conda` with
   micromamba, mamba or conda) and `spack` (pk installs into a Spack
   environment, `build/spack`). `pk new --deps=`, `pk adopt --deps=`,
@@ -68,6 +69,13 @@ and/or fixes that directly impact users and is not logged in this document.
   when one comes from vcpkg, conda, spack or xrepo (PK301).
 - `pk full-clean --keep-deps` keeps `build/conda` and `build/spack` too, and
   `pk eject` removes the `vcpkg.json` pk wrote.
+
+### Fixed
+
+- MSYS2 builds failed with `'settings.compiler.runtime' doesn't exist for 'gcc'`
+  when Conan's default profile was Visual Studio's (`conan profile detect` finds
+  it first on Windows). On Windows the native profile no longer includes the
+  default profile, it sets the whole compiler itself.
 
 ## [0.5.0] - 2026-12-19
 

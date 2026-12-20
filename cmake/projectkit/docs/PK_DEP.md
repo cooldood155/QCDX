@@ -464,13 +464,19 @@ git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
 ~/vcpkg/bootstrap-vcpkg.sh          # bootstrap-vcpkg.bat on Windows
 ```
 
-Versions: vcpkg knows minimums, picked from a registry commit. With
-`"vcpkg": {"baseline": "<40-hex commit>"}` in `deps.json`, `vcpkg.json` gets
-that `builtin-baseline` and each exact version or lower bound of a ref as
-`"version>="` (a package's `"vcpkg": {"version": ...}` gives its own).
-Without a baseline, the ports of the vcpkg checkout are used as they are. A
-`vcpkg-configuration.json` next to `vcpkg.json` (registries, overlays) is
-yours: pk doesn't touch it.
+Versions: vcpkg knows minimums, picked from a registry commit, the
+baseline: `"vcpkg": {"baseline": "<40-hex commit>"}` in `deps.json`.
+`vcpkg.json` gets it as `builtin-baseline`, and each exact version or lower
+bound of a ref as `"version>="` (a package's `"vcpkg": {"version": ...}` gives
+its own). The first package on vcpkg (`pk dep switch vcpkg`, `pk dep add` or
+`set --manager vcpkg`, or `pk dep switch` after a hand edit) gets one written:
+the commit of your vcpkg clone, else the registry's newest
+(`git ls-remote`); `PK_VCPKG_BASELINE` gives one, or `none` for none. Like
+`conan.lock`, it only moves when you change it. Without one, a vcpkg clone
+uses its own ports as they are; Visual Studio's vcpkg (and the one-line
+installer's) has no ports of its own, so pk stops with PK413 and the fix
+instead of letting vcpkg fail. A `vcpkg-configuration.json` next to
+`vcpkg.json` (registries, overlays) is yours: pk doesn't touch it.
 
 Under MSYS2 (MinGW's gcc or clang), pk asks for the `x64-mingw-dynamic`
 triplet (`arm64-mingw-dynamic` on CLANGARM64), since vcpkg's Windows default
@@ -686,6 +692,7 @@ git add deps.json conan.lock
 | `PK_REPO_ROOT` | the first directory at or above the current one with both `conanfile.py` and `CMakeLists.txt` | the repository root |
 | `PK_CONAN` | `conan` | the Conan executable to run |
 | `PK_VCPKG_ROOT` | `VCPKG_ROOT`, then where vcpkg is found | the vcpkg to use |
+| `PK_VCPKG_BASELINE` | your clone's commit, else the registry's newest | the baseline written for the first package on vcpkg (`none`: none) |
 | `PK_CONDA` | micromamba, mamba or conda | the conda tool to make `build/conda` with |
 | `PK_SPACK` | `spack` | the Spack program |
 | `PK_CPM_FILE`, `PK_XREPO_CMAKE_FILE` | the pinned ones, from the fetch cache | another CPM.cmake or xrepo.cmake |

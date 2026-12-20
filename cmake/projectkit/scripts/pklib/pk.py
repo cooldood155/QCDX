@@ -1026,7 +1026,9 @@ class Pk:
             self.die(f"packages on vcpkg, and no vcpkg here ({why})", "PK300",
                      why="pk looks at PK_VCPKG_ROOT, VCPKG_ROOT, the vcpkg program on PATH, "
                          f"VCPKG_INSTALLATION_ROOT and {', '.join(managers.vcpkg_places()[:3])}",
-                     fixes=[fix_hint(f"git clone https://github.com/microsoft/vcpkg.git {home} && {home}/{script}"),
+                     fixes=[*([fix_hint(f"unset {why.split('=')[0]}    (pk then looks for vcpkg itself)")]
+                              if why.startswith(("VCPKG_ROOT=", "PK_VCPKG_ROOT=")) else []),
+                            fix_hint(f"git clone https://github.com/microsoft/vcpkg.git {home} && {home}/{script}"),
                             fix_hint("or set VCPKG_ROOT to the vcpkg you have")],
                      docs=["kit:PK_DEP.md#vcpkg"])
             return
@@ -1126,7 +1128,7 @@ class Pk:
             self.ensure_conda()
         if self.plan.uses("spack"):
             self.ensure_spack()
-        if not self.plan.uses("conan"):
+        if "conan" not in self.plan.managers:  # Conan installs even with no package: its toolchain
             return
         self.old_conanfile_warning()
         host_profile = self.layout.rel("profiles", cross) if cross else ""
@@ -1181,6 +1183,17 @@ class Pk:
         self.deps_changed = True
 
     def write_vcpkg_json(self) -> None:
+        settings = self.plan.data.get("vcpkg") if isinstance(self.plan.data.get("vcpkg"), dict) else {}
+        root = os.environ.get("VCPKG_ROOT", "")
+        if not settings.get("baseline") and root and not managers.vcpkg_has_ports(root):
+            self.die(f"this vcpkg ({root}) has no ports of its own, so vcpkg.json needs a baseline, and deps.json "
+                     "has none", "PK413",
+                     why="Visual Studio's vcpkg (and the one-line installer's) take every port from the registry, "
+                         "at the commit deps.json's \"vcpkg\": {\"baseline\": ...} names",
+                     fixes=[fix_run(["pk", "dep", "switch"], "write the registry's newest commit as the baseline"),
+                            fix_hint("or set \"vcpkg\": {\"baseline\": \"<40-hex commit>\"} in deps.json")],
+                     docs=["kit:PK_DEP.md#vcpkg"])
+            return
         try:
             written = managers.write_vcpkg_json(self.root, self.plan.data) if not self.dry_run else None
         except managers.ManagerError as error:
@@ -2686,11 +2699,20 @@ class Pk:
                 out(f"would give the presets the toolchain {self.plan.label()} needs, and write vcpkg.json if "
                     "vcpkg is used")
                 return 0
+            data = managers.load(self.root)
+            commit, where = managers.ensure_vcpkg_baseline(data)
+            if commit:
+                managers.write_text(managers.manifest_path(self.root), json.dumps(managers.ordered(data), indent=2) + "\n")
+                self.info(f"vcpkg baseline {commit[:12]} ({where})")
+            elif where:
+                self.warn(f"no vcpkg baseline ({where}): Visual Studio's vcpkg needs one")
             try:
                 changed = managers.apply(self.root, presets)
             except managers.ManagerError as error:
                 self.die(f"dep switch: {error}", "PK412", status=2)
                 return 2
+            if commit:
+                changed.insert(0, managers.manifest_path(self.root))
             for path in changed:
                 self.info(f"wrote {os.path.relpath(path, self.root).replace(os.sep, '/')}")
             out(f"{self.plan.label()}: " + ("the presets and vcpkg.json follow deps.json now" if changed

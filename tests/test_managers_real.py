@@ -24,9 +24,10 @@ CASES = {
 
 
 @pytest.mark.parametrize("manager", sorted(CASES))
-def test_fmt_from(pk, tmp_path, manager):
+def test_fmt_from(pk, tmp_path, manager, monkeypatch):
     if manager not in WANTED and "all" not in WANTED:
         pytest.skip(f"QCDX_REAL_MANAGERS does not name {manager}")
+    monkeypatch.setenv("PK_VCPKG_BASELINE", "")  # the real one: Visual Studio's vcpkg needs it
     assert pk("new", "rocket", "--no-git", "--deps=none")[0] == 0
     project = tmp_path / "rocket"
     ref, *entries = CASES[manager]
