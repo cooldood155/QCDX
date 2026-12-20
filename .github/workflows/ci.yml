@@ -5,10 +5,12 @@ name: ci
 # Windows, and the CMake and Conan packages of the kit. release.yml runs this
 # same workflow before it publishes anything.
 #
-# Push or pull requests only run when at least one changed file can change what
-# it tests. docs.yml checks the docs and issue forms instead. A run from
-# release.yml (workflow_call) or by hand (workflow_dispatch) always runs
-# everything.
+# A push to main only runs when at least one changed file can change what it
+# tests. A pull request always runs, so ci-gate (the one check main's ruleset
+# requires) always reports: 'changes' skips the jobs its files can't change,
+# and ci-gate passes when every job passed or was skipped. docs.yml checks the
+# docs and issue forms instead. A run from release.yml (workflow_call) or by
+# hand (workflow_dispatch) always runs everything.
 on:
   push:
     branches: [main]
@@ -24,16 +26,6 @@ on:
       - '.pre-commit-config.yaml'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'LICENSE'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/workflows/docs.yml'
-      - '.github/workflows/release.yml'
-      - '.github/workflows/template-sync.yml'
-      - 'dev/template-repo/**'
-      - '.pre-commit-config.yaml'
   workflow_dispatch:
   workflow_call:
 
@@ -45,7 +37,37 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  # Whether a pull request changed anything the jobs test (the same files a
+  # push's paths-ignore leaves out). Every other run runs everything.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
+    steps:
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+              - '!LICENSE'
+              - '!.github/ISSUE_TEMPLATE/**'
+              - '!.github/workflows/docs.yml'
+              - '!.github/workflows/release.yml'
+              - '!.github/workflows/template-sync.yml'
+              - '!dev/template-repo/**'
+              - '!.pre-commit-config.yaml'
+
   pytest:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: pytest ${{ matrix.os }} py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -72,6 +94,8 @@ jobs:
   # 'pk new', which builds and runs (tests/test_managers_real.py). vcpkg and
   # conda are the runners' (VCPKG_INSTALLATION_ROOT, CONDA).
   managers:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: manager ${{ matrix.manager }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -102,6 +126,8 @@ jobs:
           QCDX_REAL_MANAGERS: ${{ matrix.manager }}
 
   dist:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -319,3 +345,22 @@ jobs:
           set -euo pipefail
           python -m pip install --disable-pip-version-check dist/*.whl
           cmake -S "$RUNNER_TEMP/consumer" -B "$RUNNER_TEMP/c3" -DQCDX_DIR="$(pk cmake-dir)"
+
+  # The one check main's ruleset requires: every job passed, or was skipped
+  # because the pull request changed nothing it tests.
+  ci-gate:
+    needs: [changes, pytest, managers, dist, smoke, kit-packages]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          failed="$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(", ")')"
+          if [ -n "$failed" ]; then
+            echo "::error::not passed: $failed"
+            exit 1
+          fi
