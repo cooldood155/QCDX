@@ -23,6 +23,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -362,7 +363,9 @@ class Pk:
             die_tree(pktree.TreeError("it does not match the files:\n" + "\n".join(missing)), root)
         conf = load_conf(root, self.layout.rel("helpers", "pk/pk.conf"))
         self.self_name = os.environ.get("PK_SELF_NAME") or "./" + self.layout.rel("scripts", "pk.py")
-        self.manager = managers.read(root)
+        self.plan = managers.plan(root)
+        self.manager = self.plan.default
+        self.deps_toolchain = ""
         self.default_type = conf.get("PK_DEFAULT_TYPE", "Debug")
         self.default_jobs = conf.get("PK_DEFAULT_JOBS")
         self.stage_dir = conf.get("PK_STAGE_DIR", "stage")
@@ -962,19 +965,94 @@ class Pk:
         self.multi_config = generators.is_multi(self.generator)
         self.choose_compilers()
         self.platform_label = f"cross {self.cross}" if self.cross else "native"
-        if self.manager != "conan":
-            if self.cross:
-                self.die(f"cross builds need Conan, and this project's deps.json says \"manager\": "
-                         f"\"{self.manager}\"", "PK301",
-                         fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
-                         status=2)
+        self.deps_toolchain = self.managers_toolchain()
+        if self.cross:
+            self.cross_managers()
+        self.runtime_path()
+        if self.deps_toolchain != "conan":
+            self.check_presets_toolchain()
+            if self.deps_toolchain == "vcpkg" or self.plan.uses("vcpkg"):
+                self.setup_vcpkg()
             self.conan_dir = self.tree
             return
         if not self.toolchain:
             self.die(f"preset '{self.preset}' has no toolchainFile, pk needs Conan's", "PK204",
-                     fixes=[fix_run(["pk", "dep", "switch", "conan"], "give the presets Conan's toolchain again")])
+                     fixes=[fix_run(["pk", "dep", "switch"], "give the presets the toolchain deps.json needs")])
         self.conan_dir = os.path.dirname(os.path.dirname(self.toolchain))
         self.platform_label = f"cross {self.cross}" if self.cross else "native"
+
+    def managers_toolchain(self) -> str:
+        """The toolchain deps.json's managers need: conan, vcpkg or ''."""
+        try:
+            return self.plan.toolchain
+        except managers.ManagerError as error:
+            self.die(str(error).split("; move")[0], "PK412",
+                     fixes=[fix_hint(f"{self.self_name} dep set NAME --manager MANAGER    (for one side's packages)"),
+                            fix_hint(f"{self.self_name} dep ls    (where every package comes from)")],
+                     docs=["kit:PK_DEP.md#mixing-managers"])
+            return ""
+
+    def cross_managers(self) -> None:
+        """Cross builds take Conan's cross toolchain; packages from a manager
+        that builds for this machine instead can't go in them."""
+        native = [f"{name} ({manager})" for name, manager in self.plan.of.items()
+                  if manager in ("vcpkg", "conda", "spack", "xrepo")]
+        if self.deps_toolchain != "conan" or native:
+            why = f"packages from this machine's managers: {', '.join(native)}" if native else \
+                f"no package is on Conan (deps.json: {self.plan.label()})"
+            self.die(f"cross builds need Conan's cross toolchain, and {why}", "PK301",
+                     why="Conan, fetch, cpm and system packages go in a cross build; vcpkg, conda, spack and "
+                         "xrepo ones are built for this machine",
+                     fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
+                     docs=["kit:PK_DEP.md#mixing-managers"], status=2)
+
+    def check_presets_toolchain(self) -> None:
+        """The native presets have the toolchain the managers need (conan's is
+        checked from the preset itself)."""
+        presets = os.path.join(self.root, "CMakePresets.json")
+        have = managers.presets_toolchain(presets)
+        if have != self.deps_toolchain and os.path.isfile(presets):
+            wanted = f"{self.deps_toolchain}'s" if self.deps_toolchain else "none"
+            now = f"{have}'s toolchain" if have else "no toolchain"
+            self.die(f"CMakePresets.json's native presets have {now}, and deps.json's packages need {wanted}", "PK204",
+                     fixes=[fix_run(["pk", "dep", "switch"], "give the presets the toolchain deps.json needs")])
+
+    def setup_vcpkg(self) -> None:
+        """VCPKG_ROOT for the presets' toolchain file, found where vcpkg is."""
+        root, why = managers.find_vcpkg_root()
+        if not root:
+            home = "C:/vcpkg" if os.name == "nt" else "~/vcpkg"
+            script = "bootstrap-vcpkg.bat" if os.name == "nt" else "bootstrap-vcpkg.sh"
+            self.die(f"packages on vcpkg, and no vcpkg here ({why})", "PK300",
+                     why="pk looks at PK_VCPKG_ROOT, VCPKG_ROOT, the vcpkg program on PATH, "
+                         f"VCPKG_INSTALLATION_ROOT and {', '.join(managers.vcpkg_places()[:3])}",
+                     fixes=[fix_hint(f"git clone https://github.com/microsoft/vcpkg.git {home} && {home}/{script}"),
+                            fix_hint("or set VCPKG_ROOT to the vcpkg you have")],
+                     docs=["kit:PK_DEP.md#vcpkg"])
+            return
+        os.environ["VCPKG_ROOT"] = root
+
+    def runtime_path(self) -> None:
+        """A conda environment's DLLs on PATH (Windows finds DLLs on PATH only),
+        for the tests and programs pk runs."""
+        if os.name != "nt" or not self.plan.uses("conda"):
+            return
+        folder = managers.conda_lib_dir(os.path.join(self.root, managers.CONDA_PREFIX))
+        paths = os.environ.get("PATH", "").split(os.pathsep)
+        if folder not in paths:
+            os.environ["PATH"] = os.pathsep.join([folder, *paths])
+
+    def vcpkg_triplet(self) -> str:
+        """The triplet MinGW (MSYS2) builds need: vcpkg's own default on Windows
+        is MSVC's. '' leaves it to vcpkg."""
+        if os.name != "nt" or os.environ.get("VCPKG_DEFAULT_TRIPLET"):
+            return ""
+        msystem = os.environ.get("MSYSTEM", "").upper()
+        kind = os.environ.get("PK_CC_KIND", "")
+        if msystem in ("MINGW64", "UCRT64", "CLANG64", "CLANGARM64") or kind == "gcc":
+            arch = "arm64" if msystem == "CLANGARM64" or host_arch() in ("armv8", "arm64", "aarch64") else "x64"
+            return f"{arch}-mingw-dynamic"
+        return ""
 
     def choose_compilers(self) -> None:
         """--toolchain, else the tree's remembered one, else the project's or
@@ -1036,10 +1114,21 @@ class Pk:
 
     def ensure_deps(self, build_type: str, cross: str, conan_dir: str, toolchain: str,
                     want_tests: bool) -> None:
-        if self.manager != "conan":
-            self.info(f"deps {build_type}: {managers.MEANING[self.manager]} (deps.json \"manager\": "
-                      f"\"{self.manager}\")")
+        for manager in self.plan.managers:
+            if manager == "conan":
+                continue
+            names = self.plan.names(manager)
+            where = f"deps.json \"manager\": \"{manager}\"" if len(self.plan.managers) == 1 else ", ".join(names)
+            self.info(f"deps {build_type}: {managers.MEANING[manager]} ({where})")
+        if self.plan.uses("vcpkg"):
+            self.write_vcpkg_json()
+        if self.plan.uses("conda"):
+            self.ensure_conda()
+        if self.plan.uses("spack"):
+            self.ensure_spack()
+        if not self.plan.uses("conan"):
             return
+        self.old_conanfile_warning()
         host_profile = self.layout.rel("profiles", cross) if cross else ""
         label = f"cross {cross}" if cross else "native"
         want_tests = want_tests and not cross
@@ -1091,12 +1180,123 @@ class Pk:
             file.write(f"key={self.deps_key(host_profile)}\ntests={1 if want_tests else 0}\n")
         self.deps_changed = True
 
+    def write_vcpkg_json(self) -> None:
+        try:
+            written = managers.write_vcpkg_json(self.root, self.plan.data) if not self.dry_run else None
+        except managers.ManagerError as error:
+            self.die(str(error), "PK413", fixes=[fix_hint("move vcpkg.json's dependencies into deps.json, then "
+                                                           "delete it")], docs=["kit:PK_DEP.md#vcpkg"])
+            return
+        if written:
+            self.info("wrote vcpkg.json from deps.json")
+            self.deps_changed = True
+
+    def manager_spec_die(self, error: Exception) -> None:
+        self.die(str(error), "PK413",
+                 fixes=[fix_hint(f"{self.self_name} dep check    (every entry a manager can't use)")],
+                 docs=["kit:PK_DEP.md#package-managers"])
+
+    def stamp_matches(self, path: str, key: str) -> bool:
+        try:
+            with open(path, encoding="utf-8") as file:
+                return file.read().strip() == key
+        except OSError:
+            return False
+
+    def ensure_conda(self) -> None:
+        """build/conda: a conda environment with deps.json's packages on conda,
+        made again (from scratch) when they change."""
+        prefix = os.path.join(self.root, managers.CONDA_PREFIX)
+        try:
+            channels, specs = managers.conda_request(self.plan.data)
+        except managers.ManagerError as error:
+            self.manager_spec_die(error)
+            return
+        key = str(zlib.crc32(json.dumps([channels, specs]).encode()))
+        stamp = os.path.join(prefix, ".pk-conda")
+        if os.path.isdir(os.path.join(prefix, "conda-meta")) and self.stamp_matches(stamp, key) and not self.update:
+            self.info(f"deps conda: up to date ({managers.CONDA_PREFIX.replace(os.sep, '/')})")
+            return
+        tool, kind = managers.find_conda()
+        if not tool:
+            fixes = [fix_hint("brew install micromamba")] if host_platform() == "macos" else []
+            fixes.append(fix_hint("Invoke-Expression ((Invoke-WebRequest -Uri https://micro.mamba.pm/install.ps1)"
+                                  ".Content)    (PowerShell)" if os.name == "nt" else
+                                  "\"${SHELL}\" <(curl -L micro.mamba.pm/install.sh)    (micromamba)"))
+            fixes.append(fix_hint("or set PK_CONDA to the micromamba, mamba or conda you have"))
+            self.die(f"packages on conda, and no micromamba, mamba or conda here ({kind})", "PK300", fixes=fixes,
+                     docs=["https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html",
+                           "kit:PK_DEP.md#conda"])
+            return
+        args = [tool, "create", "--yes", "--prefix", prefix]
+        if kind != "micromamba":
+            args.append("--override-channels")  # no 'defaults' channel unless deps.json names it
+        for channel in channels:
+            args += ["--channel", channel]
+        args += specs
+        if self.dry_run:
+            self.show(args)
+            return
+        if os.path.isdir(prefix):
+            shutil.rmtree(prefix)
+        result = self.runner.run(args, f"deps conda: {' '.join(specs)}", kind, "conda.deps")
+        if result.status:
+            where = managers.CONDA_PREFIX.replace(os.sep, "/")
+            self.step_failed("deps", kind, result, f"{kind} could not make {where}")
+        with open(stamp, "w", encoding="utf-8", newline="\n") as file:
+            file.write(key + "\n")
+        self.deps_changed = True
+
+    def ensure_spack(self) -> None:
+        """build/spack: a Spack environment with deps.json's packages on spack,
+        viewed in build/spack/view."""
+        env_dir = os.path.join(self.root, managers.SPACK_ENV)
+        view = os.path.join(env_dir, managers.SPACK_VIEW)
+        try:
+            text = managers.spack_yaml(self.plan.data, os.path.abspath(view))
+        except managers.ManagerError as error:
+            self.manager_spec_die(error)
+            return
+        key = str(zlib.crc32(text.encode()))
+        stamp = os.path.join(env_dir, ".pk-spack")
+        if os.path.isdir(view) and self.stamp_matches(stamp, key) and not self.update:
+            self.info(f"deps spack: up to date ({managers.SPACK_ENV.replace(os.sep, '/')})")
+            return
+        spack, why = managers.find_spack()
+        if not spack:
+            self.die(f"packages on spack, and no spack here ({why})", "PK300",
+                     fixes=[fix_hint("git clone --depth=2 https://github.com/spack/spack.git ~/spack"),
+                            fix_hint("or set PK_SPACK to the spack you have")],
+                     docs=["https://spack.readthedocs.io/en/latest/getting_started.html", "kit:PK_DEP.md#spack"])
+            return
+        steps = [[spack, "-D", env_dir, "concretize", "--force"], [spack, "-D", env_dir, "install"]]
+        if self.dry_run:
+            for argv in steps:
+                self.show(argv)
+            return
+        os.makedirs(env_dir, exist_ok=True)
+        with open(os.path.join(env_dir, "spack.yaml"), "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
+        for argv in steps:
+            result = self.runner.run(argv, f"deps spack: {argv[3]}", "spack", "spack.deps")
+            if result.status:
+                self.step_failed("deps", "spack", result, f"spack {argv[3]} failed")
+        with open(stamp, "w", encoding="utf-8", newline="\n") as file:
+            file.write(key + "\n")
+        self.deps_changed = True
+
+    def old_conanfile_warning(self) -> None:
+        others = [name for name, manager in self.plan.of.items() if manager != "conan"]
+        if others and not managers.conanfile_filters(self.root):
+            self.warn(f"conanfile.py installs every deps.json package with Conan, {', '.join(others)} too: "
+                      "give it the template's _pk_deps(), which keeps the packages on Conan (PK_DEP.md, "
+                      "'Mixing managers')")
+
     def unpinned_packages(self) -> List[str]:
         """deps.json packages conan.lock has no pin for (a framework 'pk new --tests'
         just added, or a hand edit)."""
+        wanted = set(self.plan.names("conan"))
         try:
-            with open("deps.json", encoding="utf-8") as file:
-                wanted = set(json.load(file).get("packages", {}))
             with open("conan.lock", encoding="utf-8") as file:
                 lock = json.load(file)
         except (OSError, ValueError):
@@ -1170,7 +1370,13 @@ class Pk:
         defs.append(f"PK_TOOLCHAIN={self.compiler_name or 'auto'}")
         if self.compilers:
             defs += [f"CMAKE_C_COMPILER={self.compilers.cc}", f"CMAKE_CXX_COMPILER={self.compilers.cxx}"]
+        defs += self.manager_defs()
         cached_cxx = cache_get(self.tree, "CMAKE_CXX_COMPILER") or ""
+        cached_toolchain = cache_get(self.tree, "CMAKE_TOOLCHAIN_FILE") or ""
+        have_toolchain = "conan" if "conan_toolchain" in cached_toolchain else \
+            "vcpkg" if cached_toolchain.replace("\\", "/").endswith("buildsystems/vcpkg.cmake") else ""
+        triplet = next((d.split("=", 1)[1] for d in defs if d.startswith("VCPKG_TARGET_TRIPLET=")), "")
+        cached_triplet = cache_get(self.tree, "VCPKG_TARGET_TRIPLET") or ""
         fresh = False
         reason = ""
         if not os.path.isfile(os.path.join(self.tree, "CMakeCache.txt")):
@@ -1183,8 +1389,10 @@ class Pk:
         elif not (any(os.path.isfile(os.path.join(self.tree, name)) for name in ("build.ninja", "Makefile"))
                   or glob.glob(os.path.join(self.tree, "*.sln")) or glob.glob(os.path.join(self.tree, "*.xcodeproj"))):
             reason = "last configure did not finish"
-        elif (self.manager == "conan") != ("conan_toolchain" in (cache_get(self.tree, "CMAKE_TOOLCHAIN_FILE") or "")):
-            reason, fresh = f"package manager is now {self.manager}", True
+        elif have_toolchain != self.deps_toolchain and (have_toolchain or self.deps_toolchain in ("conan", "vcpkg")):
+            reason, fresh = f"package manager toolchain is now {self.deps_toolchain or 'none'}", True
+        elif triplet and cached_triplet and triplet != cached_triplet:
+            reason, fresh = f"vcpkg triplet {cached_triplet} -> {triplet}", True
         elif self.cmd == "rebuild":
             reason = "rebuild"
         elif self.reset:
@@ -1216,6 +1424,27 @@ class Pk:
             args += self.extra
         self.cmake_step(args, f"configure {self.preset}{variant}: {reason}", f"{os.path.basename(self.tree)}.configure",
                         f"configure failed for {self.preset}{variant}")
+
+    def manager_defs(self) -> List[str]:
+        """The cache variables deps.json's managers need at configure."""
+        defs: List[str] = []
+        if self.plan.uses("vcpkg"):
+            tests = self.want_tests == "ON" and any(self.plan.packages[name].get("kind") == "test"
+                                                    for name in self.plan.names("vcpkg"))
+            defs.append(f"VCPKG_MANIFEST_FEATURES={managers.TESTS_FEATURE if tests else ''}")
+            triplet = self.vcpkg_triplet()
+            if triplet:
+                defs += [f"VCPKG_TARGET_TRIPLET={triplet}", f"VCPKG_HOST_TRIPLET={triplet}"]
+        if self.plan.uses("conda"):
+            defs.append(f"PK_CONDA_PREFIX={os.path.join(self.root, managers.CONDA_PREFIX).replace(os.sep, '/')}")
+        if self.plan.uses("spack"):
+            view = os.path.join(self.root, managers.SPACK_ENV, managers.SPACK_VIEW)
+            defs.append(f"PK_SPACK_VIEW={view.replace(os.sep, '/')}")
+        if self.plan.uses("xrepo"):
+            xmake = tools.find("xmake")
+            if xmake:
+                defs.append(f"XMAKE_CMD={xmake.replace(os.sep, '/')}")
+        return defs
 
     def prepare(self, needs_tests: bool, force_configure: bool) -> None:
         self.select()
@@ -1493,6 +1722,8 @@ class Pk:
             # build/ goes folder by folder, Conan's own and the presets it wrote stay
             build = os.path.normpath(os.path.join(root, "build"))
             kept = [os.path.normpath(path) for path in self.conan_outputs()]
+            kept += [os.path.normpath(os.path.join(root, folder))
+                     for folder in (managers.CONDA_PREFIX, managers.SPACK_ENV)]
             kept += [os.path.normpath(os.path.join(root, name)) for name in ("CMakeUserPresets.json",
                                                                             "ConanPresets.json")]
             candidates = [path for path in candidates
@@ -2161,6 +2392,58 @@ class Pk:
             self.check_line(False, "update", newer, f"pk kit use {installed}", warn=True)
         return ok
 
+    def doctor_managers(self) -> bool:
+        """Where the packages come from, and whether what each manager needs
+        is here."""
+        ok = True
+        try:
+            self.plan.toolchain
+        except managers.ManagerError as error:
+            ok = self.check_line(False, "managers", str(error).split("; move")[0],
+                                 f"{self.self_name} dep set NAME --manager MANAGER") and ok
+        several = len(self.plan.managers) > 1
+        for manager in self.plan.managers:
+            names = f" ({', '.join(self.plan.names(manager))})" if several else ""
+            out(f"  {C.green}OK{C.reset}    {'manager':<13} {manager}: {managers.MEANING[manager]}{names}")
+        used = self.plan.managers
+        if "vcpkg" in used:
+            root, why = managers.find_vcpkg_root()
+            ok = self.check_line(bool(root), "vcpkg", root or why,
+                                 "git clone https://github.com/microsoft/vcpkg.git ~/vcpkg && "
+                                 "~/vcpkg/bootstrap-vcpkg.sh   (or set VCPKG_ROOT)") and ok
+        if "conda" in used:
+            tool, kind = managers.find_conda()
+            ok = self.check_line(bool(tool), "conda", f"{tool} ({kind})" if tool else kind,
+                                 "\"${SHELL}\" <(curl -L micro.mamba.pm/install.sh)   (micromamba)") and ok
+            if tool and os.name == "nt" and self.compiler_in_use()[1] == "gcc":
+                self.check_line(False, "conda", "conda-forge's Windows packages are built with MSVC, and C++ "
+                                "ones don't link with MinGW's g++", "keep C libraries on conda, or use "
+                                "vcpkg (x64-mingw-dynamic) or MSYS2's own packages (system)", warn=True)
+        if "spack" in used:
+            spack, why = managers.find_spack()
+            ok = self.check_line(bool(spack), "spack", spack or why,
+                                 "git clone --depth=2 https://github.com/spack/spack.git ~/spack") and ok
+        if "xrepo" in used:
+            xmake = tools.find("xmake")
+            ok = self.check_line(bool(xmake), "xmake", xmake or "not found, xrepo needs it",
+                                 "https://xmake.io (its installer), or -DXMAKE_CMD=/path/to/xmake") and ok
+        if "conan" not in used:
+            self.tool_line("conan", "cross builds, verify, package and release")
+        others = [name for name, manager in self.plan.of.items() if manager != "conan"]
+        if "conan" in used and others and not managers.conanfile_filters(self.root):
+            self.check_line(False, "conanfile.py", f"installs every package with Conan, {', '.join(others)} too",
+                            "give it the template's _pk_deps() (PK_DEP.md, 'Mixing managers')", warn=True)
+        presets = os.path.join(self.root, "CMakePresets.json")
+        try:
+            wanted = self.plan.toolchain
+        except managers.ManagerError:
+            return ok
+        have_toolchain = managers.presets_toolchain(presets)
+        if os.path.isfile(presets) and have_toolchain != wanted:
+            ok = self.check_line(False, "presets", f"native presets have {have_toolchain or 'no'} toolchain, "
+                                 f"deps.json needs {wanted or 'none'}", f"{self.self_name} dep switch") and ok
+        return ok
+
     @staticmethod
     def newer_qcdx(version: str) -> str:
         """What 'pk doctor' says when the global pk (QCDX) that ran this is
@@ -2189,7 +2472,7 @@ class Pk:
 
         out(f"{C.bold}required{C.reset}")
         build_tool = generators.tool(generators.preset_generator(self.root, "native-debug") or "Ninja") or "ninja"
-        required = ("conan", "cmake", "ctest", build_tool, "git") if self.manager == "conan" else \
+        required = ("conan", "cmake", "ctest", build_tool, "git") if "conan" in self.plan.managers else \
             ("cmake", "ctest", build_tool, "git")
         picked = self.compilers
         every = [*required, "conan", "clang-format", "clang-tidy", "cppcheck", "ccache", "pkg-config", "valgrind",
@@ -2267,9 +2550,7 @@ class Pk:
         failed = not self.doctor_kit() or failed
 
         out(f"\n{C.bold}dependencies{C.reset}")
-        out(f"  {C.green}OK{C.reset}    {'manager':<13} {self.manager}: {managers.MEANING[self.manager]}")
-        if self.manager != "conan":
-            self.tool_line("conan", "cross builds, verify, package and release")
+        failed = not self.doctor_managers() or failed
 
         out(f"\n{C.bold}standards{C.reset}")
         where = self.layout.rel("profiles", standards.PROFILE_NAME)
@@ -2282,8 +2563,8 @@ class Pk:
                             f"{self.self_name} std {wanted.cxx} {wanted.c}   (creates it)", warn=True)
 
         out(f"\n{C.bold}Conan{C.reset}")
-        if self.manager != "conan":
-            out(f"  {C.yellow}--{C.reset}    not used: deps.json says \"manager\": \"{self.manager}\"")
+        if "conan" not in self.plan.managers:
+            out(f"  {C.yellow}--{C.reset}    not used: no package in deps.json is on Conan ({self.plan.label()})")
         elif have("conan"):
             default_profile = output(["conan", "profile", "path", "default"])
             if default_profile:
@@ -2381,11 +2662,14 @@ class Pk:
         given: List[str] = []
         for arg in args:
             if arg in ("-h", "--help"):
-                out(f"usage: {self.self_name} dep switch MANAGER [-n]\n\n"
-                    f"Moves the project to another package manager: {', '.join(managers.MANAGERS)}.\n"
+                out(f"usage: {self.self_name} dep switch [MANAGER] [-n]\n\n"
+                    f"Moves the project's default package manager to another one:\n"
                     + "".join(f"  {name:<8} {managers.MEANING[name]}\n" for name in managers.MANAGERS)
-                    + f"\nNow: {self.manager}. Writes \"manager\" in deps.json, fills in the \"fetch\" entries "
-                      "QCDX knows,\nand adds or drops the native presets' Conan toolchain. "
+                    + f"\nNow: {self.plan.label()}. Writes \"manager\" in deps.json, fills in the entries QCDX "
+                      "knows\n(Catch2, GoogleTest, doctest), and gives the native presets the toolchain the\n"
+                      "managers need (Conan's, vcpkg's or none), and vcpkg.json when vcpkg is used.\n"
+                      "A package's own \"manager\" stays: 'pk dep set NAME --manager M' moves one package.\n"
+                      "Without MANAGER it only does the last part, after deps.json was edited by hand.\n"
                       "Details: PK_DEP.md, 'Package managers'.")
                 return 0
             if arg in ("-n", "--dry-run"):
@@ -2394,34 +2678,54 @@ class Pk:
                 self.usage_die(f"dep switch: unknown option {arg}", "PK102")
             else:
                 given.append(arg)
-        if len(given) != 1:
+        if len(given) > 1:
             self.usage_die(f"dep switch takes one package manager: {', '.join(managers.MANAGERS)}", "PK106")
+        presets = os.path.join(self.root, "CMakePresets.json")
+        if not given:
+            if dry:
+                out(f"would give the presets the toolchain {self.plan.label()} needs, and write vcpkg.json if "
+                    "vcpkg is used")
+                return 0
+            try:
+                changed = managers.apply(self.root, presets)
+            except managers.ManagerError as error:
+                self.die(f"dep switch: {error}", "PK412", status=2)
+                return 2
+            for path in changed:
+                self.info(f"wrote {os.path.relpath(path, self.root).replace(os.sep, '/')}")
+            out(f"{self.plan.label()}: " + ("the presets and vcpkg.json follow deps.json now" if changed
+                                            else "the presets and vcpkg.json already follow deps.json"))
+            return 0
         wanted = given[0].lower()
         if wanted not in managers.MANAGERS:
             right = problems.closest(wanted, list(managers.MANAGERS))
             self.usage_die(f"dep switch: '{given[0]}' is not one of {', '.join(managers.MANAGERS)}", "PK105",
                            [fix_hint(f"{self.self_name} dep switch {right}")] if right else [])
-        presets = os.path.join(self.root, "CMakePresets.json")
         if dry:
+            toolchain = managers.TOOLCHAINS
             out(f"would move {self.project} from {self.manager} to {wanted}: deps.json \"manager\", "
-                f"{'the native presets get' if wanted == 'conan' else 'the native presets lose'} Conan's toolchain")
+                + (f"the native presets get {wanted}'s toolchain" if wanted in toolchain
+                   else "the native presets keep the toolchain other packages need, or lose it"))
             return 0
         try:
             changed, unknown = managers.switch(self.root, presets, wanted)
         except managers.ManagerError as error:
-            self.die(f"dep switch: {error}", "PK105", status=2)
+            self.die(f"dep switch: {error}", "PK412" if "toolchain" in str(error) else "PK105", status=2)
             return 2
         for path in changed:
             self.info(f"wrote {os.path.relpath(path, self.root).replace(os.sep, '/')}")
         if wanted == self.manager and not changed:
             out(f"already {wanted}")
             return 0
+        after = managers.plan(self.root)
         out(f"{C.green}{wanted}{C.reset}: {managers.MEANING[wanted]}. The next build configures from scratch.")
-        if wanted != "conan":
-            self.info("cross builds, verify, package, release and the other 'pk dep' commands still need Conan")
+        if "conan" not in after.managers:
+            self.info("cross builds, verify, package and release need Conan: they stop with PK301 meanwhile")
         for name in unknown:
-            self.warn(f"'{name}' has no \"fetch\" entry in deps.json: add {{\"git\": URL, \"tag\": TAG}} "
-                      "or {\"url\": URL, \"sha256\": HASH}")
+            manager = after.of.get(name, wanted)
+            example = '{"git": URL, "tag": TAG} or {"url": URL, "sha256": HASH}' if manager == "fetch" else \
+                '{"source": "gh:OWNER/REPO@VERSION"}'
+            self.warn(f"'{name}' has no \"{manager}\" entry in deps.json: add \"{manager}\": {example}")
         return 0
 
     def cmd_std(self, args: List[str]) -> int:
@@ -2578,10 +2882,16 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         pk.usage_die(f"unknown command '{word}'", "PK100", fixes)
     pk.cmd = resolved
 
-    if resolved in ("verify", "package", "release") and pk.manager != "conan":
-        pk.die(f"'pk {resolved}' needs Conan for now, and deps.json says \"manager\": \"{pk.manager}\"", "PK301",
-               fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
-               docs=["kit:PK_DEP.md#package-managers"], status=2)
+    if resolved in ("verify", "package", "release"):
+        outside = [f"{name} ({manager})" for name, manager in pk.plan.of.items()
+                   if manager not in ("conan", "fetch", "cpm", "system")]
+        if "conan" not in pk.plan.managers or outside:
+            why = f"packages Conan's build can't get: {', '.join(outside)}" if outside else \
+                f"no package is on Conan (deps.json: {pk.plan.label()})"
+            pk.die(f"'pk {resolved}' builds the project inside Conan, and {why}", "PK301",
+                   why="inside Conan, packages come from Conan, fetch, cpm or the system",
+                   fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
+                   docs=["kit:PK_DEP.md#mixing-managers"], status=2)
     if resolved == "verify":
         from . import verify
 
@@ -2599,13 +2909,6 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     if resolved == "dep":
         if args and args[0] == "switch":
             return pk.cmd_dep_switch(args[1:])
-        if pk.manager != "conan" and args and args[0] not in ("help", "-h", "--help"):
-            pk.die(f"'pk dep {args[0]}' works with Conan only for now, and deps.json says \"manager\": "
-                   f"\"{pk.manager}\"", "PK301",
-                   why="edit deps.json by hand: each package's \"cmake\" section, and its \"fetch\" entry "
-                       "for the fetch manager",
-                   fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
-                   docs=["kit:PK_DEP.md#package-managers"], status=2)
         return pk.deps_tool(args)
     if resolved == "explain":
         return problems.explain(args, root, pk.self_name)

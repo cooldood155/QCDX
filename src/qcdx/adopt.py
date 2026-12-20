@@ -39,7 +39,8 @@ functions (pk_create_library, ...) in new code.
   --name=NAME       QCDX's name for it: the prefix of its cache variables
                     (NAME_BUILD_TESTS) and presets; default project()'s, lower case
   --deps=MANAGER    system (default: CMake finds what the system has, as it does
-                    now), conan or fetch; 'pk dep switch' changes it later
+                    now), conan, vcpkg, fetch, cpm, xrepo, conda or spack; 'pk
+                    dep switch' changes it later
   --kit=KIT         vendored (default), shared, or a kit 'pk kit list' shows
   --generator=NAME  the presets' CMake generator, default Ninja
   --ci              also the verify and release workflows, and pk-setup
@@ -75,6 +76,7 @@ OPTIONAL_FILES = (".clang-format", ".clang-tidy", ".clangd", ".gitattributes")
 MODULE_EXTRAS = ("templates", "scripts/analyser_launcher.py", "scripts/tidy_cache.py", "LICENSE")
 # What pk's commands (and the tools they run) make in a project by themselves:
 # eject takes away the ones that were not there before 'pk adopt'.
+VCPKG_WRITTEN = "Written by pk from deps.json"
 ARTIFACTS = ("build", "stage", "_install", "compile_commands.json", "CMakeUserPresets.json", "ConanPresets.json",
              ".ninja_deps", ".ninja_log", ".cache/clangd")
 
@@ -205,8 +207,9 @@ def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, 
         raise kit.Fail("PK908", "no project() name in CMakeLists.txt to take the name from", fixes=["--name=NAME"])
     if names.problem(name):
         raise kit.Fail("PK908", f"--name: {names.problem(name)}", fixes=["--name=NAME"])
-    if deps not in ("system", "conan", "fetch"):
-        raise kit.Fail("PK105", f"--deps is system, conan or fetch, not '{deps}'")
+    managers = ["system"] + [manager for manager in new.MANAGERS if manager not in ("none", "system")]
+    if deps not in managers:
+        raise kit.Fail("PK105", f"--deps is {', '.join(managers)}, not '{deps}'")
     if deps == "conan" and any((root / f).exists() for f in ("conanfile.py", "conanfile.txt")):
         raise kit.Fail("PK908", "--deps=conan: the project has a conanfile of its own",
                        "pk's recipe reads deps.json; it would replace yours",
@@ -544,6 +547,9 @@ def new_since(root: Path, record: Dict[str, object]) -> List[str]:
     stage/, presets Conan wrote, ...): eject removes those too."""
     existed = set(record.get("existed") or [])  # type: ignore[arg-type]
     found = [name for name in ARTIFACTS if name not in existed and (root / name).exists()]
+    vcpkg = root / "vcpkg.json"
+    if vcpkg.is_file() and VCPKG_WRITTEN in vcpkg.read_text(encoding="utf-8", errors="replace"):
+        found.append("vcpkg.json")  # pk writes it from deps.json
     if "build" in existed and (root / "build").is_dir():
         before = set(record.get("build") or [])  # type: ignore[arg-type]
         found += [f"build/{name}" for name in sorted(os.listdir(root / "build")) if name not in before]
@@ -568,7 +574,7 @@ def undo_adopt(root: Path, record: Dict[str, object], dry_run: bool, yes: bool, 
         target = root.joinpath(*modules.split("/"))
         if target.exists() and (not target.is_dir() or any(target.iterdir())):
             raise kit.Fail("PK909", f"{modules}/ is there already, and not empty", fixes=["--into=DIR"])
-    remove = added + new_since(root, record) + [MANIFEST]
+    remove = added + [rel for rel in new_since(root, record) if not (keep_deps and rel == "vcpkg.json")] + [MANIFEST]
     print(f"pk eject: back to before 'pk adopt' ({record.get('time', '?')})")
     if modules:
         print(f"keeps the kit's CMake modules in {modules}/: {len(calls)} pk_* calls need them, e.g. {calls[0]}"

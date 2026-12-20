@@ -157,7 +157,8 @@ project's code and CMake files as they are, adds what pk needs next to them
 `cmake/toolchains/`, the kit, the format and editor files the project has
 none of) and two lines after `project()` that load the kit, so `pk_*`
 functions can be used for new code. Dependencies stay the project's own
-(`--deps=system`); `--deps=conan` or `--deps=fetch` moves them to deps.json.
+(`--deps=system`); `--deps=conan`, `vcpkg`, `fetch`, `cpm`, `xrepo`, `conda` or
+`spack` moves them to deps.json.
 It refuses where a file of the project's own is where pk's goes (a
 `CMakePresets.json`: rename yours to `CMakeUserPresets.json`), and records
 what it added in `.pk/adopted.json`.

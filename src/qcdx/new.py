@@ -20,7 +20,7 @@ from . import config, errors, registry, resources
 from .layout import tree_part
 
 TEMPLATE_NAME = "qcdx"
-MANAGERS = ("conan", "fetch", "system", "none")
+MANAGERS = ("conan", "vcpkg", "fetch", "cpm", "xrepo", "system", "conda", "spack", "none")
 TEMPLATE_DESCRIPTION = "Template project built on ProjectKit"
 
 USAGE = """\
@@ -40,11 +40,11 @@ build-time tool, all named NAME, that configures and builds right away.
   --tree=NAME|FILE      where each part goes: classic (default), minimal, one of
                         yours in ~/.pk/trees, or a tree file ('pk tree --help')
   --omit=PART,...       leave parts out, e.g. --omit=tools,clangd,pre-commit
-  --deps=MANAGER        where dependencies come from: conan (default), fetch
-                        (CMake downloads their sources), system (what the
-                        system has), or none (system, no packages, and plain
-                        tests unless --tests says otherwise); 'pk dep switch'
-                        changes it later
+  --deps=MANAGER        where dependencies come from: conan (default), vcpkg,
+                        fetch or cpm (CMake downloads their sources), xrepo,
+                        conda, spack, system (what the system has), or none
+                        (system, no packages, and plain tests unless --tests
+                        says otherwise); 'pk dep switch' changes it later
   --tests=FRAMEWORK     catch2 (default), gtest, doctest, boost (Boost.Test), or
                         none (plain executables, no test package at all)
   --generator=NAME      CMake generator: Ninja (default), "Unix Makefiles",
@@ -390,7 +390,7 @@ QUESTIONS = (
     ("tree", "tree (where each part goes)", ("classic", "minimal")),
     ("kit", "kit (vendored: a copy in the project; shared: installed once, in ~/.pk/kits)",
      ("vendored", "shared")),
-    ("deps", "package manager", ("conan", "fetch", "system", "none")),
+    ("deps", "package manager", MANAGERS),
     ("tests", "test framework", ("catch2", "gtest", "doctest", "boost", "none")),
     ("generator", "generator", ("Ninja", "Unix Makefiles", "Ninja Multi-Config")),
     ("cxx-std", "C++ standard", ("23", "17", "20", "26")),

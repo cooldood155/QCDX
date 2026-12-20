@@ -207,3 +207,24 @@ def test_ejected_project_builds_with_cmake_alone(pk, tmp_path):
                  ["ctest", "--preset", "native-debug"]):
         result = subprocess.run(step, cwd=str(root), env=env, capture_output=True, text=True)
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+# adopt takes every manager; eject removes the vcpkg.json pk wrote, and the project is as it was
+def test_adopt_vcpkg_and_eject(pk, tmp_path):
+    root = plain_project(tmp_path)
+    before = snapshot(root)
+    code, out = pk("adopt", "--yes", "--deps=vcpkg", cwd=root)
+    assert code == 0, out
+    assert json.loads((root / "deps.json").read_text())["manager"] == "vcpkg"
+    assert "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" in (root / "CMakePresets.json").read_text()
+    code, out = pk("dep", "add", "fmt/11.0.2", "--cmake-package", "fmt", "--target", "fmt::fmt", cwd=root)
+    assert code == 0, out
+    assert json.loads((root / "vcpkg.json").read_text())["dependencies"] == ["fmt"]
+    code, out = pk("dep", "rm", "fmt", cwd=root)
+    assert code == 0 and not (root / "vcpkg.json").exists(), out
+    assert pk("dep", "add", "fmt/11.0.2", "--cmake-package", "fmt", "--target", "fmt::fmt", cwd=root)[0] == 0
+    code, out = pk("eject", "--yes", cwd=root)
+    assert code == 0 and "vcpkg.json" in out, out
+    assert snapshot(root) == before
+    code, out = pk("adopt", "--yes", "--deps=npm", cwd=root)
+    assert code != 0 and "--deps is system, conan, vcpkg" in out, out

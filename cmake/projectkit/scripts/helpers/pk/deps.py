@@ -28,6 +28,7 @@ import sys
 
 # pklib is in the kit's scripts folder, two levels up.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from pklib import managers as pkmanagers  # noqa: E402
 from pklib import standards  # noqa: E402
 from pklib import tree as pktree  # noqa: E402
 
@@ -35,9 +36,14 @@ SCHEMA = 1
 KINDS = ("requires", "test", "tool")
 TRAITS = ("headers", "libs", "run", "visible", "transitive_headers",
           "transitive_libs", "force", "override")
-ENTRY_KEYS = ("ref", "kind", "options", "traits", "cmake", "fetch", "notes")
-MANAGERS = ("conan", "fetch", "system")
-FETCH_KEYS = ("git", "tag", "url", "sha256", "module_path")
+ENTRY_KEYS = ("ref", "kind", "manager", "options", "traits", "cmake", "fetch", "cpm", "vcpkg", "conda",
+              "spack", "xrepo", "notes")
+MANAGERS = pkmanagers.MANAGERS
+SECTION_KEYS = pkmanagers.SECTION_KEYS
+FETCH_KEYS = SECTION_KEYS["fetch"]
+# section keys that hold a list, or true/false; every other one is a string
+LIST_KEYS = {("cpm", "options"), ("vcpkg", "features"), ("conda", "channels")}
+BOOL_KEYS = {("vcpkg", "default_features")}
 CMAKE_KEYS = ("package", "version", "components", "targets", "extra_targets")
 NAME_RE = re.compile(r"^[a-z0-9_][a-z0-9_.+-]*$")
 REF_RE = re.compile(r"^([a-z0-9_][a-z0-9_.+-]*)/(\S(?:.*\S)?)$")
@@ -192,6 +198,9 @@ class Repo:
         top = {"schema": SCHEMA}
         if data.get("manager", "conan") != "conan":
             top["manager"] = data["manager"]
+        for key in pkmanagers.SETTING_KEYS:
+            if key in data:
+                top[key] = data[key]
         top["packages"] = ordered
         text = _dump_json(top) + "\n"
         if self.dry_run:
@@ -406,14 +415,17 @@ class Repo:
 
 
 class Transaction:
-    """Restores deps.json and conan.lock if the block does not complete."""
+    """Restores deps.json and conan.lock (and vcpkg.json and CMakePresets.json,
+    which a change of manager rewrites) if the block does not complete."""
 
     def __init__(self, repo):
         self.repo = repo
         self.saved = {}
 
     def __enter__(self):
-        for path in (self.repo.manifest_path, self.repo.lock_path):
+        for path in (self.repo.manifest_path, self.repo.lock_path,
+                     os.path.join(self.repo.root, pkmanagers.VCPKG_JSON),
+                     os.path.join(self.repo.root, "CMakePresets.json")):
             if os.path.isfile(path):
                 with open(path, "rb") as handle:
                     self.saved[path] = handle.read()
@@ -432,7 +444,7 @@ class Transaction:
             else:
                 with open(path, "wb") as handle:
                     handle.write(content)
-        warn("rolled back deps.json and conan.lock")
+        warn("rolled back deps.json and conan.lock (and vcpkg.json, CMakePresets.json)")
         return False
 
 
@@ -452,8 +464,11 @@ def validate_manifest(data):
 
     if data.get("schema") != SCHEMA:
         errors.append("'schema' must be {}".format(SCHEMA))
-    if data.get("manager", "conan") not in MANAGERS:
+    default = data.get("manager", "conan")
+    if default not in MANAGERS:
         errors.append("'manager' must be one of {}".format(", ".join(MANAGERS)))
+        default = "conan"
+    errors += _validate_settings(data)
     packages = data.get("packages")
     if not isinstance(packages, dict):
         return errors + ["'packages' must be an object"]
@@ -471,11 +486,16 @@ def validate_manifest(data):
             if key not in ENTRY_KEYS:
                 errors.append("{}: unknown key '{}' (known: {})".format(
                     where, key, ", ".join(ENTRY_KEYS)))
-        fetch = entry.get("fetch")
-        if fetch is not None:
-            if not isinstance(fetch, dict) or any(k not in FETCH_KEYS or not isinstance(v, str)
-                                                  for k, v in fetch.items()):
-                errors.append("{}: 'fetch' is an object of strings: {}".format(where, ", ".join(FETCH_KEYS)))
+        manager = entry.get("manager", default)
+        if manager not in MANAGERS:
+            errors.append("{}: 'manager' must be one of {}".format(where, ", ".join(MANAGERS)))
+            manager = default
+        elif entry.get("kind") == "tool" and "manager" in entry and manager != "conan":
+            errors.append("{}: tool packages run from Conan's build environment; drop its "
+                          "\"manager\" (or make it conan)".format(where))
+        for section in SECTION_KEYS:
+            if section in entry:
+                errors += _validate_section(where, section, entry[section])
 
         ref = entry.get("ref")
         match = REF_RE.match(ref) if isinstance(ref, str) else None
@@ -542,6 +562,55 @@ def validate_manifest(data):
 
         if "notes" in entry and not isinstance(entry["notes"], str):
             errors.append("{}: 'notes' must be a string".format(where))
+    if not errors:
+        try:
+            pkmanagers.Plan(data).toolchain
+        except pkmanagers.ManagerError as exc:
+            errors.append(str(exc))
+    return errors
+
+
+def _validate_section(where, section, value):
+    """A package's own entry for a manager: an object of its known keys."""
+    keys = SECTION_KEYS[section]
+    if not isinstance(value, dict):
+        return ["{}: '{}' must be an object ({})".format(where, section, ", ".join(keys))]
+    errors = []
+    for key, item in value.items():
+        if key not in keys:
+            errors.append("{}: unknown {} key '{}' (known: {})".format(where, section, key, ", ".join(keys)))
+        elif (section, key) in LIST_KEYS:
+            if not _is_str_list(item):
+                errors.append("{}: '{}.{}' must be a list of strings".format(where, section, key))
+        elif (section, key) in BOOL_KEYS:
+            if not isinstance(item, bool):
+                errors.append("{}: '{}.{}' must be true or false".format(where, section, key))
+        elif not isinstance(item, str):
+            errors.append("{}: '{}.{}' must be a string".format(where, section, key))
+    return errors
+
+
+def _validate_settings(data):
+    """deps.json's top-level settings for a manager ("vcpkg", "conda")."""
+    errors = []
+    for section, keys in pkmanagers.SETTING_KEYS.items():
+        value = data.get(section)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            errors.append("'{}' must be an object ({})".format(section, ", ".join(keys)))
+            continue
+        for key, item in value.items():
+            if key not in keys:
+                errors.append("'{}': unknown key '{}' (known: {})".format(section, key, ", ".join(keys)))
+            elif (section, key) in LIST_KEYS:
+                if not _is_str_list(item):
+                    errors.append("'{}.{}' must be a list of strings".format(section, key))
+            elif not isinstance(item, str):
+                errors.append("'{}.{}' must be a string".format(section, key))
+    baseline = (data.get("vcpkg") or {}).get("baseline") if isinstance(data.get("vcpkg"), dict) else None
+    if isinstance(baseline, str) and not re.match(r"^[0-9a-f]{40}$", baseline):
+        errors.append("'vcpkg.baseline' is a commit of the vcpkg registry: 40 hex digits")
     return errors
 
 
@@ -914,9 +983,12 @@ def cmd_ls(repo, args):
         print(json.dumps({"packages": out, "usage_file": usage_path}, indent=2))
         return 0
 
+    plan = pkmanagers.Plan(manifest)
+    mixed = len(plan.managers) > 1 or plan.default != "conan"
     rows = []
     for name, entry in sorted(packages.items()):
         kind = entry.get("kind", "requires")
+        manager = plan.of.get(name, _manager_of(manifest, name))
         range_part = entry["ref"].split("/", 1)[1]
         cmake = entry.get("cmake")
         cmake_col = cmake["package"] if isinstance(cmake, dict) else "-"
@@ -932,24 +1004,38 @@ def cmd_ls(repo, args):
             parts = ["{} ({})".format(t, v.lower()) for t, v, _ in direct]
             parts += ["{} (via)".format(t) for t, _, _ in effective]
             used = ", ".join(parts) if parts else "nothing"
-        rows.append([name, kind, range_part, ", ".join(locked.get(name, [])) or "NOT LOCKED",
-                     cmake_col, used])
+        if name not in plan.of:
+            pin, used = "-", "(not used: tools come from Conan)"
+        elif manager == "conan":
+            pin = ", ".join(locked.get(name, [])) or "NOT LOCKED"
+        else:
+            pin = _pin(manifest, entry, manager)
+        row = [name, kind, range_part, pin, cmake_col, used]
+        if mixed:
+            row.insert(1, manager if name in plan.of else "-")
+        rows.append(row)
 
     if args.all:
         for name in sorted(set(locked) - set(packages)):
-            rows.append([name, "transitive", "-", ", ".join(locked[name]), "-",
-                         "see 'pk dep why {}'".format(name)])
+            row = [name, "transitive", "-", ", ".join(locked[name]), "-", "see 'pk dep why {}'".format(name)]
+            if mixed:
+                row.insert(1, "conan")
+            rows.append(row)
 
     if not rows:
         print("deps.json has no packages. Add one with: pk dep add <name>/<range>")
         return 0
 
-    print(_table(rows, ["NAME", "KIND", "RANGE", "LOCKED", "CMAKE", "USED BY"]))
+    headers = ["NAME", "KIND", "RANGE", "LOCKED", "CMAKE", "USED BY"]
+    if mixed:
+        headers.insert(1, "FROM")
+    print(_table(rows, headers))
     print()
-    if not os.path.isfile(repo.lock_path):
+    on_conan = plan.names("conan")
+    if on_conan and not os.path.isfile(repo.lock_path):
         warn("no conan.lock: versions are not pinned. Run 'pk dep lock'.")
-    else:
-        missing = [n for n in packages if n not in locked]
+    elif on_conan:
+        missing = [n for n in on_conan if n not in locked]
         if missing:
             warn("not in conan.lock: {}. Run 'pk dep lock'.".format(", ".join(missing)))
 
@@ -962,6 +1048,31 @@ def cmd_ls(repo, args):
     else:
         info("no usage report yet; 'pk configure' writes one")
     return 0
+
+
+def _pin(manifest, entry, manager):
+    """What pins a package that is not on Conan, as 'pk dep ls' shows it."""
+    section = entry.get(manager) if isinstance(entry.get(manager), dict) else {}
+    if manager in ("fetch", "cpm"):
+        if section.get("source"):
+            return section["source"]
+        if section.get("tag"):
+            return section["tag"]
+        if section.get("sha256"):
+            return "sha256 " + section["sha256"][:12]
+        return "NO SOURCE"
+    if manager == "vcpkg":
+        settings = manifest.get("vcpkg") if isinstance(manifest.get("vcpkg"), dict) else {}
+        return "baseline " + settings["baseline"][:10] if settings.get("baseline") else "vcpkg's checkout"
+    if manager in ("conda", "spack"):
+        try:
+            return (pkmanagers.conda_spec if manager == "conda" else pkmanagers.spack_spec)(
+                entry["ref"].split("/", 1)[0], entry)
+        except pkmanagers.ManagerError:
+            return "?"
+    if manager == "system":
+        return "the system's"
+    return "-"
 
 
 def _check_new_ref(ref):
@@ -1053,6 +1164,81 @@ def _report_lock_changes(before, after, names=None):
         info("no version changes")
 
 
+#-{ managers }-----------------------------------------------------------------
+
+def _manager_of(manifest, name):
+    """The manager a package comes from (its own, else deps.json's default)."""
+    default = pkmanagers.default_of(manifest)
+    entry = manifest["packages"].get(name) or {}
+    return pkmanagers.manager_of(entry, default)
+
+
+def _conan_names(manifest):
+    return pkmanagers.Plan(manifest).names("conan")
+
+
+def _check_manager(value):
+    if value not in MANAGERS:
+        raise PkDepError("--manager is one of {}, not '{}'".format(", ".join(MANAGERS), value))
+    return value
+
+
+def _apply_section(entry, args, manager):
+    """--entry KEY=VALUE: the package's own entry for its manager."""
+    pairs = getattr(args, "entry", None) or []
+    if not pairs:
+        return
+    keys = SECTION_KEYS.get(manager)
+    if not keys:
+        raise PkDepError("packages on {} have no entry of their own; --entry is for {}".format(
+            manager, ", ".join(SECTION_KEYS)))
+    section = dict(entry.get(manager) or {})
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        key = key.strip()
+        if not sep or key not in keys:
+            raise PkDepError("--entry takes KEY=VALUE, KEY one of {} for {}".format(", ".join(keys), manager))
+        if value == "":
+            section.pop(key, None)
+        elif (manager, key) in LIST_KEYS:
+            section[key] = [item.strip() for item in value.split(",") if item.strip()]
+        elif (manager, key) in BOOL_KEYS:
+            section[key] = value.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            section[key] = value
+    if section:
+        entry[manager] = section
+    else:
+        entry.pop(manager, None)
+
+
+def _needs_entry(name, entry, manager):
+    """fetch and cpm packages have no source without their own entry."""
+    if manager in pkmanagers.NEEDS_ENTRY and entry.get("cmake") and manager not in entry:
+        example = {"fetch": "--entry git=URL --entry tag=TAG (or url=URL, sha256=HASH)",
+                   "cpm": "--entry source=gh:OWNER/REPO@VERSION"}[manager]
+        raise PkDepError("'{}' is on {}, which needs to know where its source is: {}".format(
+            name, manager, example))
+
+
+def _apply_managers(repo, manifest):
+    """The presets' toolchain and vcpkg.json follow deps.json's managers."""
+    if repo.dry_run:
+        return
+    presets = os.path.join(repo.root, "CMakePresets.json")
+    before = pkmanagers.presets_toolchain(presets)
+    try:
+        changed = pkmanagers.apply(repo.root, presets, manifest)
+    except pkmanagers.ManagerError as exc:
+        raise PkDepError(str(exc))
+    for path in changed:
+        info("wrote {}".format(os.path.relpath(path, repo.root).replace(os.sep, "/")))
+    after = pkmanagers.presets_toolchain(presets)
+    if after != before:
+        info("the native presets now use {}; the next build configures from scratch".format(
+            "{}'s toolchain".format(after) if after else "no toolchain"))
+
+
 def cmd_add(repo, args):
     name = _check_new_ref(args.ref)
     manifest = repo.load_manifest(required=False)
@@ -1060,19 +1246,41 @@ def cmd_add(repo, args):
         raise PkDepError("'{}' is already in deps.json; change it with 'pk dep set {}'".format(
             name, name))
 
+    default = pkmanagers.default_of(manifest)
+    manager = _check_manager(args.manager) if args.manager else default
     entry = {"ref": args.ref, "kind": args.kind or "requires"}
+    if manager != default:
+        entry["manager"] = manager
     _apply_edits(entry, args)
+    _apply_section(entry, args, manager)
     kind = entry["kind"]
     explicit = _explicit_cmake(entry, args)
     if kind == "tool" and (explicit or args.no_cmake):
         raise PkDepError("tool packages have no CMake names")
+    if kind == "tool" and manager != "conan":
+        raise PkDepError("tool packages run from Conan's build environment; '{}' is on {}".format(
+            name, manager))
 
     if args.no_cmake:
         entry["cmake"] = False
     elif explicit is not None:
         entry["cmake"] = explicit
-    elif kind != "tool" and args.no_discover:
+    elif kind != "tool" and (args.no_discover or manager != "conan"):
+        if manager != "conan":
+            raise PkDepError("'{}' is on {}: its CMake names are only discovered from Conan's package, so "
+                             "give --cmake-package and --target (or --no-cmake)".format(name, manager))
         raise PkDepError("--no-discover needs --cmake-package and --target (or --no-cmake)")
+
+    if manager != "conan":
+        pkmanagers.fill_known({"manager": manager, "packages": {name: entry}})
+        _needs_entry(name, entry, manager)
+        with Transaction(repo):
+            step("add {} ({}, from {})".format(args.ref, kind, manager))
+            manifest["packages"][name] = entry
+            repo.save_manifest(manifest)
+            _apply_managers(repo, manifest)
+        _link_hint(name, kind)
+        return 0
 
     with Transaction(repo):
         step("add {} ({})".format(args.ref, kind))
@@ -1082,6 +1290,7 @@ def cmd_add(repo, args):
         manifest["packages"][name] = pending
 
         repo.save_manifest(manifest)
+        _apply_managers(repo, manifest)
         before = repo.locked_versions(revisions=True)
         repo.lock_create(update=True)
         if repo.dry_run:
@@ -1107,6 +1316,8 @@ def cmd_set(repo, args):
 
     entry = dict(manifest["packages"][name])
     old = dict(entry)
+    default = pkmanagers.default_of(manifest)
+    old_manager = pkmanagers.manager_of(old, default)
 
     if args.ref and args.range:
         raise PkDepError("give --ref or --range, not both")
@@ -1118,7 +1329,16 @@ def cmd_set(repo, args):
                              "'pk dep add'".format(name))
         entry["ref"] = args.ref
 
+    if args.manager is not None:
+        wanted = default if args.manager in ("", "default") else _check_manager(args.manager)
+        if wanted == default:
+            entry.pop("manager", None)
+        else:
+            entry["manager"] = wanted
+    manager = pkmanagers.manager_of(entry, default)
+
     _apply_edits(entry, args)
+    _apply_section(entry, args, manager)
     explicit = _explicit_cmake(entry, args)
     if args.no_cmake:
         entry["cmake"] = False
@@ -1127,24 +1347,39 @@ def cmd_set(repo, args):
 
     if entry.get("kind") == "tool":
         entry.pop("cmake", None)
+        if manager != "conan":
+            raise PkDepError("tool packages run from Conan's build environment; '{}' would be on {}".format(
+                name, manager))
+    if args.discover and manager != "conan":
+        raise PkDepError("--discover reads Conan's package, and '{}' is on {}: give --cmake-package and "
+                         "--target".format(name, manager))
+    if manager != old_manager:
+        pkmanagers.fill_known({"manager": manager, "packages": {name: entry}})
+        _needs_entry(name, entry, manager)
     if entry == old and not args.discover:
         info("nothing to change")
         return 0
 
-    # Only a new ref/range can change the locked version.
+    # Only Conan's packages are in conan.lock, and only a new ref, kind, option
+    # or trait (or a move on or off Conan) changes what it pins.
     ref_changed = entry["ref"] != old["ref"]
     kind_changed = entry.get("kind", "requires") != old.get("kind", "requires")
-    relock = ref_changed or kind_changed or any(
-        entry.get(k) != old.get(k) for k in ("options", "traits"))
+    moved = manager != old_manager
+    relock = manager == "conan" and (ref_changed or kind_changed or moved or any(
+        entry.get(k) != old.get(k) for k in ("options", "traits")))
+    unpin = old_manager == "conan" and manager != "conan"
 
     with Transaction(repo):
-        step("set {}".format(name))
+        step("set {}".format(name) + (" (from {} now)".format(manager) if moved else ""))
         if args.discover and entry.get("kind") != "tool":
             entry.setdefault("cmake", False)
 
         manifest["packages"][name] = entry
         repo.save_manifest(manifest)
+        _apply_managers(repo, manifest)
         before = repo.locked_versions(revisions=True)
+        if unpin:
+            repo.lock_remove([name])
         if relock:
             pinned = repo.locked_refs(name)
             if ref_changed or kind_changed:
@@ -1162,7 +1397,7 @@ def cmd_set(repo, args):
             entry["cmake"] = discover_cmake(repo, name, entry)
             manifest["packages"][name] = entry
             repo.save_manifest(manifest)
-        if relock:
+        if relock or unpin:
             step("locked")
             _report_lock_changes(before, repo.locked_versions(revisions=True), [name])
     return 0
@@ -1175,6 +1410,7 @@ def cmd_rm(repo, args):
         raise PkDepError("'{}' is not in deps.json".format(name))
 
     entry = manifest["packages"][name]
+    on_conan = _manager_of(manifest, name) == "conan"
     uses, _finds = scan_sources(repo.root)
     blockers = ["{}:{}: {} {} {}".format(u["file"], u["line"], u["command"],
                                            u["keyword"], name).replace("  ", " ")
@@ -1200,19 +1436,26 @@ def cmd_rm(repo, args):
         step("remove {}".format(name))
         del manifest["packages"][name]
         repo.save_manifest(manifest)
+        _apply_managers(repo, manifest)
         before = repo.locked_versions(revisions=True)
         if repo.dry_run:
-            info("would prune conan.lock (every profile under profiles/)")
+            if on_conan:
+                info("would prune conan.lock (every profile under profiles/)")
             return 0
-        if os.path.isfile(repo.lock_path):
+        if on_conan and os.path.isfile(repo.lock_path):
             repo.lock_prune()
-        step("locked")
-        _report_lock_changes(before, repo.locked_versions(revisions=True))
+            step("locked")
+            _report_lock_changes(before, repo.locked_versions(revisions=True))
 
     if blockers:
         warn("removed while still referenced; the next configure will fail until "
              "these are fixed:\n  " + "\n  ".join(blockers))
     return 0
+
+
+NOTHING_TO_LOCK = ("no package is on Conan, so conan.lock has nothing to pin: fetch and cpm pin by tag or "
+                   "hash, vcpkg by deps.json's \"vcpkg\": {\"baseline\": ...}, conda, spack and xrepo by "
+                   "the versions in the refs")
 
 
 def cmd_update(repo, args):
@@ -1221,6 +1464,14 @@ def cmd_update(repo, args):
     unknown = [n for n in names if n not in manifest["packages"]]
     if unknown:
         raise PkDepError("not in deps.json: {}".format(", ".join(unknown)))
+    elsewhere = ["{} ({})".format(n, _manager_of(manifest, n)) for n in names
+                 if _manager_of(manifest, n) != "conan"]
+    if elsewhere:
+        raise PkDepError("not on Conan, so not in conan.lock: {}; their pin is in deps.json "
+                         "('pk dep set NAME --range ...' or --entry)".format(", ".join(elsewhere)))
+    if not _conan_names(manifest):
+        info(NOTHING_TO_LOCK)
+        return 0
 
     with Transaction(repo):
         before = repo.locked_versions(revisions=True)
@@ -1245,7 +1496,10 @@ def cmd_update(repo, args):
 
 
 def cmd_lock(repo, args):
-    repo.load_manifest()
+    manifest = repo.load_manifest()
+    if not _conan_names(manifest):
+        info(NOTHING_TO_LOCK)
+        return 0
 
     with Transaction(repo):
         before = repo.locked_versions(revisions=True)
@@ -1322,13 +1576,49 @@ def cmd_check(repo, args):
                     "'{}' is in deps.json but nothing uses it".format(name))
 
     info("{} uses scanned".format(len(uses)))
-    step("conan.lock")
+    plan = pkmanagers.Plan(manifest)
+    step("package managers")
+    info(plan.label())
+    for name in pkmanagers.missing_entries(manifest):
+        problems.append("'{}' is on {} and has no \"{}\" entry: nothing says where its source "
+                        "is".format(name, plan.of[name], plan.of[name]))
+    presets = os.path.join(repo.root, "CMakePresets.json")
+    wanted = plan.toolchain
+    have = pkmanagers.presets_toolchain(presets)
+    if os.path.isfile(presets) and have != wanted:
+        problems.append("CMakePresets.json's native presets have {} and deps.json's managers need {}; "
+                        "fix: 'pk dep switch' (no manager: puts the right one in)".format(
+                            "{}'s toolchain".format(have) if have else "no toolchain",
+                            "{}'s".format(wanted) if wanted else "none"))
+    vcpkg_json = os.path.join(repo.root, pkmanagers.VCPKG_JSON)
+    text = pkmanagers.vcpkg_text(manifest)
+    current = None
+    if os.path.isfile(vcpkg_json):
+        with open(vcpkg_json, encoding="utf-8") as handle:
+            current = handle.read()
+    if text is not None and current != text:
+        problems.append("vcpkg.json is {} deps.json; fix: 'pk dep switch' (or the next 'pk build') "
+                        "writes it".format("behind" if current else "missing for"))
+    elif text is None and current is not None and pkmanagers.VCPKG_COMMENT in current:
+        notes.append("vcpkg.json is left from packages that are no longer on vcpkg; 'pk dep switch' "
+                     "removes it")
+    for manager, function in (("conda", pkmanagers.conda_spec), ("spack", pkmanagers.spack_spec)):
+        for name in plan.names(manager):
+            try:
+                function(name, packages[name])
+            except pkmanagers.ManagerError as exc:
+                problems.append(str(exc))
 
-    if not os.path.isfile(repo.lock_path):
-        problems.append("no conan.lock; run 'pk dep lock' and commit it")
+    on_conan = plan.uses("conan")
+    if on_conan:
+        step("conan.lock")
     else:
+        info("no package is on Conan: conan.lock is not used")
+    if on_conan and not os.path.isfile(repo.lock_path):
+        problems.append("no conan.lock; run 'pk dep lock' and commit it")
+    elif on_conan:
         locked = repo.locked_versions()
-        for name in sorted(packages):
+        for name in sorted(plan.names("conan")):
             if name not in locked:
                 problems.append("'{}' is in deps.json but not in conan.lock; run "
                                 "'pk dep lock'".format(name))
@@ -1376,14 +1666,25 @@ def cmd_check(repo, args):
         print("\n{} problem(s)".format(len(problems)))
         return 1
 
-    print("\n" + _c("32", "ok") + ": deps.json, CMake sources and conan.lock agree")
+    print("\n" + _c("32", "ok") + ": deps.json, CMake sources and {} agree".format(
+        "conan.lock" if plan.uses("conan") else "the package managers"))
     return 0
+
+
+def _need_conan_graph(manifest, name=None):
+    if name and name in manifest["packages"] and _manager_of(manifest, name) != "conan":
+        raise PkDepError("'{}' is on {}, and 'pk dep why' and 'pk dep tree' read Conan's graph; "
+                         "'pk dep ls' shows where every package comes from".format(name, _manager_of(manifest, name)))
+    if not _conan_names(manifest):
+        raise PkDepError("no package is on Conan, and 'pk dep why' and 'pk dep tree' read Conan's graph; "
+                         "'pk dep ls' shows where every package comes from")
 
 
 def cmd_why(repo, args):
     manifest = repo.load_manifest(required=False)
     packages = manifest["packages"]
     name = args.name
+    _need_conan_graph(manifest, name)
     usage, usage_path = load_usage(repo, args.tree)
     locked = repo.locked_versions()
 
@@ -1438,6 +1739,7 @@ def cmd_why(repo, args):
 
 
 def cmd_tree(repo, args):
+    _need_conan_graph(repo.load_manifest(required=False))
     graph = repo.graph()
     by_id = graph_index(graph)
     top_ids = {by_id[cid]["name"]: cid for cid, _ in by_id["0"]["children"]}
@@ -1489,10 +1791,11 @@ def cmd_tree(repo, args):
 
 
 HELP = """\
-pk dep - manage third-party packages (deps.json + conan.lock)
+pk dep - manage third-party packages (deps.json, and conan.lock for Conan's)
 
   pk dep ls [--all] [--json]           packages, locked versions, users
   pk dep add <name>/<range> [...]      add, lock, discover CMake names
+                                       (--manager M: from another manager)
   pk dep set <name> [...]              change range, kind, options, traits, names
   pk dep rm <name> [--force]           remove (refuses while still used)
   pk dep update [<name>...]            newest versions within the ranges
@@ -1501,8 +1804,12 @@ pk dep - manage third-party packages (deps.json + conan.lock)
   pk dep why <name>                    who pulls a package in, who uses it
   pk dep tree [<target>...]            per-target dependency trees
   pk dep tree --packages               the Conan graph on its own
-  pk dep switch conan|fetch|system     where packages come from ("manager");
-                                       the commands above need Conan
+  pk dep switch MANAGER                the default manager: conan, vcpkg,
+                                       fetch, cpm, xrepo, system, conda,
+                                       spack (no MANAGER: fixes the presets)
+
+A package's own --manager overrides the default; why and tree read Conan's
+graph, lock and update Conan's packages only.
 
 Common flags: -n/--dry-run, --profile NAME (repeatable, default native)
 Details: pk dep <command> --help, cmake/projectkit/docs/PK_DEP.md
@@ -1538,6 +1845,12 @@ def build_parser():
         p.add_argument("--no-cmake", action="store_true",
                        help="not used through find_package() (\"cmake\": false)")
         p.add_argument("--notes", help="free text kept in deps.json ('' clears)")
+        p.add_argument("--manager", metavar="MANAGER",
+                       help="where this package comes from: {}{}".format(
+                           ", ".join(MANAGERS), "" if adding else " ('default': deps.json's)"))
+        p.add_argument("--entry", action="append", metavar="KEY=VALUE",
+                       help="the package's entry for its manager, e.g. source=gh:fmtlib/fmt@11.0.2 "
+                            "for cpm, tag=v1.2 for fetch ('KEY=' clears)")
 
     p = sub.add_parser("ls", aliases=["list"], parents=[common])
     p.add_argument("--all", action="store_true", help="also list transitive packages")

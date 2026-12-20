@@ -54,7 +54,7 @@ how to make your shell find `pk`, is in
 | :-- | :-- |
 | Python | 3.9 or newer |
 | CMake | 3.30 or newer |
-| Conan | 2.4 or newer, below 3 (not needed with `--deps=fetch` or `system`) |
+| Conan | 2.4 or newer, below 3 (only when a package is on Conan, the default) |
 | Ninja | any recent (or make, with `--generator=make`) |
 | Git | any recent |
 | Compiler | GCC 13+, Clang 18+ or AppleClang 15+ (MSVC is not supported yet) |
@@ -87,8 +87,8 @@ fails, `pk fix` fixes it and `pk explain` says what the error means.
 
 `pk new --help` lists every option: the tree (`--tree=minimal`), parts to
 leave out (`--omit=tools,clangd`), the standards (`--cxx-std=20 --c-std=17`),
-the package manager (`--deps=fetch`, or `--deps=none` for a project that needs
-no package at all), the test framework (`--tests=gtest`), the generator
+the package manager (`--deps=vcpkg`, `fetch`, `cpm`, `xrepo`, `conda`, `spack`,
+`system`, or `--deps=none` for a project that needs no package at all), the test framework (`--tests=gtest`), the generator
 (`--generator=make`), no git repository (`--no-git`). Options you always pass can be set once:
 
 ```bash
@@ -198,9 +198,11 @@ Versions only change when you ask (`add`, `update`, or a new range); builds
 fail rather than resolve past the lock. Details:
 [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md).
 
-Conan is the default package manager. `pk new --deps=fetch` (or `pk dep
-switch fetch`) has CMake download each package's source instead, pinned by
-git tag or sha256, and `--deps=system` uses what the system has installed:
+Conan is the default package manager. `pk new --deps=MANAGER` (or `pk dep
+switch MANAGER`) takes them from vcpkg, from their sources while CMake
+configures (`fetch`, `cpm`), from xmake's `xrepo`, from a conda or Spack
+environment pk makes under `build/`, or from what the system has (`system`);
+and a package's own `"manager"` takes just that one from somewhere else:
 [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md#package-managers).
 
 ## Cross builds

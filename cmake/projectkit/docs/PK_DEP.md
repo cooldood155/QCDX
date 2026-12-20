@@ -83,10 +83,15 @@ each other or keeps versions pinned, and sooner or later they drift.
 | Key | Required | Meaning |
 | :-- | :-- | :-- |
 | `schema` | yes | always `1` |
+| `manager` | no | where the packages come from by default: `conan` (when it's missing), `vcpkg`, `fetch`, `cpm`, `xrepo`, `system`, `conda` or `spack` ([Package managers](#package-managers)) |
+| `vcpkg` | no | `{"baseline": "<commit>"}`: the vcpkg registry commit versions come from ([vcpkg](#vcpkg)) |
+| `conda` | no | `{"channels": [...]}`: the channels, `["conda-forge"]` when it's missing ([conda](#conda)) |
 | `packages.<name>` | | the key is the Conan package name, lowercase |
 | `ref` | yes | `<name>/<version>` or `<name>/[<range>]`; has to start with the key |
 | `kind` | no | `requires` (default), `test` or `tool` |
-| `options` | no | Conan options for this package, applied in `configure()` |
+| `manager` | no | this package's manager, when it isn't deps.json's default ([Mixing managers](#mixing-managers)) |
+| `fetch`, `cpm`, `vcpkg`, `conda`, `spack`, `xrepo` | no | the package's entry for that manager: where its source is, or its name and version there |
+| `options` | no | Conan options for this package, applied in `configure()` (Conan only) |
 | `traits` | no | requirement traits, `requires` only: `headers`, `libs`, `run`, `visible`, `transitive_headers`, `transitive_libs`, `force`, `override` |
 | `cmake` | yes, except tools | the object below, or `false` for a package not used through `find_package()` |
 | `cmake.package` | yes | the name given to `find_package()` |
@@ -385,29 +390,94 @@ reported too, as long as `deps.json` lists the target.
 ## Package managers
 
 `deps.json`'s `"manager"` says where the packages come from. Without it, it's
-Conan.
+Conan. A package's own `"manager"` overrides it for that package
+([Mixing managers](#mixing-managers)).
 
-| Manager | Where packages come from | Pin | Nothing else needed but |
+| Manager | Where packages come from | Pin | Needs |
 | :-- | :-- | :-- | :-- |
 | `conan` | Conan installs them before CMake configures | `conan.lock` (a package it doesn't pin yet is locked by the next `pk build`) | Conan |
+| `vcpkg` | vcpkg's toolchain installs them while CMake configures, from the `vcpkg.json` pk writes | deps.json's `"vcpkg": {"baseline": ...}`, else vcpkg's own checkout | vcpkg |
 | `fetch` | CMake downloads each one's source while configuring (FetchContent) | the git tag, or the archive's `sha256` | git, for git sources |
+| `cpm` | CPM.cmake downloads each one's source while configuring | the version or tag in its `"cpm"` entry, or the archive's `sha256` | git |
+| `xrepo` | xmake's xrepo installs each one while CMake configures (xrepo.cmake) | the version in the ref | xmake |
 | `system` | CMake finds what the system has (`find_package`) | whatever the system has | the packages, installed by the system's package manager |
+| `conda` | pk makes a conda environment with them, `build/conda`, before CMake configures | the versions in the refs | micromamba, mamba or conda |
+| `spack` | pk installs them with Spack into an environment, `build/spack`, before CMake configures | the versions in the refs | Spack |
 
 ```bash
-pk new rocket --deps=fetch     # a new project on another manager
-pk dep switch fetch            # move this one (-n shows what would change)
+pk new rocket --deps=vcpkg     # a new project on another manager
+pk dep switch cpm              # move this one's default (-n shows what would change)
 pk dep switch conan            # and back
-pk config set new.deps fetch   # every new project
+pk dep switch                  # no manager: presets and vcpkg.json follow deps.json again
+pk config set new.deps conda   # every new project
 ```
 
-`pk dep switch` writes `"manager"`, fills in the `"fetch"` entries QCDX
-knows (Catch2), and drops (or, for Conan, adds back) the native presets'
-Conan toolchain. The next build configures from scratch. `pk doctor` shows
-the manager, and leaves Conan out of the required tools when it isn't used.
+`pk dep switch` writes `"manager"`, fills in the entries QCDX knows (Catch2,
+GoogleTest and doctest for fetch and cpm, GoogleTest's Spack name), and gives
+the native presets the toolchain the managers need: Conan's, vcpkg's
+(`$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake`) or none. The next build
+configures from scratch. `pk doctor` shows each manager and checks what it
+needs; Conan is only a required tool when a package is on Conan.
 
 Every manager reads the same `"cmake"` section: package, targets and
 components are what `pk_deps_find()` and the `DEPS_*` arguments find and
-link, so `CMakeLists.txt` doesn't change when the manager does.
+link, so `CMakeLists.txt` doesn't change when the manager does. Versions come
+from the refs in each manager's own words: `catch2/[>=3 <4]` is
+`catch2>=3,<4` for conda, `catch2@3:3` for Spack and `catch2 >=3 <4` for
+xrepo. When a range has no such words (`||`, or an upper bound Spack can't
+say), the package's entry gives them ([PK413](#limits)).
+
+The `pk dep` commands work on every manager. `add` and `set` take
+`--manager M` and `--entry KEY=VALUE` (the package's entry for its manager,
+`--entry` again for each key, `KEY=` clears one). A package that isn't on
+Conan needs its CMake names given (`--cmake-package`, `--target`), since
+discovery reads Conan's package. `lock` and `update` pin Conan's packages
+only; `why` and `tree` read Conan's graph, so they answer for Conan's
+packages.
+
+```bash
+pk dep add fmt/11.0.2 --manager cpm --entry source=gh:fmtlib/fmt@11.0.2 \
+    --cmake-package fmt --target fmt::fmt
+pk dep set zlib --manager conda          # one package somewhere else
+pk dep set zlib --manager default        # back on deps.json's default
+```
+
+### vcpkg
+
+pk writes `vcpkg.json` (manifest mode) from `deps.json`'s packages on vcpkg,
+before every configure that needs it: commit it, but change `deps.json`, not
+it. A package's port is its name, unless its entry says otherwise:
+
+```json
+"vcpkg": { "port": "sqlite3", "features": ["fts5"], "default_features": false, "platform": "!windows" }
+```
+
+Test packages go in the manifest's `tests` feature, which pk asks for
+(`-DVCPKG_MANIFEST_FEATURES=tests`) when the tests are on. vcpkg itself is
+found from `PK_VCPKG_ROOT`, `VCPKG_ROOT`, the `vcpkg` program on PATH,
+`VCPKG_INSTALLATION_ROOT` (GitHub's runners), then `~/vcpkg`, `C:/vcpkg`,
+`C:/src/vcpkg` and the one Visual Studio carries; pk puts it in `VCPKG_ROOT`
+for the presets. To get one:
+
+```bash
+git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
+~/vcpkg/bootstrap-vcpkg.sh          # bootstrap-vcpkg.bat on Windows
+```
+
+Versions: vcpkg knows minimums, picked from a registry commit. With
+`"vcpkg": {"baseline": "<40-hex commit>"}` in `deps.json`, `vcpkg.json` gets
+that `builtin-baseline` and each exact version or lower bound of a ref as
+`"version>="` (a package's `"vcpkg": {"version": ...}` gives its own).
+Without a baseline, the ports of the vcpkg checkout are used as they are. A
+`vcpkg-configuration.json` next to `vcpkg.json` (registries, overlays) is
+yours: pk doesn't touch it.
+
+Under MSYS2 (MinGW's gcc or clang), pk asks for the `x64-mingw-dynamic`
+triplet (`arm64-mingw-dynamic` on CLANGARM64), since vcpkg's Windows default
+is MSVC's; `VCPKG_DEFAULT_TRIPLET` or `-DVCPKG_TARGET_TRIPLET=...` choose
+another. A changed triplet configures from scratch. The packages are
+installed into each build tree (`vcpkg_installed/`), from vcpkg's binary
+cache after the first time.
 
 ### fetch
 
@@ -443,6 +513,48 @@ again once cached: pin tags or commits. The package must build with CMake and de
 targets the `"cmake"` section names (most do, under the same `pkg::name`
 aliases).
 
+### cpm
+
+[CPM.cmake](https://github.com/cpm-cmake/CPM.cmake) adds each package with
+`CPMAddPackage()`, named after its CMake package, so the `find_package()`
+after it finds what CPM added. Each package needs a `"cpm"` entry:
+
+```json
+"cpm": { "source": "gh:catchorg/Catch2@3.8.1", "module_path": "extras" }
+"cpm": { "git": "https://example.com/hello.git", "tag": "v1.2", "options": ["HELLO_TESTS OFF"] }
+"cpm": { "url": "https://example.com/zlib-1.3.1.tar.gz", "sha256": "9a93b2b7..." }
+```
+
+- `source` is CPM's own shorthand (`gh:`, `gl:`, `bb:`), with `@VERSION` (the
+  tag is `vVERSION`) or `#TAG`: one of them pins it.
+- `options` are CPM's `OPTIONS` (`"NAME VALUE"`), `version` its `VERSION`,
+  `source_subdir` its `SOURCE_SUBDIR`; `module_path` is as for fetch.
+
+CPM.cmake itself (tag `v0.43.2`) is fetched with git once, into the fetch
+cache, and so are the packages' sources (`CPM_SOURCE_CACHE`, unless you set
+it). `PK_CPM_FILE` (environment or `-D`) uses another `CPM.cmake`; a project
+that already included one keeps it.
+
+### xrepo
+
+[xrepo.cmake](https://github.com/xmake-io/xrepo-cmake) runs xmake's xrepo for
+each package: `xrepo_package("<name> <version>" DEPS MODE debug|release)`
+installs it (and what it needs) and puts it on `CMAKE_PREFIX_PATH`, then
+`find_package()` finds it. The version is the ref's (`fmt/11.0.2` is
+`fmt 11.0.2`, `catch2/[>=3 <4]` is `catch2 >=3 <4`); the package's entry can
+give xrepo's own name, version and configs:
+
+```json
+"xrepo": { "package": "libsdl2", "version": "2.30.x", "configs": "shared=true" }
+```
+
+xmake has to be installed (https://xmake.io); xrepo.cmake (a pinned commit)
+is fetched with git once, into the fetch cache, and is never left to
+download xmake by itself (`XREPO_BOOTSTRAP_XMAKE` stays `OFF` unless you turn
+it on). `PK_XREPO_CMAKE_FILE` uses another `xrepo.cmake`. A package only
+`find_package()` can use needs CMake config files; most of xrepo's that
+build with CMake have them.
+
 ### system
 
 Nothing is downloaded: `find_package()` searches the system, so each
@@ -451,14 +563,91 @@ CMake config). When one is missing, the error says to install it, or to
 switch to `fetch`. Build without the tests when Catch2 isn't installed:
 `pk build --no-tests`.
 
+### conda
+
+pk makes a conda environment in `build/conda` with every package on conda,
+before CMake configures, and makes it again when they change (it's under
+`build/`, so `pk full-clean` removes it; `--keep-deps` keeps it). CMake finds
+the packages there (`PK_CONDA_PREFIX`, which pk passes; with CMake alone, the
+active environment, `CONDA_PREFIX`). The tool is `PK_CONDA`, else
+micromamba, mamba or conda, on PATH or where their installers put them.
+
+```json
+"conda": { "channels": ["conda-forge"] }
+```
+
+at the top of `deps.json` names the channels (that one when it's missing);
+with mamba and conda, no other channel is used. A package's entry gives its
+conda name and spec when they differ: `"conda": {"package": "libsqlite",
+"spec": ">=3.45,<4"}`. To get micromamba:
+
+```bash
+"${SHELL}" <(curl -L micro.mamba.pm/install.sh)     # brew install micromamba on macOS
+```
+
+On Windows, conda-forge's packages are built with MSVC: their C++ libraries
+don't link with MinGW's g++ (C libraries do), and `pk doctor` says so. pk
+puts the environment's `Library/bin` on PATH for the tests and programs it
+runs.
+
+### spack
+
+pk writes `build/spack/spack.yaml` with every package on spack (the ref's
+version as a Spack spec: `fmt@11.0.2`, `catch2@3:3`), then runs
+`spack -D build/spack concretize --force` and `spack -D build/spack install`
+when they change; CMake finds them in the environment's view,
+`build/spack/view` (`PK_SPACK_VIEW`). Spack builds from source the first
+time, so that takes a while. A package's entry gives the whole spec, Spack's
+name included: `"spack": {"spec": "googletest@1.17 +gmock"}`. Spack is
+`PK_SPACK`, else `spack` on PATH, in `$SPACK_ROOT/bin` or `~/spack/bin`:
+
+```bash
+git clone --depth=2 https://github.com/spack/spack.git ~/spack
+```
+
+### Mixing managers
+
+A package's own `"manager"` takes it from somewhere else than deps.json's
+default:
+
+```json
+{
+  "schema": 1,
+  "packages": {
+    "catch2": { "ref": "catch2/[>=3 <4]", "kind": "test", "manager": "fetch",
+                "fetch": { "git": "https://github.com/catchorg/Catch2.git", "tag": "v3.8.1", "module_path": "extras" },
+                "cmake": { "package": "Catch2", "version": "3", "targets": ["Catch2::Catch2WithMain"] } },
+    "zlib": { "ref": "zlib/[>=1.3 <2]",
+              "cmake": { "package": "ZLIB", "targets": ["ZLIB::ZLIB"] } }
+  }
+}
+```
+
+Conan installs zlib, CMake fetches Catch2. Any managers mix, but one: Conan
+and vcpkg each need their own CMake toolchain, and a build has one, so a
+project takes packages from one of them at most (PK412 says which packages
+are on which). `pk dep ls` shows where each package comes from.
+
+The template's `conanfile.py` installs the packages on Conan only (its
+`_pk_deps()` reads each package's `"manager"`). An older one installs all of
+them with Conan; `pk build` and `pk doctor` warn about it until `_pk_deps()`
+is the template's:
+
+```python
+default = data.get("manager", "conan")
+return {name: dep for name, dep in data.get("packages", {}).items()
+        if dep.get("manager", default) == "conan"}
+```
+
 ### What still needs Conan
 
-Cross builds, `pk verify`, `pk package`, `pk release` and every `pk dep`
-command but `switch` work with Conan only, for now. On another manager they
-stop with PK301 and the command that moves the project back; edit
-`deps.json` by hand meanwhile. The Conan files (`conanfile.py`,
-`conan.lock`, `profiles/`) stay in the project either way, so switching back
-is one command.
+Cross builds take Conan's cross toolchain, so they need the packages on
+Conan, fetch, cpm or the system: vcpkg, conda, spack and xrepo build for this
+machine. `pk verify`, `pk package` and `pk release` build the project inside
+Conan, with the same limit, and need at least one package on Conan. Either
+way they stop with PK301 and say which packages are in the way. The Conan
+files (`conanfile.py`, `conan.lock`, `profiles/`) stay in the project on every
+manager, so switching back is one command.
 
 ## Moving an existing project over
 
@@ -496,6 +685,10 @@ git add deps.json conan.lock
 | :-- | :-- | :-- |
 | `PK_REPO_ROOT` | the first directory at or above the current one with both `conanfile.py` and `CMakeLists.txt` | the repository root |
 | `PK_CONAN` | `conan` | the Conan executable to run |
+| `PK_VCPKG_ROOT` | `VCPKG_ROOT`, then where vcpkg is found | the vcpkg to use |
+| `PK_CONDA` | micromamba, mamba or conda | the conda tool to make `build/conda` with |
+| `PK_SPACK` | `spack` | the Spack program |
+| `PK_CPM_FILE`, `PK_XREPO_CMAKE_FILE` | the pinned ones, from the fetch cache | another CPM.cmake or xrepo.cmake |
 | `PK_NATIVE_PROFILE` | `native` | the build machine's profile, and the default `--profile` |
 | `NO_COLOR` | unset | any value turns colored output off (it's only on for a terminal anyway) |
 
@@ -511,3 +704,8 @@ git add deps.json conan.lock
   still catch those.
 - `pkgconfig` `Requires` aren't derived from `deps.json`; pass
   `PKGCONFIG_REQUIRES` to `pk_install_package` by hand when you need them.
+- Conan ranges become each manager's versions where they can (PK413 when not):
+  vcpkg takes the lower bound only, Spack an upper bound only when it's a
+  whole major version (`<4`), and none of them takes `||`.
+- conda's, Spack's and xrepo's packages are found through `find_package()`,
+  so they need CMake config files (or a find module CMake has).

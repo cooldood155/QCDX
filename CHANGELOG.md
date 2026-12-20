@@ -33,6 +33,42 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+### Added
+
+- Five more package managers: `vcpkg` (pk writes `vcpkg.json` from
+  `deps.json`, test packages in its `tests` feature, the presets get vcpkg's
+  toolchain from `VCPKG_ROOT`, MinGW builds get the `x64-mingw-dynamic`
+  triplet), `cpm` (CPM.cmake, from each package's `"cpm"` entry), `xrepo`
+  (xmake's xrepo through xrepo.cmake), `conda` (pk makes `build/conda` with
+  micromamba, mamba or conda) and `spack` (pk installs into a Spack
+  environment, `build/spack`). `pk new --deps=`, `pk adopt --deps=`,
+  `pk dep switch` and `new.deps` take every one; `pk doctor` checks what each
+  needs. Details: `PK_DEP.md`, "Package managers".
+- One project can take packages from several managers: a package's own
+  `"manager"` in `deps.json` overrides the default (Conan and vcpkg, which
+  each need their own toolchain, don't go together: PK412).
+  `pk dep add --manager M` and `pk dep set NAME --manager M` move a package,
+  `--entry KEY=VALUE` writes its entry for its manager, and `pk dep ls` shows
+  where each package comes from.
+- `pk dep switch` without a manager gives the presets the toolchain
+  `deps.json` needs and writes `vcpkg.json`, after a hand edit.
+- A CI job builds a project with fmt from each of vcpkg, cpm, conda, xrepo and
+  Spack (`tests/test_managers_real.py`, `QCDX_REAL_MANAGERS`).
+
+### Changed
+
+- Every `pk dep` command works on every manager, not only Conan: `lock` and
+  `update` pin Conan's packages, `why` and `tree` read Conan's graph, and
+  `check` also checks each manager's entries, `vcpkg.json` and the presets'
+  toolchain.
+- The template's `conanfile.py` installs the packages on Conan only; pk warns
+  when a project's older one would install the other managers' packages too.
+- Cross builds, `pk verify`, `pk package` and `pk release` work with packages
+  on Conan, fetch, cpm or the system, and say which packages are in the way
+  when one comes from vcpkg, conda, spack or xrepo (PK301).
+- `pk full-clean --keep-deps` keeps `build/conda` and `build/spack` too, and
+  `pk eject` removes the `vcpkg.json` pk wrote.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added

@@ -80,8 +80,8 @@ KEYS = (
     Key("new.git", "create a git repository and first commit (on, off)", switch),
     Key("new.cxx-std", "C++ standard of new projects", one_of("17", "20", "23", "26")),
     Key("new.c-std", "C standard of new projects", one_of("99", "11", "17", "23")),
-    Key("new.deps", "package manager of new projects: conan, fetch, system or none",
-        one_of("conan", "fetch", "system", "none")),
+    Key("new.deps", "package manager of new projects: conan, vcpkg, fetch, cpm, xrepo, system, conda, spack "
+        "or none", one_of("conan", "vcpkg", "fetch", "cpm", "xrepo", "system", "conda", "spack", "none")),
     Key("new.tests", "test framework of new projects: catch2, gtest, doctest, boost or none",
         one_of("catch2", "gtest", "doctest", "boost", "none")),
     Key("build.toolchain", "compiler every build uses unless a project or flag says otherwise: gcc, clang, "
