@@ -274,7 +274,7 @@ pk config --help                  # every key and the values it takes
 | `new.git` | `on` or `off`; `pk new --git` / `--no-git` |
 | `new.cxx-std` | `pk new --cxx-std=` |
 | `new.c-std` | `pk new --c-std=` |
-| `new.deps` | `pk new --deps=`: `conan`, `fetch` or `system` |
+| `new.deps` | `pk new --deps=`: `conan`, `vcpkg`, `fetch`, `cpm`, `xrepo`, `system`, `conda`, `spack` or `none` |
 | `new.generator` | `pk new --generator=` |
 | `build.toolchain` | `pk build --toolchain=` for every project (a project's `PK_TOOLCHAIN` and the flag win) |
 | `new.tests` | `pk new --tests=`: `catch2`, `gtest`, `doctest`, `boost` or `none` |

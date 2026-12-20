@@ -49,7 +49,8 @@ def test_template_profiles_include_the_standards():
 # The native profile builds dependencies with the default profile's standard
 def test_template_native_sets_no_standard_of_its_own():
     native = read(ROOT / "template" / "profiles" / "native")
-    assert not re.search(r"^compiler\.(cppstd|cstd)", native, re.MULTILINE)
+    assert re.findall(r"^compiler\.(?:cppstd|cstd)=.*$", native, re.MULTILINE) == \
+        ["compiler.cppstd={{ detect_api.default_cppstd(compiler, version) }}"]
     assert native.index("include(default)") < native.index("include(standards)")
 
 

@@ -259,6 +259,22 @@ or what failed. 'pk dep help' lists its commands.""",
 'pk package' runs the package manager's packaging commands; the message says
 what is missing.""",
                    ("kit:PACKAGE.md",)),
+    "PK412": Entry("Conan and vcpkg both used", """\
+Conan and vcpkg each install packages through a CMake toolchain file of their
+own, and a build has one toolchain file. deps.json takes packages from both
+(a package's own "manager", or deps.json's default). Move one side's packages
+to the other ('pk dep set NAME --manager vcpkg'), or to a manager that needs
+no toolchain: fetch, cpm, xrepo, conda, spack or system. 'pk dep ls' shows
+where every package comes from.""",
+                   ("kit:PK_DEP.md#mixing-managers",)),
+    "PK413": Entry("a package manager can't use a deps.json entry", """\
+Each manager gets deps.json's packages in its own words: a conda MatchSpec, a
+Spack spec, vcpkg.json. Some Conan version ranges have no such words (two
+sets of conditions with '||', an upper bound Spack can't say), and a
+vcpkg.json pk did not write would be overwritten. The message says which
+package; give the manager's own spelling in the package's entry for it
+("conda": {"spec": ...}, "spack": {"spec": ...}).""",
+                   ("kit:PK_DEP.md#package-managers",)),
 
     # configure (CMake)
     "PK500": Entry("configure failed", """\
@@ -509,6 +525,8 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK409": "target_link_libraries() the system library to the package's target",
     "PK410": "{pk} dep help",
     "PK411": "{pk} help package",
+    "PK412": "{pk} dep set NAME --manager MANAGER    (one side's packages elsewhere)",
+    "PK413": "{pk} dep check    (every entry a manager can't use)",
     "PK500": "{pk} configure -v    (everything CMake prints)",
     "PK501": "{pk} doctor    (installs a compiler: the fix line there)",
     "PK502": "pip install -U cmake",

@@ -55,7 +55,7 @@ def test_new_with_fetch(pk, tmp_path):
 # pk new refuses a manager it doesn't know, before creating anything
 def test_new_refuses_unknown_manager(pk, tmp_path):
     code, out = pk("new", "rocket", "--no-git", "--deps=npm")
-    assert code == 1 and "--deps is one of conan, fetch, system" in out
+    assert code == 1 and "--deps is one of conan, vcpkg, fetch, cpm, xrepo, system, conda, spack" in out
     assert not (tmp_path / "rocket").exists()
 
 
@@ -91,8 +91,7 @@ def test_switch_warns_about_unknown_packages(pk, tmp_path):
 def test_conan_only_commands_refuse(pk, tmp_path):
     assert pk("new", "rocket", "--no-git", "--deps=fetch")[0] == 0
     project = tmp_path / "rocket"
-    for args in (("verify", "list"), ("package", "create"), ("dep", "add", "zlib/1.3"),
-                 ("build", "-x", "x86_64-mingw-w64")):
+    for args in (("verify", "list"), ("package", "create"), ("build", "-x", "x86_64-mingw-w64")):
         code, out = pk(*args, cwd=project)
         assert code == 2 and "PK301" in out and "pk dep switch conan" in out, (args, out)
 
@@ -194,3 +193,304 @@ def test_pk507_with_spaces():
             "    expected: '00ff'\n      actual: 'abcd'\n\n")
     found, _lines = readers.read("configure", "cmake", text, {"root": "."})
     assert found is not None and found.code == "PK507" and "abcd" in str(found.fixes)
+
+
+# Conan's versions and ranges, as each manager says them
+def test_versions_in_each_managers_words():
+    assert managers.conditions("1.2.3") == [("==", "1.2.3")]
+    assert managers.conditions("[>=3 <4]") == [(">=", "3"), ("<", "4")]
+    assert managers.conditions("[~1.2]") == [(">=", "1.2"), ("<", "1.3")]
+    assert managers.conditions("[^1.2.3]") == [(">=", "1.2.3"), ("<", "2")]
+    assert managers.conditions("[^0.2.3]") == [(">=", "0.2.3"), ("<", "0.3")]
+    assert managers.conditions("[*]") == []
+    assert managers.conditions("[>=1 <2 || >=3]") is None
+    assert managers.conditions("[>=1, include_prerelease]") is None
+
+    catch2 = {"ref": "catch2/[>=3 <4]"}
+    assert managers.conda_spec("catch2", catch2) == "catch2>=3,<4"
+    assert managers.conda_spec("fmt", {"ref": "fmt/11.0.2"}) == "fmt=11.0.2"
+    assert managers.conda_spec("sqlite3", {"ref": "sqlite3/[>=3]", "conda": {"package": "libsqlite"}}) == \
+        "libsqlite>=3"
+    assert managers.conda_spec("x", {"ref": "x/1", "conda": {"spec": ">=1,<2"}}) == "x >=1,<2"
+    assert managers.spack_spec("catch2", catch2) == "catch2@3:3"
+    assert managers.spack_spec("fmt", {"ref": "fmt/11.0.2"}) == "fmt@11.0.2"
+    assert managers.spack_spec("zlib", {"ref": "zlib/[>=1.3]"}) == "zlib@1.3:"
+    assert managers.spack_spec("gtest", {"ref": "gtest/1", "spack": {"spec": "googletest@1.17"}}) == \
+        "googletest@1.17"
+    with pytest.raises(managers.ManagerError, match="Spack can't use the range"):
+        managers.spack_spec("zlib", {"ref": "zlib/[>=1.3 <1.4]"})
+    with pytest.raises(managers.ManagerError, match="conda can't use the range"):
+        managers.conda_spec("zlib", {"ref": "zlib/[>=1 || >=3]"})
+    assert managers.vcpkg_minimum(catch2) == "3"
+    assert managers.vcpkg_minimum({"ref": "x/[<4]"}) == ""
+
+
+def mixed():
+    return {"schema": 1, "manager": "fetch", "vcpkg": {"baseline": "a" * 40}, "packages": {
+        "catch2": {"ref": "catch2/[>=3 <4]", "kind": "test", "manager": "vcpkg",
+                   "cmake": {"package": "Catch2", "targets": ["Catch2::Catch2WithMain"]}},
+        "sqlite3": {"ref": "sqlite3/3.46.0", "manager": "vcpkg", "vcpkg": {"features": ["fts5"]},
+                    "cmake": {"package": "unofficial-sqlite3", "targets": ["unofficial::sqlite3::sqlite3"]}},
+        "zlib": {"ref": "zlib/[>=1.3 <2]", "cmake": {"package": "ZLIB", "targets": ["ZLIB::ZLIB"]}},
+        "cmake": {"ref": "cmake/[>=3.30 <5]", "kind": "tool"},
+    }}
+
+
+# Every package's manager; tools only count on Conan; conan and vcpkg don't mix
+def test_plan():
+    plan = managers.Plan(mixed())
+    assert plan.of == {"catch2": "vcpkg", "sqlite3": "vcpkg", "zlib": "fetch"}
+    assert plan.managers == ["vcpkg", "fetch"] and plan.toolchain == "vcpkg"
+    assert plan.label() == "vcpkg (catch2, sqlite3) + fetch"
+    data = mixed()
+    data["packages"]["zlib"]["manager"] = "conan"
+    with pytest.raises(managers.ManagerError, match="conan: zlib; vcpkg: catch2, sqlite3"):
+        managers.Plan(data).toolchain
+    assert managers.Plan({"schema": 1, "packages": {}}).toolchain == "conan"
+    assert managers.Plan({"schema": 1, "manager": "system", "packages": {}}).toolchain == ""
+
+
+# vcpkg.json: ports, features, test packages in the 'tests' feature, minimums with a baseline
+def test_vcpkg_manifest():
+    manifest = managers.vcpkg_manifest(mixed())
+    assert manifest == {
+        "$comment": managers.VCPKG_COMMENT,
+        "builtin-baseline": "a" * 40,
+        "dependencies": [{"name": "sqlite3", "features": ["fts5"], "version>=": "3.46.0"}],
+        "features": {"tests": {"description": "the packages the tests use",
+                               "dependencies": [{"name": "catch2", "version>=": "3"}]}},
+    }
+    data = mixed()
+    del data["vcpkg"]
+    assert managers.vcpkg_manifest(data)["dependencies"] == [{"name": "sqlite3", "features": ["fts5"]}]
+    data["manager"] = "conan"
+    for entry in data["packages"].values():
+        entry.pop("manager", None)
+    assert managers.vcpkg_manifest(data) is None
+
+
+# The presets' toolchain: Conan's, vcpkg's or none, either way round, CRLF kept
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_presets_toolchains(tmp_path, newline):
+    presets = tmp_path / "CMakePresets.json"
+    original = read(ROOT / "template" / "CMakePresets.json").replace("\n", newline)
+    presets.write_bytes(original.encode())
+    assert managers.presets_toolchain(str(presets)) == "conan"
+    assert managers.set_presets(str(presets), toolchain="vcpkg")
+    text = presets.read_bytes().decode()
+    assert text.count("$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake") == 4
+    assert text.count("conan_toolchain.cmake") == 16
+    assert managers.presets_toolchain(str(presets)) == "vcpkg"
+    assert "\n" not in text.replace("\r\n", "") if newline == "\r\n" else "\r" not in text
+    assert managers.set_presets(str(presets), toolchain="")
+    assert managers.presets_toolchain(str(presets)) == ""
+    assert managers.set_presets(str(presets), toolchain="conan")
+    assert presets.read_bytes().decode() == original
+
+
+# Switching to vcpkg writes vcpkg.json and vcpkg's toolchain; back to Conan removes both
+def test_switch_to_vcpkg_and_back(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git")[0] == 0
+    project = tmp_path / "rocket"
+    presets = read(project / "CMakePresets.json")
+    code, out = pk("dep", "switch", "vcpkg", cwd=project)
+    assert code == 0, out
+    assert json.loads(read(project / "vcpkg.json"))["features"]["tests"]["dependencies"] == ["catch2"]
+    assert managers.presets_toolchain(str(project / "CMakePresets.json")) == "vcpkg"
+    code, out = pk("dep", "check", cwd=project)
+    assert "package managers" in out and "vcpkg.json" not in out.split("package managers")[1].split("note")[0] \
+        or code == 0, out
+    code, out = pk("dep", "switch", "conan", cwd=project)
+    assert code == 0, out
+    assert not (project / "vcpkg.json").exists()
+    assert read(project / "CMakePresets.json") == presets
+
+
+# cpm and spack get the entries QCDX knows; a package nothing knows is named
+def test_switch_fills_known_entries(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--tests=gtest")[0] == 0
+    project = tmp_path / "rocket"
+    assert pk("dep", "switch", "cpm", cwd=project)[0] == 0
+    assert deps(project)["packages"]["gtest"]["cpm"] == {"source": "gh:google/googletest@1.17.0"}
+    assert pk("dep", "switch", "spack", cwd=project)[0] == 0
+    assert deps(project)["packages"]["gtest"]["spack"] == {"spec": "googletest@1.17"}
+    assert managers.presets_toolchain(str(project / "CMakePresets.json")) == ""
+
+
+# A hand edit that puts packages on vcpkg: 'pk dep switch' alone follows it
+def test_switch_without_manager_follows_deps_json(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=fetch")[0] == 0
+    project = tmp_path / "rocket"
+    data = deps(project)
+    data["packages"]["catch2"]["manager"] = "vcpkg"
+    (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    code, out = pk("dep", "check", cwd=project)
+    assert code == 1 and "native presets have no toolchain" in out and "vcpkg.json is missing" in out, out
+    code, out = pk("build", cwd=project)
+    assert code != 0 and "PK204" in out and "pk dep switch" in out, out
+    code, out = pk("dep", "switch", cwd=project)
+    assert code == 0 and "follow deps.json now" in out, out
+    assert (project / "vcpkg.json").is_file()
+    assert managers.presets_toolchain(str(project / "CMakePresets.json")) == "vcpkg"
+
+
+# Conan and vcpkg in one deps.json: PK412, naming the packages on each
+def test_conan_and_vcpkg_refuse(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git")[0] == 0
+    project = tmp_path / "rocket"
+    data = deps(project)
+    data["packages"]["catch2"]["manager"] = "vcpkg"
+    (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    code, out = pk("build", cwd=project)
+    assert code != 0 and "PK412" in out and "conan: cmake; vcpkg: catch2" in out, out
+    code, out = pk("dep", "switch", cwd=project)
+    assert code == 2 and "PK412" in out, out
+
+
+# pk dep add/set/ls/rm on other managers, with no Conan anywhere
+def test_dep_commands_without_conan(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=fetch")[0] == 0
+    project = tmp_path / "rocket"
+    code, out = pk("dep", "add", "fmt/11.0.2", "--manager", "cpm", cwd=project)
+    assert code == 1 and "give --cmake-package and --target" in out, out
+    code, out = pk("dep", "add", "fmt/11.0.2", "--manager", "cpm", "--cmake-package", "fmt",
+                   "--target", "fmt::fmt", cwd=project)
+    assert code == 1 and "--entry source=gh:OWNER/REPO@VERSION" in out, out
+    code, out = pk("dep", "add", "fmt/11.0.2", "--manager", "cpm", "--entry", "source=gh:fmtlib/fmt@11.0.2",
+                   "--entry", "options=FMT_DOC OFF,FMT_TEST OFF", "--cmake-package", "fmt", "--target", "fmt::fmt",
+                   cwd=project)
+    assert code == 0, out
+    fmt = deps(project)["packages"]["fmt"]
+    assert fmt["manager"] == "cpm" and fmt["cpm"] == {"source": "gh:fmtlib/fmt@11.0.2",
+                                                     "options": ["FMT_DOC OFF", "FMT_TEST OFF"]}
+    code, out = pk("dep", "ls", cwd=project)
+    assert code == 0 and "FROM" in out and "gh:fmtlib/fmt@11.0.2" in out and "v3.8.1" in out, out
+    assert "conan.lock" not in out, out
+    code, out = pk("dep", "set", "fmt", "--manager", "conda", cwd=project)
+    assert code == 0, out
+    fmt = deps(project)["packages"]["fmt"]
+    assert fmt["manager"] == "conda" and "cpm" in fmt
+    code, out = pk("dep", "set", "fmt", "--manager", "default", "--entry", "git=https://example.com/fmt.git",
+                   "--entry", "tag=11.0.2", cwd=project)
+    assert code == 0, out
+    assert "manager" not in deps(project)["packages"]["fmt"]
+    assert deps(project)["packages"]["fmt"]["fetch"] == {"git": "https://example.com/fmt.git", "tag": "11.0.2"}
+    for args in (("lock",), ("update",)):
+        code, out = pk("dep", *args, cwd=project)
+        assert code == 0 and "no package is on Conan" in out, (args, out)
+    code, out = pk("dep", "why", "fmt", cwd=project)
+    assert code == 1 and "read Conan's graph" in out, out
+    code, out = pk("dep", "rm", "fmt", cwd=project)
+    assert code == 0 and "fmt" not in deps(project)["packages"], out
+
+
+# deps.json's own checks for the managers' entries and settings
+def test_manifest_validation(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=fetch")[0] == 0
+    project = tmp_path / "rocket"
+    data = deps(project)
+    data["vcpkg"] = {"baseline": "nope"}
+    data["conda"] = {"channels": "conda-forge"}
+    data["packages"]["catch2"]["cpm"] = {"source": 3, "nope": "x"}
+    data["packages"]["catch2"]["manager"] = "npm"
+    data["packages"]["cmake"]["manager"] = "fetch"
+    (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    code, out = pk("dep", "check", cwd=project)
+    assert code == 1, out
+    for text in ("'vcpkg.baseline' is a commit", "'conda.channels' must be a list", "unknown cpm key 'nope'",
+                 "'cpm.source' must be a string", "'manager' must be one of", "tool packages run from Conan"):
+        assert text in out, (text, out)
+
+
+# verify, package and release build inside Conan: packages from vcpkg/conda/spack/xrepo can't go
+def test_verify_refuses_other_managers(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git")[0] == 0
+    project = tmp_path / "rocket"
+    data = deps(project)
+    data["packages"]["catch2"]["manager"] = "conda"
+    (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    code, out = pk("verify", "list", cwd=project)
+    assert code == 2 and "PK301" in out and "catch2 (conda)" in out, out
+    code, out = pk("build", "-x", "x86_64-mingw-w64", cwd=project)
+    assert code == 2 and "PK301" in out and "catch2 (conda)" in out, out
+
+
+# An old conanfile.py installs every package with Conan: pk warns
+def test_old_conanfile_is_noticed(tmp_path):
+    (tmp_path / "conanfile.py").write_text("def _pk_deps(self):\n  return data.get('packages', {})\n")
+    assert not managers.conanfile_filters(str(tmp_path))
+    shutil.copy(ROOT / "template" / "conanfile.py", tmp_path / "conanfile.py")
+    assert managers.conanfile_filters(str(tmp_path))
+
+
+# The template's conanfile asks Conan for the packages on Conan only
+def test_template_conanfile_filters():
+    text = read(ROOT / "template" / "conanfile.py")
+    namespace = {}
+    start = text.index("  def _pk_deps(self):")
+    end = text.index("  def requirements(self):")
+    body = "\n".join(line[2:] for line in text[start:end].splitlines())
+    exec("from json import load as json_load\nfrom os import path\n" + body, namespace)
+
+    class Recipe:
+        recipe_folder = ""
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as folder:
+        data = mixed()
+        data["manager"] = "conan"
+        (__import__("pathlib").Path(folder) / "deps.json").write_text(json.dumps(data))
+        Recipe.recipe_folder = folder
+        assert sorted(namespace["_pk_deps"](Recipe())) == ["cmake", "zlib"]
+
+
+# A project on Conan with no package at all still gets Conan's install: the
+# presets' toolchain comes from it (pk adopt --deps=conan makes one)
+@pytest.mark.slow
+@requires_cmake
+@requires_ninja
+@pytest.mark.skipif(shutil.which("conan") is None, reason="needs conan")
+def test_conan_with_no_packages(pk, tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
+    subprocess.run(["conan", "profile", "detect", "--force"], capture_output=True, check=True)
+    assert pk("new", "rocket", "--no-git", "--tests=none")[0] == 0
+    project = tmp_path / "rocket"
+    data = deps(project)
+    data["packages"] = {}
+    (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    (project / "conan.lock").unlink()
+    code, out = pk("build", cwd=project)
+    assert code == 0 and "deps Debug (native)" in out, out
+    assert (project / "build" / "Debug" / "generators" / "conan_toolchain.cmake").is_file()
+
+
+# On Windows 'conan profile detect' picks Visual Studio, and MSYS2's gcc and
+# clang can't take that default profile's runtime settings
+@pytest.mark.skipif(shutil.which("conan") is None or shutil.which("gcc") is None, reason="needs conan and gcc")
+def test_native_profile_over_msvc_default(tmp_path, monkeypatch):
+    import subprocess
+
+    home = tmp_path / "conan-home"
+    (home / "profiles").mkdir(parents=True)
+    (home / "profiles" / "default").write_text("[settings]\narch=x86_64\nbuild_type=Release\nos=Windows\n"
+                                               "compiler=msvc\ncompiler.version=194\ncompiler.cppstd=14\n"
+                                               "compiler.runtime=dynamic\ncompiler.runtime_type=Release\n",
+                                               encoding="utf-8")
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    shutil.copy(ROOT / "template" / "profiles" / "standards", profiles)
+    native = read(ROOT / "template" / "profiles" / "native")
+    assert 'platform.system() == "Windows"' in native
+    (profiles / "native").write_text(native.replace('platform.system() == "Windows"', "True"), encoding="utf-8")
+    monkeypatch.setenv("CONAN_HOME", str(home))
+    for msystem, libcxx in (("UCRT64", "libstdc++11"), ("CLANG64", "libc++")):
+        if msystem == "CLANG64" and shutil.which("clang") is None:
+            continue
+        monkeypatch.setenv("MSYSTEM", msystem)
+        done = subprocess.run(["conan", "profile", "show", "-pr:a", str(profiles / "native")],
+                              capture_output=True, text=True)
+        host = done.stdout.split("Build profile")[0]
+        assert done.returncode == 0, done.stderr
+        assert "os=Windows" in host and f"compiler.libcxx={libcxx}" in host and "runtime" not in host, host

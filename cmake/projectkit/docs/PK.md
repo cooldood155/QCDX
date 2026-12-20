@@ -231,8 +231,9 @@ Conan Center has prebuilt binaries for those, and Conan only checks plain
 `compiler.cstd` against the compiler, so GCC 13 builds a C23 project
 (CMake passes `-std=c2x`).
 
-On the `fetch` and `system` package managers there is no Conan toolchain, and
-`pk_project_setup()`'s standards are the ones CMake uses.
+When no package is on Conan there is no Conan toolchain, and
+`pk_project_setup()`'s standards are the ones CMake uses (vcpkg, CPM, xrepo,
+conda and Spack build their packages with their own settings).
 
 A project made with QCDX 0.3.x or older has no `profiles/standards`: its
 profiles set the standards themselves, for the dependencies too. `pk std` shows them, and

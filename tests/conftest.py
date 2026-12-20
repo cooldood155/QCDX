@@ -16,7 +16,9 @@ def pk(tmp_path, monkeypatch):
 
     def run(*args, cwd=None):
         env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), GIT_CONFIG_GLOBAL=str(tmp_path / "gitconfig"),
-                   PK_HOME=str(tmp_path / "pk-home"))
+                   PK_HOME=str(tmp_path / "pk-home"),
+                   # no network for vcpkg's baseline unless a test asks ('' finds one)
+                   PK_VCPKG_BASELINE=os.environ.get("PK_VCPKG_BASELINE", "none"))
         result = subprocess.run([sys.executable, "-m", "qcdx", *args], cwd=str(cwd or tmp_path), env=env,
                                 capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr

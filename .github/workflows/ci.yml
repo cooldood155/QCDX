@@ -90,6 +90,41 @@ jobs:
       - run: python -m pip install --disable-pip-version-check pytest pytest-xdist
       - run: python -m pytest -q -n auto
 
+  # The package managers pk drives: each one gives fmt to a project made using
+  # 'pk new', which builds and runs (tests/test_managers_real.py). vcpkg and
+  # conda are the runners' (VCPKG_INSTALLATION_ROOT, CONDA).
+  managers:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: manager ${{ matrix.manager }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        manager: [vcpkg, cpm, conda, xrepo, spack]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --disable-pip-version-check pytest "cmake>=3.30" ninja
+      - name: xmake
+        if: matrix.manager == 'xrepo'
+        uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a # v1.2.5
+        with:
+          xmake-version: latest
+      - name: Spack
+        if: matrix.manager == 'spack'
+        run: |
+          git clone --depth=2 --branch v1.2.3 https://github.com/spack/spack.git "$HOME/spack"
+          echo "$HOME/spack/bin" >> "$GITHUB_PATH"
+      - run: python -m pytest -q -rs tests/test_managers_real.py
+        env:
+          QCDX_REAL_MANAGERS: ${{ matrix.manager }}
+
   dist:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -314,7 +349,7 @@ jobs:
   # The one check main's ruleset requires: every job passed, or was skipped
   # because the pull request changed nothing it tests.
   ci-gate:
-    needs: [changes, pytest, dist, smoke, kit-packages]
+    needs: [changes, pytest, managers, dist, smoke, kit-packages]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

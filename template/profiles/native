@@ -10,11 +10,17 @@
 #   conan install . -pr:a profiles/native -s build_type=Release --build=missing
 #   cmake --workflow --preset native-release
 
-include(default)
-include(standards)
-
 {% set msystem = os.getenv("MSYSTEM", "") %}
 {% set wanted = os.getenv("PK_CC", "") %}
+{# On Windows the default profile is usually Visual Studio's ('conan profile
+   detect' finds it before gcc), and MSYS2's compilers can't take its runtime
+   settings: there this profile is the whole compiler #}
+{% set windows = platform.system() == "Windows" %}
+{% if not windows %}
+include(default)
+{% endif %}
+include(standards)
+
 {% if wanted and os.getenv("PK_CC_KIND", "") == "clang" %}
 {%   set compiler, version, compiler_exe = detect_api.detect_clang_compiler(wanted) %}
 {% elif wanted %}
@@ -28,8 +34,21 @@ include(standards)
 {% endif %}
 
 [settings]
+{% if windows %}
+os=Windows
+arch={{ detect_api.detect_arch() }}
+build_type=Release
+{% endif %}
 compiler={{ compiler }}
 compiler.version={{ detect_api.default_compiler_version(compiler, version) }}
+{% if windows %}
+compiler.cppstd={{ detect_api.default_cppstd(compiler, version) }}
+{% endif %}
+{% if windows and compiler == "msvc" %}
+compiler.runtime=dynamic
+{% elif windows %}
+compiler.libcxx={{ "libc++" if compiler == "clang" and msystem.startswith("CLANG") else "libstdc++11" }}
+{% endif %}
 
 [conf]
 tools.cmake.cmaketoolchain:generator=Ninja

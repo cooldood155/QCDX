@@ -95,7 +95,11 @@ class QcdxRecipe(ConanFile):
       raise ValueError("deps.json: unsupported schema {!r}".format(
         data.get("schema")))
 
-    return data.get("packages", {})
+    # Conan installs the packages on Conan: a package's own "manager", else
+    # deps.json's. The others come from their own managers.
+    default = data.get("manager", "conan")
+    return {name: dep for name, dep in data.get("packages", {}).items()
+            if dep.get("manager", default) == "conan"}
 
   def requirements(self):
     for name, dep in self._pk_deps().items():

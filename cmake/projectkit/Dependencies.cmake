@@ -1,12 +1,19 @@
 include_guard(GLOBAL)
 
 # deps.json is the source for third-party packages. Its "manager" says where
-# they come from:
+# they come from, and a package's own "manager" overrides it for that package:
 #
 #   conan   (default) Conan installs them first, conanfile.py reads deps.json
+#   vcpkg   vcpkg's toolchain installs them (vcpkg.json, which pk writes)
 #   fetch   this module downloads each one's source while configuring
 #           (FetchContent), from the package's "fetch" entry
+#   cpm     CPM.cmake downloads each one's source, from its "cpm" entry
+#   xrepo   xrepo.cmake installs each one with xmake's xrepo
 #   system  find_package() finds what the system has; nothing is downloaded
+#   conda   find_package() finds them in the conda environment pk made
+#           (build/conda), PK_CONDA_PREFIX or the active one (CONDA_PREFIX)
+#   spack   find_package() finds them in the Spack view pk made
+#           (build/spack/view) or PK_SPACK_VIEW
 #
 # This module reads it (what to find and link), and 'pk dep' edits it.
 #
@@ -23,7 +30,12 @@ include_guard(GLOBAL)
 # Schema and rules documented at: cmake/projectkit/docs/PK_DEP.md.
 
 set(PK_DEPS_KINDS requires test tool)
-set(PK_DEPS_MANAGERS conan fetch system)
+set(PK_DEPS_MANAGERS conan vcpkg fetch cpm xrepo system conda spack)
+# The CPM.cmake and xrepo.cmake the cpm and xrepo managers use: a git tag and
+# a commit, fetched once into the fetch cache. PK_CPM_FILE and
+# PK_XREPO_CMAKE_FILE (cache variable or environment) use another file.
+set(PK_CPM_TAG v0.43.2)
+set(PK_XREPO_CMAKE_COMMIT e9577778eea020a59a9ececca04958ef905199cc)
 
 function(_pk_json_quote OUT_VAR value)
   string(REPLACE "\\" "\\\\" value "${value}")
@@ -138,6 +150,12 @@ function(_pk_deps_load)
         _pk_deps_fail("${name}" "'kind' is '${kind}', expected one of: ${kinds}.")
       endif()
 
+      _pk_json_get(pkg_manager "${json}" "${manager}" packages "${name}" manager)
+      if(NOT pkg_manager IN_LIST PK_DEPS_MANAGERS)
+        string(JOIN ", " managers ${PK_DEPS_MANAGERS})
+        _pk_deps_fail("${name}" "'manager' is '${pkg_manager}', expected one of: ${managers}.")
+      endif()
+
       string(JSON cmake_type ERROR_VARIABLE err TYPE "${json}" packages "${name}" cmake)
       if(err)
         set(cmake_type "NULL")
@@ -187,7 +205,7 @@ function(_pk_deps_load)
       _pk_json_get(fetch_url "${json}" "" packages "${name}" fetch url)
       _pk_json_get(fetch_sha256 "${json}" "" packages "${name}" fetch sha256)
       _pk_json_get(fetch_module_path "${json}" "" packages "${name}" fetch module_path)
-      if(manager STREQUAL "fetch" AND NOT kind STREQUAL "tool" AND NOT pkg STREQUAL "")
+      if(pkg_manager STREQUAL "fetch" AND NOT kind STREQUAL "tool" AND NOT pkg STREQUAL "")
         if(fetch_git STREQUAL "" AND fetch_url STREQUAL "")
           _pk_deps_fail("${name}" "the fetch manager needs a 'fetch' entry: "
             "{\"git\": URL, \"tag\": TAG} or {\"url\": URL, \"sha256\": HASH} "
@@ -205,6 +223,55 @@ function(_pk_deps_load)
       pk_set_state(DEPS_${name}_FETCH_URL "${fetch_url}")
       pk_set_state(DEPS_${name}_FETCH_SHA256 "${fetch_sha256}")
       pk_set_state(DEPS_${name}_FETCH_MODULE_PATH "${fetch_module_path}")
+
+      set(cpm_fields source git tag url sha256 version source_subdir module_path)
+      foreach(field IN LISTS cpm_fields)
+        _pk_json_get(cpm_${field} "${json}" "" packages "${name}" cpm ${field})
+      endforeach()
+      _pk_json_array(cpm_options "${json}" packages "${name}" cpm options)
+      if(pkg_manager STREQUAL "cpm" AND NOT kind STREQUAL "tool" AND NOT pkg STREQUAL "")
+        if(cpm_source STREQUAL "" AND cpm_git STREQUAL "" AND cpm_url STREQUAL "")
+          _pk_deps_fail("${name}" "the cpm manager needs a 'cpm' entry: "
+            "{\"source\": \"gh:OWNER/REPO@VERSION\"}, {\"git\": URL, \"tag\": TAG} or "
+            "{\"url\": URL, \"sha256\": HASH} ('pk dep switch cpm' fills in the ones QCDX knows).")
+        endif()
+        if(NOT cpm_source STREQUAL "" AND NOT cpm_source MATCHES "[@#]")
+          _pk_deps_fail("${name}" "'cpm' 'source' needs a version or a tag to pin it: "
+            "gh:OWNER/REPO@VERSION or gh:OWNER/REPO#TAG (an archive is {\"url\": URL, \"sha256\": HASH}).")
+        endif()
+        if(NOT cpm_git STREQUAL "" AND cpm_tag STREQUAL "")
+          _pk_deps_fail("${name}" "'cpm' with 'git' needs a 'tag' (or a commit) to pin it.")
+        endif()
+        if(NOT cpm_url STREQUAL "" AND NOT cpm_sha256 MATCHES "^[0-9a-fA-F]+$")
+          _pk_deps_fail("${name}" "'cpm' with 'url' needs its 'sha256' to pin it.")
+        endif()
+      endif()
+      foreach(field IN LISTS cpm_fields)
+        string(TOUPPER "${field}" upper)
+        pk_set_state(DEPS_${name}_CPM_${upper} "${cpm_${field}}")
+      endforeach()
+      pk_set_state(DEPS_${name}_CPM_OPTIONS "${cpm_options}")
+
+      _pk_json_get(xrepo_package "${json}" "${name}" packages "${name}" xrepo package)
+      _pk_json_get(xrepo_version "${json}" "" packages "${name}" xrepo version)
+      _pk_json_get(xrepo_configs "${json}" "" packages "${name}" xrepo configs)
+      if(xrepo_version STREQUAL "")
+        string(LENGTH "${name}/" skip)
+        string(SUBSTRING "${ref}" ${skip} -1 xrepo_version)
+        if(xrepo_version MATCHES "^\\[(.*)\\]$")
+          string(STRIP "${CMAKE_MATCH_1}" xrepo_version)
+        endif()
+        if(xrepo_version STREQUAL "*")
+          set(xrepo_version "")
+        endif()
+      endif()
+      set(xrepo_spec "${xrepo_package}")
+      if(NOT xrepo_version STREQUAL "")
+        string(APPEND xrepo_spec " ${xrepo_version}")
+      endif()
+      pk_set_state(DEPS_${name}_XREPO_SPEC "${xrepo_spec}")
+      pk_set_state(DEPS_${name}_XREPO_CONFIGS "${xrepo_configs}")
+      pk_set_state(DEPS_${name}_MANAGER "${pkg_manager}")
 
       pk_set_state(DEPS_${name}_REF "${ref}")
       pk_set_state(DEPS_${name}_KIND "${kind}")
@@ -317,6 +384,214 @@ function(_pk_deps_fetch name pkg)
   endif()
 endfunction()
 
+# Clones a pinned git ref once into the fetch cache (a lock keeps two
+# configures from filling it at once); OUT_VAR is the folder.
+function(_pk_git_cached OUT_VAR key url ref)
+  _pk_fetch_cache(cache_root)
+  if(cache_root STREQUAL "")
+    set(cache_root "${CMAKE_BINARY_DIR}/_pk")
+  endif()
+  string(MAKE_C_IDENTIFIER "${key}" key)
+  set(folder "${cache_root}/${key}")
+  file(MAKE_DIRECTORY "${cache_root}")
+  file(LOCK "${cache_root}/${key}.lock" GUARD FUNCTION TIMEOUT 900)
+  if(NOT EXISTS "${folder}/.pk-fetched")
+    find_package(Git QUIET)
+    if(NOT GIT_EXECUTABLE)
+      message(FATAL_ERROR "${url} is fetched with git, and git is not on PATH: install git.")
+    endif()
+    file(REMOVE_RECURSE "${folder}")
+    file(MAKE_DIRECTORY "${folder}")
+    foreach(step IN ITEMS "init;--quiet" "remote;add;origin;${url}" "fetch;--quiet;--depth=1;origin;${ref}"
+                          "-c;advice.detachedHead=false;checkout;--quiet;FETCH_HEAD")
+      execute_process(COMMAND "${GIT_EXECUTABLE}" ${step} WORKING_DIRECTORY "${folder}"
+        RESULT_VARIABLE failed OUTPUT_VARIABLE said ERROR_VARIABLE said)
+      if(failed)
+        file(REMOVE_RECURSE "${folder}")
+        message(FATAL_ERROR "could not fetch ${url} at ${ref} (git ${step}):\n${said}")
+      endif()
+    endforeach()
+    file(TOUCH "${folder}/.pk-fetched")
+  endif()
+  set(${OUT_VAR} "${folder}" PARENT_SCOPE)
+endfunction()
+
+# The file a cache variable or environment variable names, '' when neither does.
+function(_pk_file_override OUT_VAR variable)
+  if(DEFINED ${variable} AND NOT "${${variable}}" STREQUAL "")
+    set(file "${${variable}}")
+  elseif(DEFINED ENV{${variable}} AND NOT "$ENV{${variable}}" STREQUAL "")
+    set(file "$ENV{${variable}}")
+  else()
+    set(${OUT_VAR} "" PARENT_SCOPE)
+    return()
+  endif()
+  if(NOT EXISTS "${file}")
+    message(FATAL_ERROR "${variable} is '${file}', and there is no such file.")
+  endif()
+  set(${OUT_VAR} "${file}" PARENT_SCOPE)
+endfunction()
+
+# CPM.cmake, once: PK_CPM_FILE, else PK_CPM_TAG of CPM.cmake from the fetch
+# cache. Its sources go to the fetch cache too (CPM_SOURCE_CACHE), unless
+# CPM_SOURCE_CACHE says otherwise.
+function(_pk_cpm_include)
+  if(COMMAND CPMAddPackage)
+    return()
+  endif()
+  _pk_file_override(file PK_CPM_FILE)
+  if(file STREQUAL "")
+    _pk_git_cached(folder "cpm-cmake-${PK_CPM_TAG}" "https://github.com/cpm-cmake/CPM.cmake.git" "${PK_CPM_TAG}")
+    set(file "${folder}/cmake/CPM.cmake")
+    string(REGEX REPLACE "^v" "" EXTRACTED_CPM_VERSION "${PK_CPM_TAG}")
+  endif()
+  _pk_fetch_cache(cache_root)
+  if(NOT DEFINED CPM_SOURCE_CACHE AND NOT DEFINED ENV{CPM_SOURCE_CACHE} AND NOT cache_root STREQUAL "")
+    set(CPM_SOURCE_CACHE "${cache_root}/cpm" CACHE PATH "Where CPM.cmake keeps the sources it downloads")
+  endif()
+  include("${file}")
+endfunction()
+
+# The cpm manager: CPMAddPackage() with the package's "cpm" entry, named after
+# its CMake package, so the find_package() after it finds what CPM added.
+function(_pk_deps_cpm name pkg)
+  _pk_cpm_include()
+  foreach(field IN ITEMS SOURCE GIT TAG URL SHA256 VERSION SOURCE_SUBDIR MODULE_PATH OPTIONS)
+    pk_get_state(DEPS_${name}_CPM_${field} ${field})
+  endforeach()
+  if(NOT SOURCE STREQUAL "")
+    set(args URI "${SOURCE}" NAME "${pkg}")
+  else()
+    set(args NAME "${pkg}" EXCLUDE_FROM_ALL YES SYSTEM YES)
+    if(NOT GIT STREQUAL "")
+      list(APPEND args GIT_REPOSITORY "${GIT}" GIT_TAG "${TAG}")
+    else()
+      list(APPEND args URL "${URL}" URL_HASH "SHA256=${SHA256}")
+    endif()
+  endif()
+  if(NOT VERSION STREQUAL "")
+    list(APPEND args VERSION "${VERSION}")
+  endif()
+  if(NOT SOURCE_SUBDIR STREQUAL "")
+    list(APPEND args SOURCE_SUBDIR "${SOURCE_SUBDIR}")
+  endif()
+  if(OPTIONS)
+    list(APPEND args OPTIONS ${OPTIONS})
+  endif()
+  CPMAddPackage(${args})
+  if(NOT MODULE_PATH STREQUAL "")
+    list(APPEND CMAKE_MODULE_PATH "${${pkg}_SOURCE_DIR}/${MODULE_PATH}")
+    set(CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH}" PARENT_SCOPE)
+  endif()
+endfunction()
+
+# xrepo.cmake, once: PK_XREPO_CMAKE_FILE, else PK_XREPO_CMAKE_COMMIT of it from
+# the fetch cache. xmake is never downloaded behind your back
+# (XREPO_BOOTSTRAP_XMAKE is OFF unless you turn it on). The variables
+# xrepo_package() reads from its caller are kept and handed to every caller.
+function(_pk_xrepo_include)
+  if(NOT COMMAND xrepo_package)
+    find_program(XMAKE_CMD xmake)
+    if(NOT XMAKE_CMD AND NOT XREPO_BOOTSTRAP_XMAKE)
+      message(FATAL_ERROR "packages on xrepo need xmake, and it is not on PATH: install it "
+        "(https://xmake.io), or give it with -DXMAKE_CMD=/path/to/xmake.")
+    endif()
+    if(NOT DEFINED CACHE{XREPO_BOOTSTRAP_XMAKE})
+      set(XREPO_BOOTSTRAP_XMAKE OFF CACHE BOOL "Bootstrap Xmake automatically")
+    endif()
+    _pk_file_override(file PK_XREPO_CMAKE_FILE)
+    if(file STREQUAL "")
+      string(SUBSTRING "${PK_XREPO_CMAKE_COMMIT}" 0 12 short)
+      _pk_git_cached(folder "xrepo-cmake-${short}" "https://github.com/xmake-io/xrepo-cmake.git"
+        "${PK_XREPO_CMAKE_COMMIT}")
+      set(file "${folder}/xrepo.cmake")
+    endif()
+    include("${file}")
+    pk_set_state(DEPS_XREPO_CMD "${XREPO_CMD}")
+    pk_set_state(DEPS_XREPO_TOOLCHAIN "${XREPO_TOOLCHAIN}")
+  endif()
+  pk_get_state(DEPS_XREPO_CMD cmd)
+  pk_get_state(DEPS_XREPO_TOOLCHAIN toolchain)
+  set(XREPO_CMD "${cmd}" PARENT_SCOPE)
+  set(XREPO_TOOLCHAIN "${toolchain}" PARENT_SCOPE)
+endfunction()
+
+# The xrepo manager: xrepo_package() installs the package (and what it needs),
+# in the build type's mode, and puts it on CMAKE_PREFIX_PATH.
+function(_pk_deps_xrepo name)
+  _pk_xrepo_include()
+  pk_get_state(DEPS_${name}_XREPO_SPEC spec)
+  pk_get_state(DEPS_${name}_XREPO_CONFIGS configs)
+  set(args "${spec}" DEPS)
+  if(NOT configs STREQUAL "")
+    list(APPEND args CONFIGS "${configs}")
+  endif()
+  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    list(APPEND args MODE debug)
+  else()
+    list(APPEND args MODE release)
+  endif()
+  xrepo_package(${args})
+  set(CMAKE_PREFIX_PATH "${CMAKE_PREFIX_PATH}" PARENT_SCOPE)
+endfunction()
+
+# The vcpkg manager: the toolchain installed the packages before project();
+# this only says what is missing when it didn't.
+function(_pk_deps_vcpkg_check name)
+  if(NOT VCPKG_TOOLCHAIN)
+    message(FATAL_ERROR "'${name}' is on vcpkg, and CMake was configured without vcpkg's toolchain: "
+      "configure with -DCMAKE_TOOLCHAIN_FILE=<vcpkg root>/scripts/buildsystems/vcpkg.cmake ('pk build' "
+      "does, and so do the presets when VCPKG_ROOT is set).")
+  endif()
+  pk_get_state(DEPS_${name}_KIND kind)
+  if(kind STREQUAL "test" AND NOT "tests" IN_LIST VCPKG_MANIFEST_FEATURES)
+    message(FATAL_ERROR "'${name}' is a test package on vcpkg, in vcpkg.json's \"tests\" feature, and this "
+      "configure didn't ask for it: configure with -DVCPKG_MANIFEST_FEATURES=tests ('pk build' does when "
+      "the tests are on).")
+  endif()
+endfunction()
+
+# The conda and spack managers: the prefixes find_package() searches, from the
+# environment pk made under build/, or the one the variables name.
+function(_pk_deps_prefix name manager OUT_VAR)
+  pk_get_state(DEPS_MANIFEST manifest)
+  get_filename_component(root "${manifest}" DIRECTORY)
+  if(manager STREQUAL "conda")
+    if(DEFINED PK_CONDA_PREFIX AND NOT PK_CONDA_PREFIX STREQUAL "")
+      set(prefix "${PK_CONDA_PREFIX}")
+    elseif(EXISTS "${root}/build/conda/conda-meta")
+      set(prefix "${root}/build/conda")
+    elseif(DEFINED ENV{CONDA_PREFIX} AND NOT "$ENV{CONDA_PREFIX}" STREQUAL "")
+      set(prefix "$ENV{CONDA_PREFIX}")
+    else()
+      message(FATAL_ERROR "'${name}' is on conda, and there is no conda environment: 'pk build' creates "
+        "build/conda; with CMake alone, activate an environment that has it (CONDA_PREFIX) or pass "
+        "-DPK_CONDA_PREFIX=<environment>.")
+    endif()
+    file(TO_CMAKE_PATH "${prefix}" prefix)
+    if(CMAKE_HOST_WIN32)
+      set(dirs "${prefix}/Library" "${prefix}")
+    else()
+      set(dirs "${prefix}")
+    endif()
+  else()
+    if(DEFINED PK_SPACK_VIEW AND NOT PK_SPACK_VIEW STREQUAL "")
+      set(prefix "${PK_SPACK_VIEW}")
+    elseif(EXISTS "${root}/build/spack/view")
+      set(prefix "${root}/build/spack/view")
+    else()
+      message(FATAL_ERROR "'${name}' is on spack, and there is no Spack view: 'pk build' installs the "
+        "packages into build/spack; with CMake alone, pass -DPK_SPACK_VIEW=<the environment's view>.")
+    endif()
+    file(TO_CMAKE_PATH "${prefix}" prefix)
+    set(dirs "${prefix}")
+  endif()
+  if(NOT EXISTS "${prefix}")
+    message(FATAL_ERROR "'${name}' is on ${manager}, and its environment '${prefix}' is not there.")
+  endif()
+  set(${OUT_VAR} "${dirs}" PARENT_SCOPE)
+endfunction()
+
 # find_package() for manifest packages within the calling dir. Imported targets
 # are directory scoped.
 function(pk_deps_find)
@@ -348,9 +623,18 @@ function(pk_deps_find)
       continue()
     endif()
 
-    pk_get_state(DEPS_MANAGER manager)
+    pk_get_state(DEPS_${name}_MANAGER manager)
     if(manager STREQUAL "fetch")
       _pk_deps_fetch("${name}" "${pkg}")
+    elseif(manager STREQUAL "cpm")
+      _pk_deps_cpm("${name}" "${pkg}")
+    elseif(manager STREQUAL "xrepo")
+      _pk_deps_xrepo("${name}")
+    elseif(manager STREQUAL "vcpkg")
+      _pk_deps_vcpkg_check("${name}")
+    elseif(manager STREQUAL "conda" OR manager STREQUAL "spack")
+      _pk_deps_prefix("${name}" "${manager}" prefix_dirs)
+      list(PREPEND CMAKE_PREFIX_PATH ${prefix_dirs})
     endif()
 
     set(find_args ${pkg})
@@ -592,7 +876,7 @@ function(_pk_deps_write_report project)
 
   foreach(name IN LISTS names)
     set(pkg_json "{}")
-    foreach(field IN ITEMS REF KIND PACKAGE)
+    foreach(field IN ITEMS REF KIND PACKAGE MANAGER)
       pk_get_state(DEPS_${name}_${field} value)
       string(TOLOWER "${field}" key)
       _pk_json_quote(q "${value}")
