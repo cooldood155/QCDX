@@ -40,6 +40,23 @@ function(pk_get_state KEY OUT_VAR)
   set(${OUT_VAR} "${found}" PARENT_SCOPE)
 endfunction()
 
+# The compiler ids, for $<COMPILE_LANG_AND_ID:LANG,ids>, that take GCC's
+# options and MSVC's for LANG: clang-cl and icx on Windows are Clang and
+# IntelLLVM with MSVC's options (their frontend variant is MSVC).
+function(pk_compiler_ids lang GNU_OUT MSVC_OUT)
+  set(gnu GNU Clang AppleClang IntelLLVM)
+  set(msvc MSVC)
+  set(id "${CMAKE_${lang}_COMPILER_ID}")
+  if(CMAKE_${lang}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC" AND NOT id STREQUAL "MSVC" AND NOT id STREQUAL "")
+    list(REMOVE_ITEM gnu "${id}")
+    list(APPEND msvc "${id}")
+  endif()
+  list(JOIN gnu "," gnu)
+  list(JOIN msvc "," msvc)
+  set(${GNU_OUT} "${gnu}" PARENT_SCOPE)
+  set(${MSVC_OUT} "${msvc}" PARENT_SCOPE)
+endfunction()
+
 function(pk_link_targets)
   set(options NO_DEFAULT_LINKS)
   set(multi_value_args

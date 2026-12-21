@@ -57,7 +57,7 @@ how to make your shell find `pk`, is in
 | Conan | 2.4 or newer, below 3 (only when a package is on Conan, the default) |
 | Ninja | any recent (or make, with `--generator=make`) |
 | Git | any recent |
-| Compiler | GCC 13+, Clang 18+ or AppleClang 15+ (MSVC is not supported yet) |
+| Compiler | GCC 13+, Clang 18+, AppleClang 15+, MSVC (Visual Studio 2022+), clang-cl or Intel's icx |
 
 On Windows, the compiler comes from MSYS2: UCRT64 (GCC), CLANG64 or
 CLANGARM64 (Clang). `pk doctor` checks all of it, versions included, and

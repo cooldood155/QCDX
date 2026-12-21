@@ -125,6 +125,48 @@ jobs:
         env:
           QCDX_REAL_MANAGERS: ${{ matrix.manager }}
 
+  # MSVC, clang-cl and the Visual Studio, NMake and Xcode generators: a
+  # project made with 'pk new' builds, tests and runs with each (Conan builds
+  # its Catch2 for that compiler). pwsh, not Git Bash: its MSYSTEM says MinGW.
+  toolchains:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: toolchain ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: msvc ninja,       os: windows-2022, flags: '--toolchain=msvc' }
+          - { name: clang-cl ninja,   os: windows-2022, flags: '--toolchain=clang-cl' }
+          - { name: vs2022 msvc,      os: windows-2022, flags: '-G vs --toolchain=msvc' }
+          - { name: vs2022 clang-cl,  os: windows-2022, flags: '-G vs --toolchain=clang-cl' }
+          - { name: nmake msvc,       os: windows-2022, flags: '-G nmake --toolchain=msvc' }
+          - { name: xcode,            os: macos-15,     flags: '-G xcode' }
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --disable-pip-version-check . "conan>=2.4,<3" "cmake>=3.30" ninja
+      - run: conan profile detect --force
+      - name: pk new, build, test, run
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          pk new rocket --no-git --c-std=17
+          cd rocket
+          pk build ${{ matrix.flags }}
+          pk test
+          pk run
+          pk doctor
+
   dist:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -349,7 +391,7 @@ jobs:
   # The one check main's ruleset requires: every job passed, or was skipped
   # because the pull request changed nothing it tests.
   ci-gate:
-    needs: [changes, pytest, managers, dist, smoke, kit-packages]
+    needs: [changes, pytest, managers, toolchains, dist, smoke, kit-packages]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

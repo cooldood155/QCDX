@@ -13,6 +13,10 @@ work the same with every generator, and binaries stay in <tree>/bin.
 Conan always builds the dependencies with a single-config generator (the
 profiles' tools.cmake.cmaketoolchain:generator), so its output stays one
 folder per build type, where the presets look for it.
+
+The Visual Studio generators pick MSVC (or clang-cl: pk sets the ClangCL
+toolset), Xcode its own clang; NMake and Ninja with MSVC-style compilers get
+Visual Studio's environment from pk (msvc.py).
 """
 
 from __future__ import annotations
@@ -45,15 +49,16 @@ ALIASES: Dict[str, str] = {
     "multi": "Ninja Multi-Config", "ninja-multi": "Ninja Multi-Config", "ninja-multi-config": "Ninja Multi-Config",
     "xcode": "Xcode",
     "vs": "Visual Studio 17 2022", "vs2022": "Visual Studio 17 2022", "msbuild": "Visual Studio 17 2022",
+    "vs2026": "Visual Studio 18 2026", "vs2019": "Visual Studio 16 2019",
 }
 
 # Every generator but these is accepted, and only these have been built with
 # by QCDX's tests and CI so far.
-TESTED = ("Ninja", "Unix Makefiles", "Ninja Multi-Config")
+TESTED = ("Ninja", "Unix Makefiles", "Ninja Multi-Config", "NMake Makefiles", "Xcode", "Visual Studio 17 2022")
 
 
 def known() -> List[str]:
-    return [*SINGLE, *MULTI, "Visual Studio 17 2022"]
+    return [*SINGLE, *MULTI, "Visual Studio 17 2022", "Visual Studio 18 2026"]
 
 
 def resolve(name: str) -> Optional[str]:
@@ -66,6 +71,10 @@ def resolve(name: str) -> Optional[str]:
     if VISUAL_STUDIO.match(wanted):
         return wanted
     return ALIASES.get(wanted.lower().replace("_", "-").replace(" ", "-"))
+
+
+def is_visual_studio(generator: str) -> bool:
+    return bool(VISUAL_STUDIO.match(generator))
 
 
 def is_multi(generator: str) -> bool:

@@ -55,6 +55,16 @@ and/or fixes that directly impact users and is not logged in this document.
   `deps.json` needs and writes `vcpkg.json`, after a hand edit.
 - A CI job builds a project with fmt from each of vcpkg, cpm, conda, xrepo and
   Spack (`tests/test_managers_real.py`, `QCDX_REAL_MANAGERS`).
+- MSVC, clang-cl and Intel's icx: `--toolchain=msvc` (or `cl`), `clang-cl`,
+  `icx`. On Windows pk loads Visual Studio's environment itself (vswhere and
+  `vcvarsall.bat`, kept in `build/pk-msvc-env.json`; `PK_VS_PATH`), also from
+  an MSYS2 shell, and the template's native profile gives Conan their
+  settings (MSVC's runtime, clang-cl's toolset, icx's `intel-cc`).
+- The Visual Studio (17 2022, and 18 2026 with CMake 4.2+: `-G vs2026`),
+  NMake and Xcode generators are built and tested in CI (a `toolchains` job):
+  Visual Studio with MSVC or with clang-cl (the `ClangCL` toolset, set by pk),
+  NMake with MSVC, Xcode with its clang. A `--toolchain` a generator can't use
+  stops with PK300.
 
 ### Changed
 
@@ -69,6 +79,10 @@ and/or fixes that directly impact users and is not logged in this document.
   when one comes from vcpkg, conda, spack or xrepo (PK301).
 - `pk full-clean --keep-deps` keeps `build/conda` and `build/spack` too, and
   `pk eject` removes the `vcpkg.json` pk wrote.
+- clang-cl and icx on Windows get MSVC's warning, error and hardening options
+  (by their frontend), not GCC's.
+- A project on C23 or C++26 with MSVC (or C++26 with icx) stops with PK401 and
+  the `pk std` that fits before Conan rejects it; `pk doctor` says so too.
 
 ### Fixed
 

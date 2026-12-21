@@ -48,12 +48,13 @@ macro(pk_add_options_target)
   add_library(${PROJECT_NAME}::options ALIAS ${_pk_target})
   set_target_properties(${_pk_target} PROPERTIES EXPORT_NAME options)
 
-  set(_pk_gnu_ids "GNU,Clang,AppleClang,IntelLLVM")
+  pk_compiler_ids(C _pk_gnu_c_ids _pk_msvc_c_ids)
+  pk_compiler_ids(CXX _pk_gnu_cxx_ids _pk_msvc_cxx_ids)
   string(CONCAT _pk_gnu_like
-    "$<OR:$<COMPILE_LANG_AND_ID:C,${_pk_gnu_ids}>,"
-    "$<COMPILE_LANG_AND_ID:CXX,${_pk_gnu_ids}>>")
+    "$<OR:$<COMPILE_LANG_AND_ID:C,${_pk_gnu_c_ids}>,"
+    "$<COMPILE_LANG_AND_ID:CXX,${_pk_gnu_cxx_ids}>>")
   set(_pk_msvc
-    "$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>")
+    "$<OR:$<COMPILE_LANG_AND_ID:C,${_pk_msvc_c_ids}>,$<COMPILE_LANG_AND_ID:CXX,${_pk_msvc_cxx_ids}>>")
 
   if(CMAKE_${_pk_main_lang}_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
     set(${PK_PREFIX}_COMPILER_LIKE_GNU ON CACHE INTERNAL "")
@@ -162,7 +163,7 @@ macro(pk_add_options_target)
       endforeach()
 
       target_compile_definitions(${_pk_target} INTERFACE
-        "$<$<COMPILE_LANG_AND_ID:CXX,${_pk_gnu_ids}>:_GLIBCXX_ASSERTIONS>")
+        "$<$<COMPILE_LANG_AND_ID:CXX,${_pk_gnu_cxx_ids}>:_GLIBCXX_ASSERTIONS>")
 
       pk_try_link_option(${_pk_target} "${_pk_compiler}" LINKER:-z,relro)
       pk_try_link_option(${_pk_target} "${_pk_compiler}" LINKER:-z,now)
@@ -179,7 +180,7 @@ macro(pk_add_options_target)
 
     if(NOT ${PK_PREFIX}_SANITIZE)
       set(_pk_release "$<NOT:$<CONFIG:Debug>>")
-      set(_pk_msvc_cxx "$<COMPILE_LANG_AND_ID:CXX,MSVC>")
+      set(_pk_msvc_cxx "$<COMPILE_LANG_AND_ID:CXX,${_pk_msvc_cxx_ids}>")
       target_compile_definitions(${_pk_target} INTERFACE
         "$<$<AND:${_pk_gnu_like},${_pk_release}>:_FORTIFY_SOURCE=3>"
         "$<$<AND:${_pk_msvc_cxx},${_pk_release}>:_SECURE_SCL=1>")

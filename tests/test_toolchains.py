@@ -75,3 +75,140 @@ def test_toolchain_switch(pk, tmp_path):
     assert code == 0 and "compiler -> detected" in out, out
     code, out = pk("build", "--toolchain=gcc-99", cwd=project)
     assert code != 0 and "PK300" in out
+
+
+def fake_program(folder, name):
+    """An executable `name` (name.cmd on Windows) that prints nothing."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (f"{name}.cmd" if sys.platform == "win32" else name)
+    path.write_text("@exit /b 0\r\n" if sys.platform == "win32" else "#!/bin/sh\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+# MSVC-style compilers: one program for C and C++ (icx's C++ is icpx off Windows)
+def test_msvc_family(tmp_path, monkeypatch):
+    assert [toolchains.msvc_family(name) for name in ("msvc", "cl", "C:/VS/bin/cl.exe", "clang-cl", "clang-cl-18",
+                                                     "gcc", "clang", "cc")] == \
+        ["msvc", "msvc", "msvc", "clang-cl", "clang-cl", "", "", ""]
+    assert toolchains.msvc_family("icx") == ("intel-cl" if sys.platform == "win32" else "intel")
+    for name in ("cl", "clang-cl", "icx", "icpx"):
+        fake_program(tmp_path, name)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    picked = toolchains.resolve("msvc")
+    assert picked.cc == picked.cxx and picked.cc.lower().startswith(tmp_path.as_posix().lower())
+    assert picked.kind == "msvc" and toolchains.kind_of(picked, "") == "msvc"
+    assert toolchains.resolve("clang-cl").kind == "clang-cl"
+    intel = toolchains.resolve("icx")
+    if sys.platform == "win32":
+        assert intel.cc == intel.cxx and intel.kind == "intel-cl"
+    else:
+        assert intel.cxx.endswith("icpx") and intel.kind == "intel"
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    with pytest.raises(toolchains.ToolchainError, match="Visual Studio's environment"):
+        toolchains.resolve("msvc")
+
+
+# vcvarsall's 'set' output, read and merged; the environment kept until vcvarsall changes
+def test_msvc_environment(tmp_path, monkeypatch):
+    from pklib import msvc
+
+    assert msvc.parse_set("INCLUDE=C:\\VS\\include\nPath=C:\\VS\\bin;C:\\Windows\n=C:=C:\\\nnot a line\n") == \
+        {"INCLUDE": "C:\\VS\\include", "Path": "C:\\VS\\bin;C:\\Windows"}
+    target = {"PATH": "/usr/bin" + __import__("os").pathsep + "/vs/bin"}
+    msvc.apply({"PATH": "/vs/bin", "INCLUDE": "/vs/include"}, target)
+    assert target == {"PATH": "/vs/bin" + __import__("os").pathsep + "/usr/bin", "INCLUDE": "/vs/include"}
+    assert msvc.toolset_version({"VCToolsVersion": "14.44.35207"}) == "v144"
+    assert msvc.toolset_version({"VCToolsVersion": "14.50.35717"}) == "v145"
+    assert msvc.toolset_version({}) == ""
+
+    batch = tmp_path / "VS" / "VC" / "Auxiliary" / "Build" / "vcvarsall.bat"
+    batch.parent.mkdir(parents=True)
+    batch.write_text("rem", encoding="utf-8")
+    calls = []
+
+    def capture(path, target):
+        calls.append((path, target))
+        return {"Include": "X", "Path": "P", "VSCMD_VER": "17.14", "Unrelated": "u"}
+
+    monkeypatch.delenv("VSCMD_VER", raising=False)
+    monkeypatch.setattr(msvc, "installations", lambda: [str(tmp_path / "VS")])
+    monkeypatch.setattr(msvc, "capture", capture)
+    env, used = msvc.environment(str(tmp_path))
+    assert used == str(batch) and env == {"INCLUDE": "X", "VSCMD_VER": "17.14", "PATH": "P"}
+    assert msvc.environment(str(tmp_path))[0] == env and len(calls) == 1
+    monkeypatch.setattr(msvc, "installations", lambda: [])
+    monkeypatch.setattr(msvc, "vswhere", lambda: "")
+    with pytest.raises(msvc.MsvcError, match="vswhere.exe"):
+        msvc.environment(str(tmp_path / "other"))
+
+
+# Generators that pick their own compiler refuse one they can't use, before anything runs
+@pytest.mark.parametrize("generator, toolchain, text", [
+    ("xcode", "gcc", "builds with Xcode's clang"),
+    ("vs", "gcc", "builds with MSVC or clang-cl"),
+    ("nmake", "gcc", "NMake builds with MSVC-style compilers"),
+])
+def test_generators_refuse_compilers(pk, tmp_path, generator, toolchain, text):
+    assert pk("new", "rocket", "--no-git", "--deps=none")[0] == 0
+    code, out = pk("build", "-G", generator, f"--toolchain={toolchain}", cwd=tmp_path / "rocket")
+    assert code != 0 and "PK300" in out and text in out, out
+
+
+# Conan's msvc has no C23 (or C++26), Intel's no C standard: pk says so before Conan does
+def test_standards_conan_has_no_setting_for():
+    from pklib import standards
+
+    wanted = standards.Standards("23", "23")
+    assert standards.unsupported("msvc", wanted) == ["C23 (msvc takes C11, C17)"]
+    assert standards.fitting("msvc", wanted) == ("23", "17")
+    assert standards.fitting("msvc", standards.Standards("26", "99")) == ("23", "11")
+    assert standards.unsupported("intel", standards.Standards("26", "23")) == \
+        ["C++26 (intel takes C++17, C++20, C++23)"]
+    assert standards.unsupported("clang-cl", wanted) == [] and standards.unsupported("gcc", wanted) == []
+
+
+# The native profile: on Windows, settings of its own without the default profile; MSVC-style
+# compilers get MSVC's runtime
+def test_native_profile_msvc_branches():
+    text = (ROOT / "template" / "profiles" / "native").read_text(encoding="utf-8")
+    assert '{% set windows_abi = kind in ("msvc", "clang-cl", "intel-cl") %}' in text
+    assert '{% set windows = platform.system() == "Windows" %}' in text
+    assert text.index("{% if not windows %}") < text.index("include(default)")
+    for needed in ("detect_api.detect_cl_compiler(wanted)", "detect_api.detect_msvc_compiler()",
+                   "detect_api.detect_intel_compiler(wanted)", "compiler.runtime=dynamic",
+                   'compiler.runtime_version={{ os.getenv("PK_MSVC_TOOLSET", "v144") }}', "compiler.mode=icx"):
+        assert needed in text, needed
+
+
+# Rendered by Conan itself, with stand-ins for cl, clang-cl and icx
+@pytest.mark.skipif(shutil.which("conan") is None or sys.platform == "win32", reason="needs conan, not Windows")
+@pytest.mark.parametrize("kind, program, line, expected", [
+    ("msvc", "cl", "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35207 for x64",
+     ["compiler=msvc", "compiler.version=194", "compiler.runtime=dynamic", "os=Windows"]),
+    ("clang-cl", "clang-cl", "clang version 19.1.5", ["compiler=clang", "compiler.runtime_version=v144"]),
+    ("intel-cl", "icx", "Intel(R) oneAPI DPC++/C++ Compiler 2025.0.4 (2025.0.4.20241205)",
+     ["compiler=intel-cc", "compiler.version=2025.0", "compiler.mode=icx"]),
+])
+def test_native_profile_renders(tmp_path, kind, program, line, expected):
+    import os
+    import subprocess
+
+    fake = tmp_path / program
+    fake.write_text(f"#!/bin/sh\necho '{line}'\n", encoding="utf-8")
+    fake.chmod(0o755)
+    env = dict(os.environ, CONAN_HOME=str(tmp_path / "conan"), PK_CC_KIND=kind, PK_CC=str(fake), PK_CXX=str(fake),
+               PK_MSVC_TOOLSET="v144")
+    # as on Windows, where the profile leaves the default one out
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    shutil.copy(ROOT / "template" / "profiles" / "standards", profiles)
+    native = (ROOT / "template" / "profiles" / "native").read_text(encoding="utf-8")
+    (profiles / "native").write_text(native.replace('platform.system() == "Windows"', "True"), encoding="utf-8")
+    result = subprocess.run(["conan", "profile", "show", "-pr:a", str(profiles / "native")],
+                            env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    host = result.stdout.split("[conf]")[0]  # the host profile comes first
+    for setting in expected:
+        assert setting in host.splitlines(), (setting, host)
+    assert "compiler.libcxx" not in host

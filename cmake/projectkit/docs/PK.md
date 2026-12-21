@@ -147,6 +147,9 @@ Which compiler builds a tree is picked on purpose, not by whatever is first on
 pk build --toolchain=clang        # this tree; it remembers it
 pk build --toolchain=gcc-14       # a versioned one
 pk build --toolchain=/opt/llvm/bin/clang
+pk build --toolchain=msvc         # MSVC (cl), on Windows
+pk build --toolchain=clang-cl     # LLVM's clang-cl, MSVC's ABI
+pk build --toolchain=icx          # Intel's oneAPI compiler (icx/icpx)
 pk build --toolchain=auto         # back to detection
 ```
 
@@ -169,6 +172,36 @@ Projects made before QCDX 0.4.0 need the native profile's `PK_CC` lines for
 Conan to follow (copy them from QCDX's `template/profiles/native`); on the
 fetch and system managers it works without them.
 
+### Compilers on Windows
+
+`msvc` (or `cl`), `clang-cl` and `icx` are one program for C and C++ (off
+Windows, icx's C++ is `icpx`). They need Visual Studio's environment
+(`INCLUDE`, `LIB`, the tools on `PATH`), which pk loads itself outside a
+Developer Command Prompt: it finds Visual Studio (or its Build Tools) with the
+C++ workload through `vswhere` (`PK_VS_PATH` names another installation), runs
+its `vcvarsall.bat` for this machine (x64 or arm64) and keeps what it set in
+`build/pk-msvc-env.json` until `vcvarsall.bat` changes. It works from an
+MSYS2 shell too; NMake Makefiles get the same environment.
+
+Conan builds the dependencies for that compiler's ABI: the template's native
+profile gives MSVC-style compilers Windows settings of their own (MSVC's
+dynamic runtime, `compiler.runtime_version` from the toolset for clang-cl),
+not the default profile's, which in MSYS2 is gcc's. Conan's `msvc` takes
+C++14 to C++23 and C11 or C17 only, so a project on C23 stops with PK401 and
+the `pk std` that fits (`pk std 23 17`); `pk doctor` says so first. Conan's
+`intel-cc` has no C standard at all: for icx the native profile leaves
+`profiles/standards` out and pk passes the C++ one itself. Projects made before
+QCDX 0.6.0 need the template's `profiles/native` for these compilers.
+
+The Visual Studio generators pick their compiler themselves: MSVC, or
+clang-cl through the `ClangCL` toolset (`pk build -G vs --toolchain=clang-cl`);
+any other `--toolchain` stops with PK300. Xcode builds with Xcode's clang,
+and stops the same way with another one.
+
+The kit gives clang-cl and icx on Windows MSVC's options (`/W4`, `/WX`,
+hardening), by their frontend: their compiler ids are Clang and IntelLLVM,
+but they take what `cl` takes.
+
 ## Generators
 
 CMake is always the meta build system; the generator is the build system it
@@ -177,7 +210,7 @@ writes for. The project's default is the `base` preset's `"generator"` in
 
 ```bash
 pk generator                    # the default, and each tree's
-pk generator "Unix Makefiles"   # change the default (aliases: make, mingw, msys, multi, nmake, xcode, vs)
+pk generator "Unix Makefiles"   # change the default (aliases: make, mingw, msys, multi, nmake, xcode, vs, vs2026)
 pk build -G multi               # this tree only; it remembers it
 pk new rocket --generator=make  # from the start
 ```
@@ -198,10 +231,11 @@ single-config, and with Ninja otherwise, so its output stays one folder per
 build type where the presets look for it (`pk generator` sets every
 profile's `tools.cmake.cmaketoolchain:generator`).
 
-Built and tested so far: Ninja, Unix Makefiles and Ninja Multi-Config. MinGW
-and MSYS Makefiles go through the same code as Unix Makefiles. NMake, Visual
-Studio and Xcode are accepted but untested: they need MSVC or Xcode support
-first. `pk verify` uses the project's default generator.
+Built and tested: Ninja, Unix Makefiles, Ninja Multi-Config, and (in CI's
+`toolchains` job) Visual Studio 17 2022 with MSVC and with clang-cl, NMake
+Makefiles with MSVC, and Xcode. MinGW and MSYS Makefiles go through the same
+code as Unix Makefiles, Visual Studio 18 2026 (CMake 4.2 or newer) as 2022.
+`pk verify` uses the project's default generator.
 
 ## Standards
 
