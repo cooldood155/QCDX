@@ -107,6 +107,9 @@ def delegate(project: Path, argv: List[str]) -> int:
             except OSError as error:
                 sys.stderr.write(f"pk: could not install kit {ref}: {error}\n")
     env = dict(os.environ, PK_SELF_NAME=self_name(), PK_QCDX_VERSION=resources.version())
+    kit = str(resources.kit_root())
+    if os.path.isdir(kit):
+        env["PK_QCDX_KIT"] = kit  # what 'pk sync' takes the kit from without git
     tool_path(env)
     script = str(project_script(project))
     if os.environ.get("PK_SUBPROCESS") != "1" and "pklib" not in sys.modules:

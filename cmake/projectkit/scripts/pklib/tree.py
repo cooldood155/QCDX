@@ -68,7 +68,7 @@ FIXED = ("CMakeLists.txt", "CMakePresets.json", "conanfile.py", "deps.json", "co
 
 # Folders no part may live in: generated, or owned by git and GitHub.
 RESERVED = ("build", "stage", "_install", ".git", ".github", ".pk/tree.conf", ".pk/tree.txt", ".pk/kit.conf",
-            ".pk/kit.cmake")
+            ".pk/kit.cmake", ".pk/sync-base.zip")
 
 # Parts CMake globs for sources: nothing of the kit may land inside them.
 CODE = ("headers", "sources", "apps", "tests", "tools")

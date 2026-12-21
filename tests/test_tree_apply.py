@@ -41,7 +41,7 @@ def test_new_minimal_tree(pk, tmp_path):
     project = tmp_path / "probe"
     assert sorted(os.listdir(project)) == MINIMAL_ROOT
     assert sorted(os.listdir(project / ".pk")) == ["cmake", "profiles", "projectkit", "scripts", "settings",
-                                                   "toolchains", "tree.conf"]
+                                                   "sync-base.zip", "toolchains", "tree.conf"]
     assert (project / ".pk/settings/pk/upstream.conf").is_file()
     cmake = (project / "CMakeLists.txt").read_text()
     assert '"${CMAKE_CURRENT_LIST_DIR}/.pk/projectkit"' in cmake
@@ -120,6 +120,7 @@ def test_apply_is_the_same_as_new(pk, tmp_path):
                           text=True).stdout == ""
     assert pk("new", "probe", "fresh", "--no-git", "--tree=minimal")[0] == 0
     applied, fresh = files(project), files(tmp_path / "fresh")
+    fresh.pop(".pk/sync-base.zip")  # no git: pk sync's base
     differ = sorted(k for k in set(applied) | set(fresh) if applied.get(k) != fresh.get(k))
     assert differ == [], differ
 

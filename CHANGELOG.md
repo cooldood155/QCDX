@@ -41,6 +41,13 @@ and/or fixes that directly impact users and is not logged in this document.
   Studio's `launch.vs.json`, let past `.gitignore`. `pk ide` says how CLion and
   Xcode open the project (they need no files), `pk ide update` follows new
   apps and `pk tree apply` runs it; only pk's own entries are touched (#26).
+- Version control is a choice: `pk new --vcs=none` (and `pk config set new.vcs
+  none`) makes no repository, and `pk sync` works without git: a 3-way merge
+  file by file against `.pk/sync-base.zip`, the kit as it came, from the QCDX
+  running pk or `--from` a QCDX folder or release archive, with git's conflict
+  markers. `pk format` finds the files itself and `pk doctor` and `pk verify`
+  don't ask for git outside a repository; rename, tree apply and release
+  already worked without it (#20).
 - Five more package managers: `vcpkg` (pk writes `vcpkg.json` from
   `deps.json`, test packages in its `tests` feature, the presets get vcpkg's
   toolchain from `VCPKG_ROOT`, MinGW builds get the `x64-mingw-dynamic`
