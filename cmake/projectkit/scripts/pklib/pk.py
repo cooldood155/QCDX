@@ -32,7 +32,7 @@ import zlib
 from functools import lru_cache
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import generators, managers, msvc, problems, readers, standards, targets, toolchains, tools
+from . import generators, managers, msvc, plainsync, problems, readers, standards, targets, toolchains, tools
 from . import tree as pktree
 from .common import (BUILD_TYPES, KIT_DIR, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
                      have, host_arch, host_platform, linux_distro, lines, load_conf, native_path, out, output,
@@ -390,10 +390,7 @@ class Pk:
         self.verbose_default = conf.get("PK_VERBOSE", "0").lower() in ("1", "on", "yes", "true")
         self.upstream_branch = conf.get("PK_UPSTREAM_BRANCH", "main")
         # QCDX paths of the kit; sync_pairs maps each to where it is here.
-        self.sync_paths = conf.get(
-            "PK_SYNC_PATHS",
-            ("cmake/projectkit scripts/pk.py scripts/verify.py scripts/package.py scripts/release.py "
-             "scripts/bootstrap.py .github/actions/pk-setup")).split()
+        self.sync_paths = conf.get("PK_SYNC_PATHS", " ".join(plainsync.DEFAULT_PATHS)).split()
         self.sync_pairs = self.map_sync_paths(self.sync_paths)
         self.sync_state = self.layout.rel("helpers", "pk/upstream.conf")
 
@@ -2163,7 +2160,75 @@ class Pk:
     def short_log(self, commit: str) -> str:
         return output(["git", "log", "-1", "--format=%h %s", commit])
 
+    def sync_plain(self) -> int:
+        """pk sync with no version control: plainsync's 3-way merge against
+        .pk/sync-base.zip, from --from or the QCDX running pk."""
+        source = None
+        try:
+            source = plainsync.open_source(self.sync_from, os.environ.get("PK_QCDX_KIT", ""))
+            theirs_files = plainsync.files_of(source.folder, self.sync_pairs, local=False)
+            theirs = plainsync.read_files(theirs_files)
+            base = plainsync.read_base(self.root)
+            with open(os.path.join(self.layout.path(self.root, "kit"), "VERSION"), encoding="utf-8") as file:
+                kit_version = file.read().strip()
+            if base is None and self.sync_base:
+                given = plainsync.open_source(self.sync_base, "")
+                try:
+                    base = plainsync.read_files(plainsync.files_of(given.folder, self.sync_pairs, local=False))
+                finally:
+                    if given.cleanup:
+                        shutil.rmtree(given.cleanup, ignore_errors=True)
+            if base is None and source.version == kit_version:
+                base = theirs  # the kit here came from this very QCDX
+                self.info(f"recorded {source.label} as the kit's base ({plainsync.BASE_FILE})")
+            if base is None:
+                self.die(f"no record of the QCDX this kit came from ({plainsync.BASE_FILE})", "PK802",
+                         f"the kit here is QCDX {kit_version}'s, not {source.label}'s; without git, pk "
+                         f"needs QCDX {kit_version} itself to tell your changes from QCDX's",
+                         [fix_hint(f"{self.self_name} sync --base=qcdx-{kit_version}.tar.gz    (that release's "
+                                   "archive, from QCDX's GitHub releases, or a folder of it)")], status=2)
+                return 2
+            self.step(f"{source.label} into the kit here (no version control: a 3-way merge against "
+                      f"{plainsync.BASE_FILE})")
+            changes = plainsync.plan(self.root, self.sync_pairs, base, theirs, source.label)
+            marks = {"add": "A", "update": "M", "delete": "D", "conflict": "C", "keep": "-"}
+            for change in changes:
+                note = {"conflict": f"  ({change.conflicts} conflict{'s' if change.conflicts > 1 else ''})",
+                        "keep": "  (QCDX changed or removed it; the project's own stays)"}.get(change.kind, "")
+                out(f"  {marks[change.kind]} {change.local}{note}")
+            if self.dry_run:
+                self.info("dry run: nothing changed")
+                return 0
+            plainsync.perform(self.root, changes, theirs_files)
+            plainsync.write_base(self.root, theirs)
+            self.state_write(self.remembered_url(self.sync_from, self.state_get("url")),
+                             self.state_get("branch") or self.upstream_branch, f"v{source.version}")
+        except plainsync.SyncError as error:
+            self.die(str(error), "PK801", status=2)
+            return 2
+        finally:
+            if source is not None and source.cleanup:
+                shutil.rmtree(source.cleanup, ignore_errors=True)
+        conflicts = [change for change in changes if change.kind == "conflict"]
+        if not changes:
+            self.info(f"kit is up to date with {source.label}")
+        elif conflicts:
+            out(f"\n{C.red}conflicts{C.reset}: both sides changed the same lines in:")
+            for change in conflicts:
+                out(f"  {change.local}")
+            out("\nfix the <<<<<<< ======= >>>>>>> blocks in those files; the next sync starts from "
+                f"{source.label}")
+            return 1
+        else:
+            self.info(f"synced to {source.label}; {self.sync_state} and {plainsync.BASE_FILE} record it")
+        return 0
+
+    def in_git(self) -> bool:
+        return capture(["git", "rev-parse", "--is-inside-work-tree"])[1].strip() == "true"
+
     def sync_run(self, patch: str) -> int:
+        if not self.in_git():
+            return self.sync_plain()
         paths = [up for up, _ in self.sync_pairs]
         here = [local for _, local in self.sync_pairs]
         if not self.git_ok("rev-parse", "--verify", "-q", "HEAD"):
@@ -2314,14 +2379,29 @@ class Pk:
         finally:
             os.remove(patch)
 
+    def source_files(self) -> List[str]:
+        """The project's C and C++ files: git's tracked and new ones, or with no
+        git every one outside what the build makes and the kit."""
+        suffixes = (".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx")
+        if self.in_git():
+            return lines(["git", "ls-files", "-co", "--exclude-standard", "--", *[f"*{s}" for s in suffixes]])
+        skip = {".git", ".pk", "build", self.stage_dir, "_install", "node_modules"}
+        found = []
+        for directory, dirs, names in os.walk(self.root):
+            rel = os.path.relpath(directory, self.root).replace(os.sep, "/")
+            dirs[:] = sorted(d for d in dirs if not (rel == "." and d in skip) and not d.startswith("cmake-build-")
+                             and d != "__pycache__")
+            for name in sorted(names):
+                if name.endswith(suffixes):
+                    found.append(name if rel == "." else f"{rel}/{name}")
+        return found
+
     def cmd_format(self) -> int:
         self.require_tools("clang-format")
         if self.positional:
             files = list(self.positional)
         else:
-            files = [f for f in lines(["git", "ls-files", "-co", "--exclude-standard", "--",
-                                       "*.c", "*.h", "*.cc", "*.cpp", "*.cxx", "*.hh", "*.hpp", "*.hxx"])
-                     if not f.startswith(tuple(self.format_exclude))]
+            files = [f for f in self.source_files() if not f.startswith(tuple(self.format_exclude))]
         if not files:
             self.info("no C or C++ files to format")
             return 0
@@ -2615,8 +2695,10 @@ class Pk:
 
         out(f"{C.bold}required{C.reset}")
         build_tool = generators.tool(generators.preset_generator(self.root, "native-debug") or "Ninja") or "ninja"
-        required = ("conan", "cmake", "ctest", build_tool, "git") if "conan" in self.plan.managers else \
-            ("cmake", "ctest", build_tool, "git")
+        required = ("conan", "cmake", "ctest", build_tool) if "conan" in self.plan.managers else \
+            ("cmake", "ctest", build_tool)
+        if self.in_git():
+            required += ("git",)
         picked = self.compilers
         every = [*required, "conan", "clang-format", "clang-tidy", "cppcheck", "ccache", "pkg-config", "valgrind",
                  *([picked.cc, picked.cxx] if picked else []), "gcc", "cc", "clang"]

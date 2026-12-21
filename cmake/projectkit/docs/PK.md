@@ -507,6 +507,35 @@ the synced paths. In the template repository itself it does nothing. A URL
 given with `--from` is remembered for everyone; a local path is used for that
 one sync only, so the committed file never points at one person's disk.
 
+### Without version control
+
+A project that isn't in a git repository (`pk new --vcs=none`) syncs too, with
+the same 3-way merge done file by file. Its base is `.pk/sync-base.zip`, the
+kit's files as they came from QCDX: `pk new` writes it, and every sync replaces
+it with the QCDX it synced to. The new kit comes from the QCDX that runs `pk`
+(the installed one, so `pipx upgrade qcdx` then `pk sync` is the whole update),
+or from `--from`: a QCDX folder (a clone, an unpacked release) or a release's
+`.tar.gz` or `.zip`; without git, `--from` takes no URL.
+
+```bash
+pk sync -n                          # A, M, D or C (conflict) per kit file, nothing touched
+pk sync                             # from the QCDX running pk
+pk sync --from qcdx-0.6.0.tar.gz    # from a release archive
+```
+
+A file only QCDX changed takes QCDX's lines, one only the project changed
+keeps them, and lines both changed get conflict markers as git's do: fix them,
+and the next sync starts from the new QCDX. `upstream.conf` records its version
+(`commit=v0.6.0`). A project with no `.pk/sync-base.zip` (made with `--no-git`
+before QCDX 0.6.0) gets one on its first sync from the same QCDX version as its
+kit; from another, `--base` names that version's folder or archive.
+
+The other commands that use git do without it: `pk rename` renames (there's no
+`git diff` to review it with, so try `--dry-run` first), `pk tree apply` moves
+the files without a commit, `pk format` finds the C and C++ files itself,
+`pk verify` and `pk doctor` don't ask for git, and `pk release` reads the
+version from `project(VERSION)` as it always does.
+
 ## Flags
 
 | Flag                                | Meaning                                         |

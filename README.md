@@ -91,7 +91,7 @@ fails, `pk fix` fixes it and `pk explain` says what the error means.
 leave out (`--omit=tools,clangd`), the standards (`--cxx-std=20 --c-std=17`),
 the package manager (`--deps=vcpkg`, `fetch`, `cpm`, `xrepo`, `conda`, `spack`,
 `system`, or `--deps=none` for a project that needs no package at all), the test framework (`--tests=gtest`), the generator
-(`--generator=make`), IDE files (`--ide=vscode,vs`), no git repository (`--no-git`). Options you always pass can be set once:
+(`--generator=make`), IDE files (`--ide=vscode,vs`), no version control (`--vcs=none`). Options you always pass can be set once:
 
 ```bash
 pk config set new.license MIT

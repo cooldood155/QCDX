@@ -67,7 +67,9 @@ class Verify:
         self.preset_prefix = conf.get("PK_PRESET_PREFIX", "native")
         self.host_tools_preset = conf.get("PK_HOST_TOOLS_PRESET", "host-tools")
         self.library_types = conf.get("PK_LIBRARY_TYPES", "STATIC SHARED STATIC+SHARED").split()
-        self.required_tools = conf.get("PK_REQUIRED_TOOLS", "conan cmake ctest ninja git").split()
+        in_git = capture(["git", "-C", root, "rev-parse", "--is-inside-work-tree"])[1].strip() == "true"
+        self.required_tools = conf.get("PK_REQUIRED_TOOLS", "conan cmake ctest ninja" + (" git" if in_git else "")
+                                       ).split()
         self.setup_stages = conf.get("PK_SETUP_STAGES", "environment clean_slate").split()
         self.type_stages = conf.get("PK_TYPE_STAGES", " ".join(targets.DEFAULT_TYPE_STAGES)).split()
         self.final_stages = conf.get("PK_FINAL_STAGES", "reset").split()

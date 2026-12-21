@@ -275,7 +275,7 @@ def test_share_and_vendor_round_trip(pk, tmp_path):
     code, out = pk("kit", "vendor", cwd=project)
     assert code == 0, out
     assert {name: (project / name).read_text() for name in before} == before
-    assert not (project / ".pk").exists()
+    assert sorted(p.name for p in (project / ".pk").iterdir()) == ["sync-base.zip"]  # no git: pk sync's base
     kits = load_kits()
     assert kits.files(str(project / "cmake" / "projectkit")) == kits.files(str(KIT))
 

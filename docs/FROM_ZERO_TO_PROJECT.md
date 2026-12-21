@@ -119,7 +119,8 @@ your saved defaults as the answers Enter keeps.
 The project has a library, an application, tests and a build-time tool, all
 named `myproject` (also the C++ namespace), and it builds right away. It is a
 git repository with one commit, and the kit records which QCDX commit it came
-from, for `pk sync` (10).
+from, for `pk sync` (10). Not on git? `--vcs=none` makes no repository, and
+every command still works without one, `pk sync` included.
 
 `pk new --help` lists every choice: where each part of the project goes
 (`--tree=minimal`), parts to leave out (`--omit=tools,clangd`), the package

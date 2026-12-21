@@ -78,6 +78,7 @@ KEYS = (
     Key("new.url", "recipe url of new projects; {name} becomes the project's name", any_text),
     Key("new.version", "first version of new projects, X.Y.Z", semver),
     Key("new.git", "create a git repository and first commit (on, off)", switch),
+    Key("new.vcs", "version control of new projects: git or none", one_of("git", "none")),
     Key("new.cxx-std", "C++ standard of new projects", one_of("17", "20", "23", "26")),
     Key("new.c-std", "C standard of new projects", one_of("99", "11", "17", "23")),
     Key("new.deps", "package manager of new projects: conan, vcpkg, fetch, cpm, xrepo, system, conda, spack "

@@ -16,7 +16,7 @@ from typing import Callable, List, Optional, Tuple
 
 from . import targets
 from . import tree as pktree
-from .common import (BUILD_TYPES, C, entry, err, has_file, host_arch, host_platform, load_conf, out,
+from .common import (BUILD_TYPES, C, capture, entry, err, has_file, host_arch, host_platform, load_conf, out,
                      repo_root, run, setup_output)
 from .verify_base import Verify
 
@@ -209,8 +209,9 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         color = C.green if result == "passed" else C.yellow if result == "not run" else C.red
         out(f"{target:<30} {build_type:<16} {color}{result}{C.reset}")
 
-    out("\nTracked-file changes still present (should be only your own edits):")
-    run(["git", "-C", root, "status", "--short"])
-    out("\nUntracked files git clean -fd WOULD remove (nothing deleted yet):")
-    run(["git", "-C", root, "clean", "-nd"])
+    if capture(["git", "-C", root, "rev-parse", "--is-inside-work-tree"])[1].strip() == "true":
+        out("\nTracked-file changes still present (should be only your own edits):")
+        run(["git", "-C", root, "status", "--short"])
+        out("\nUntracked files git clean -fd WOULD remove (nothing deleted yet):")
+        run(["git", "-C", root, "clean", "-nd"])
     return 1 if any_failed else 0

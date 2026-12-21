@@ -13,13 +13,14 @@ else:  # pragma: no cover
     tomllib = None
 
 
-# The kit paths match the default PK_SYNC_PATHS in pk.py
+# The kit paths match the default PK_SYNC_PATHS in pk.py (plainsync's)
 def test_kit_paths_match_pk_sync_defaults():
     text = (ROOT / "cmake/projectkit/scripts/pklib/pk.py").read_text(encoding="utf-8")
-    match = re.search(r'"PK_SYNC_PATHS",\s*\((.*?)\)\)\.split\(\)', text, re.DOTALL)
-    assert match, "default PK_SYNC_PATHS not found in pk.py"
-    default = "".join(re.findall(r'"([^"]*)"', match.group(1))).split()
-    assert default == list(resources.KIT_PATHS)
+    assert '"PK_SYNC_PATHS", " ".join(plainsync.DEFAULT_PATHS)' in text
+    source = (ROOT / "cmake/projectkit/scripts/pklib/plainsync.py").read_text(encoding="utf-8")
+    match = re.search(r"DEFAULT_PATHS = \((.*?)\)", source, re.DOTALL)
+    assert match, "DEFAULT_PATHS not found in plainsync.py"
+    assert re.findall(r'"([^"]*)"', match.group(1)) == list(resources.KIT_PATHS)
 
 
 # Every kit path exists in the repo

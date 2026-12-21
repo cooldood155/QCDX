@@ -57,7 +57,9 @@ build-time tool, all named NAME, that configures and builds right away.
                         (a version, or a saved kit's name); 'pk kit' changes it
   --ide=IDE,...         files for vscode and/or vs (Visual Studio); 'pk ide'
                         adds them later, and says how CLion and Xcode open it
-  --no-git, --git       skip (or make) the git repository and first commit
+  --vcs=git|none        version control: git (default, a repository and its
+                        first commit) or none; pk rename, sync, tree apply and
+                        release work either way. --no-git is --vcs=none
   --force               allow a DIR that exists and is not empty
   -h, --help            this message
 
@@ -364,24 +366,33 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         project_pk(target, ["ide", "add", *ides], "the IDE files")
         print(f"  ide: {', '.join(known_ides.resolve(word) for word in ides)}")
 
-    if use_git:
-        init_git(target, name)
+    if not (use_git and init_git(target, name)):
+        write_sync_base(target)
     return target
 
 
-def init_git(target: Path, name: str) -> None:
+def write_sync_base(target: Path) -> None:
+    """Without git, 'pk sync' merges against the kit as it came: this QCDX's."""
+    plain = kit_module("plainsync")
+    pairs = [(path, path) for path in plain.DEFAULT_PATHS]
+    plain.write_base(str(target), plain.read_files(plain.files_of(str(resources.kit_root()), pairs, local=False)))
+    print(f"  no version control: {plain.BASE_FILE} keeps the kit as it came, for 'pk sync'")
+
+
+def init_git(target: Path, name: str) -> bool:
+    """False when the project is in no git repository afterwards."""
     try:
         inside = git(["rev-parse", "--show-toplevel"], target)
     except OSError:
         print("  git not found, skipped the repository (run 'git init' later)")
-        return
+        return False
     if inside.returncode == 0 and Path(inside.stdout.strip()).resolve() != target:
         print(f"  inside the git repository {inside.stdout.strip()}, no new repository created")
-        return
+        return True
     if inside.returncode != 0:
         if git(["init", "-q", "-b", "main"], target).returncode != 0 and git(["init", "-q"], target).returncode != 0:
             print("  'git init' failed, skipped the repository")
-            return
+            return False
     git(["add", "-A"], target)
     message = f"Create {name} with QCDX {resources.version()}"
     # Inherit the terminal so a commit signing passphrase can be asked for.
@@ -389,12 +400,13 @@ def init_git(target: Path, name: str) -> None:
         committed = subprocess.run(["git", "commit", "-q", "-m", message], cwd=str(target)).returncode == 0
     except KeyboardInterrupt:
         print(f"\n  git: first commit interrupted, files are staged (finish with: git commit -m \"{message}\")")
-        return
+        return True
     if committed:
         print(f"  git: first commit '{message}'")
     else:
         print("  git: files are staged, the first commit failed (check user.name/user.email or the signing key, "
               "then commit)")
+    return True
 
 
 QUESTIONS = (
@@ -464,7 +476,7 @@ def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
     options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
-               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": "", "kit": "", "ide": ""}
+               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": "", "kit": "", "ide": "", "vcs": ""}
     omit: List[str] = []
     use_git, force = True, False
 
@@ -478,6 +490,8 @@ def main(argv: List[str]) -> int:
         omit = [word for word in re.split(r"[,\s]+", saved["new.omit"]) if word]
     if "new.git" in saved:
         use_git = config.flag(saved["new.git"])
+    if saved.get("new.vcs"):
+        use_git = saved["new.vcs"] != "none"
 
     given_omit = False
     for arg in argv:
@@ -485,7 +499,12 @@ def main(argv: List[str]) -> int:
         if arg in ("-h", "--help"):
             print(USAGE)
             return 0
-        if sep and key[2:] in options and key.startswith("--"):
+        if sep and key == "--vcs":
+            if value not in ("git", "none"):
+                errors.report("PK104", f"pk new: --vcs is git or none, not '{value}'")
+                return 2
+            use_git = value == "git"
+        elif sep and key[2:] in options and key.startswith("--"):
             options[key[2:]] = value
         elif sep and key == "--omit":
             if not given_omit:
