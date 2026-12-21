@@ -101,6 +101,8 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Fixed
 
+- iOS builds failed to configure: an app's bundle (CMake makes every iOS program
+  one) installs to `bin/` too.
 - MSYS2 builds failed with `'settings.compiler.runtime' doesn't exist for 'gcc'`
   when Conan's default profile was Visual Studio's (`conan profile detect` finds
   it first on Windows). On Windows the native profile no longer includes the

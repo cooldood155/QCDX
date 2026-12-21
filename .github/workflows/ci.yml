@@ -214,11 +214,14 @@ jobs:
         with:
           release: '14.3'
           usesh: true
-          prepare: pkg install -y python311 py311-pip cmake ninja git
+          # FreeBSD's default Python, whichever it is (3.11's packages are gone), and its pip
+          prepare: |
+            pkg install -y python3 cmake ninja git
+            pkg install -y "py$(python3 -c 'import sys; print("%d%d" % sys.version_info[:2])')-pip"
           run: |
             set -eux
-            python3.11 -m venv /tmp/venv && . /tmp/venv/bin/activate
-            pip install --disable-pip-version-check . "conan>=2.4,<3"
+            python3 -m venv --system-site-packages --without-pip /tmp/venv && . /tmp/venv/bin/activate
+            python -m pip install --disable-pip-version-check . "conan>=2.4,<3"
             conan profile detect --force
             cd /tmp && pk new rocket --no-git --c-std=17 && cd rocket
             pk build && pk test && pk run
@@ -260,7 +263,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/rocket"
           pk build -x arm64-apple-ios
-          lipo -info build/arm64-apple-ios-debug/bin/rocket
+          lipo -info build/arm64-apple-ios-debug/bin/rocket.app/rocket | tee out.txt
+          grep -q "arm64" out.txt
 
       - name: DEB and RPM installers
         if: matrix.name == 'deb rpm'

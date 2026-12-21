@@ -64,7 +64,8 @@ run the tests on those binaries.
   level 24 and newer, `c++_shared` (change `os.api_level` in the profile).
 - **iOS** (`cross-arm64-apple-ios`): Xcode's clang and the `iphoneos` SDK,
   iOS 15 and newer, macOS only; `os.sdk=iphonesimulator` builds for the
-  simulator. Signing a program for a device is Xcode's job.
+  simulator. Each app is a bundle, `bin/<app>.app` (CMake makes every iOS
+  program one), and installs as one. Signing it for a device is Xcode's job.
 
 ## Checks per Native Target
 
