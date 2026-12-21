@@ -83,6 +83,8 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Changed
 
+- Spack no longer builds CMake, Ninja and GNU make before a project's first
+  package: pk puts the ones it uses into `build/spack/spack.yaml` as externals.
 - Every `pk dep` command works on every manager, not only Conan: `lock` and
   `update` pin Conan's packages, `why` and `tree` read Conan's graph, and
   `check` also checks each manager's entries, `vcpkg.json` and the presets'

@@ -38,7 +38,7 @@ import json
 import os
 import re
 import sys
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 MANAGERS = ("conan", "vcpkg", "fetch", "cpm", "xrepo", "system", "conda", "spack")
 DEFAULT = "conan"
@@ -445,15 +445,49 @@ def conda_request(data: Dict[str, object]) -> Tuple[List[str], List[str]]:
     return channels, [conda_spec(name, found.packages[name]) for name in found.names("conda")]
 
 
-def spack_yaml(data: Dict[str, object], view: str) -> str:
+# Build tools Spack would build from source (CMake with its own dependencies
+# takes most of the time) unless it's told they're here: pk gives it the ones
+# it uses itself. (Spack's package, pk's tool, its version in --version)
+SPACK_TOOLS = (("cmake", "cmake", r"cmake version (\d+(?:\.\d+)+)"),
+               ("ninja", "ninja", r"^(\d+(?:\.\d+)+)"),
+               ("gmake", "make", r"GNU Make (\d+(?:\.\d+)+)"))
+
+
+def spack_externals() -> List[Tuple[str, str, str]]:
+    """(Spack package, version, prefix) of each build tool pk uses, for
+    spack.yaml: a tool in a <prefix>/bin that says its version."""
+    from . import tools
+    from .common import capture
+
+    found = []
+    for package, tool, pattern in SPACK_TOOLS:
+        path = tools.find(tool)
+        if not path:
+            continue
+        folder = os.path.dirname(os.path.abspath(path))
+        if os.path.basename(folder).lower() != "bin":
+            continue
+        match = re.search(pattern, capture([path, "--version"])[1], re.MULTILINE)
+        if match:
+            found.append((package, match.group(1), os.path.dirname(folder).replace(os.sep, "/")))
+    return found
+
+
+def spack_yaml(data: Dict[str, object], view: str, externals: Sequence[Tuple[str, str, str]] = ()) -> str:
     """spack.yaml of the Spack environment: every package on spack, viewed in
-    `view` (an absolute path)."""
+    `view` (an absolute path), with `externals` (spack_externals()) as
+    packages Spack takes as they are instead of building them."""
     found = Plan(data)
     specs = [spack_spec(name, found.packages[name]) for name in found.names("spack")]
     lines = ["# Written by pk from deps.json (its packages on spack); change deps.json, not this file.",
              "spack:", "  specs:"]
     lines += [f"  - {json.dumps(spec)}" for spec in specs]
     lines.append(f"  view: {json.dumps(view.replace(os.sep, '/'))}")
+    if externals:
+        lines.append("  packages:")
+        for package, version, prefix in externals:
+            lines += [f"    {package}:", "      externals:", f"      - spec: {json.dumps(f'{package}@{version}')}",
+                      f"        prefix: {json.dumps(prefix)}"]
     return "\n".join(lines) + "\n"
 
 

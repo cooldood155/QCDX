@@ -599,13 +599,15 @@ runs.
 ### spack
 
 pk writes `build/spack/spack.yaml` with every package on spack (the ref's
-version as a Spack spec: `fmt@11.0.2`, `catch2@3:3`), then runs
-`spack -D build/spack concretize --force` and `spack -D build/spack install`
-when they change; CMake finds them in the environment's view,
-`build/spack/view` (`PK_SPACK_VIEW`). Spack builds from source the first
-time, so that takes a while. A package's entry gives the whole spec, Spack's
-name included: `"spack": {"spec": "googletest@1.17 +gmock"}`. Spack is
-`PK_SPACK`, else `spack` on PATH, in `$SPACK_ROOT/bin` or `~/spack/bin`:
+version as a Spack spec: `fmt@11.0.2`, `catch2@3:3`), then runs `spack -D
+build/spack concretize --force` and `spack -D build/spack install` when they
+change; CMake finds them in the environment's view, `build/spack/view`
+(`PK_SPACK_VIEW`). Spack builds the packages from source the first time, so
+that takes a while; the CMake, Ninja and GNU make pk uses go into `spack.yaml`
+as externals (`packages:`), so Spack takes them as they are instead of
+building its own first. A package's entry gives the whole spec, Spack's name
+included: `"spack": {"spec": "googletest@1.17 +gmock"}`. Spack is `PK_SPACK`,
+else `spack` on PATH, in `$SPACK_ROOT/bin` or `~/spack/bin`:
 
 ```bash
 git clone --depth=2 https://github.com/spack/spack.git ~/spack
