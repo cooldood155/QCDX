@@ -8,6 +8,7 @@ releases, runnable locally.
             check that it runs on *user* machine (no non-native deps)
   pack      archive one staged target into build/release/dist/
   finalize  add release-wide files and write the SHA256SUMS and release notes
+  manifests a Homebrew formula and a winget manifest for the released archives
   list      every target, its CI runner and if is is capable of being built
             under the current shell
 
@@ -55,6 +56,11 @@ RUNNERS = {
     "cross-aarch64-linux-gnu": "ubuntu-24.04",
     "cross-x86_64-mingw-w64": "ubuntu-24.04",
     "cross-aarch64-mingw-llvm-w64": "ubuntu-24.04",
+    "cross-x86_64-linux-musl": "ubuntu-24.04",
+    "cross-aarch64-linux-musl": "ubuntu-24.04",
+    "cross-wasm32-emscripten": "ubuntu-24.04",
+    "cross-aarch64-linux-android": "ubuntu-24.04",
+    "cross-arm64-apple-ios": "macos-15",
 }
 
 DEFAULTS = {
@@ -78,7 +84,29 @@ DEFAULTS = {
     "PK_RELEASE_DRAFT": "ON",
     "PK_RELEASE_README": "",
     "PK_RELEASE_SYNC": "",
+    "PK_RELEASE_INSTALLERS": "",
+    "PK_RELEASE_PUBLISHER": "",
+    "PK_RELEASE_LICENSE": "",
+    "PK_RELEASE_DESCRIPTION": "",
+    "PK_RELEASE_HOMEPAGE": "",
 }
+
+# The CPack generators PK_RELEASE_INSTALLERS can name, per target OS.
+INSTALLERS = {
+    "linux": ("DEB", "RPM"),
+    "windows": ("WIX", "NSIS"),
+    "macos": ("DragNDrop", "productbuild"),
+}
+INSTALLER_EXTS = (".deb", ".rpm", ".msi", ".exe", ".dmg", ".pkg")
+# The program CPack needs for each, and how it usually comes
+INSTALLER_TOOLS = {
+    "RPM": (("rpmbuild",), "sudo apt install rpm   (dnf: rpm-build)"),
+    "WIX": (("wix", "candle"), "dotnet tool install --global wix   (WiX v4+; or WiX v3's candle and light)"),
+    "NSIS": (("makensis",), "install NSIS (https://nsis.sourceforge.io), or pacman -S mingw-w64-ucrt-x86_64-nsis"),
+    "DragNDrop": (("hdiutil",), "it comes with macOS"),
+    "productbuild": (("productbuild",), "it comes with Xcode's command line tools"),
+}
+WINGET_SCHEMA = "1.9.0"
 
 DEFAULT_NOTES = """\
 {assets}
@@ -103,6 +131,9 @@ commands:
   finalize [--tag=TAG]
                     add PK_RELEASE_EXTRA, write SHA256SUMS and
                     build/release/notes.md
+  manifests [--tag=TAG] [--repository=OWNER/NAME]
+                    a Homebrew formula and a winget manifest for the archives
+                    in build/release/dist/, in build/release/manifests/
   list
                     every target, its CI runner and if it's capable of building
                     here
@@ -118,6 +149,99 @@ examples:
   {self} finalize --tag=v1.2.0"""
 
 SELF = "./scripts/release.py"
+
+
+def write_text(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as file:
+        file.write(text)
+
+
+def formula_name(project: str) -> str:
+    """Homebrew's file name for a project: lower case, '-' between words."""
+    return re.sub(r"[^a-z0-9]+", "-", project.lower()).strip("-")
+
+
+def formula_class(project: str) -> str:
+    """Homebrew's class name for that file name: my-lib is MyLib."""
+    return "".join(part.capitalize() for part in formula_name(project).split("-") if part) or "Project"
+
+
+# The release targets Homebrew installs: (on_macos/on_linux, on_arm/on_intel)
+BREW_TARGETS = {
+    "macos-armv8": ("on_macos", "on_arm"), "macos-x86_64": ("on_macos", "on_intel"),
+    "linux-armv8": ("on_linux", "on_arm"), "linux-x86_64": ("on_linux", "on_intel"),
+}
+
+
+def homebrew_formula(project: str, version: str, description: str, homepage: str, license_id: str,
+                     archives: Dict[str, Tuple[str, str]]) -> str:
+    """A formula for the release's macOS and Linux archives (url, sha256 by
+    file name); '' when there is none of them."""
+    blocks: Dict[str, List[str]] = {}
+    for name, (url, digest) in sorted(archives.items()):
+        target = next((t for t in BREW_TARGETS if name.endswith(f"-{t}.tar.gz")), "")
+        if not target:
+            continue
+        system, cpu = BREW_TARGETS[target]
+        blocks.setdefault(system, []).append(f'    {cpu} do\n      url "{url}"\n      sha256 "{digest}"\n    end')
+    if not blocks:
+        return ""
+    lines = [f"class {formula_class(project)} < Formula",
+             f'  desc "{(description or project).replace(chr(34), chr(39))}"',
+             f'  homepage "{homepage}"',
+             f'  version "{version}"']
+    if license_id:
+        lines.append(f'  license "{license_id}"')
+    for system in ("on_macos", "on_linux"):
+        if system in blocks:
+            lines += ["", f"  {system} do", *blocks[system], "  end"]
+    lines += ["", "  def install", '    prefix.install Dir["*"]', "  end",
+              "", "  test do", '    assert_predicate prefix/"bin", :exist?', "  end", "end"]
+    return "\n".join(lines) + "\n"
+
+
+def zip_programs(path: str) -> List[str]:
+    """The .exe files in a release zip's bin/ (backslashes, as winget wants)."""
+    with zipfile.ZipFile(path) as archive:
+        names = archive.namelist()
+    return sorted(name.replace("/", "\\") for name in names
+                  if name.lower().endswith(".exe") and "/bin/" in "/" + name)
+
+
+def winget_manifests(project: str, version: str, publisher: str, description: str, license_id: str,
+                     homepage: str, archives: Dict[str, Tuple[str, str, List[str]]]) -> Dict[str, str]:
+    """winget's three manifests (version, installer, defaultLocale) for the
+    release's Windows zips, as portable programs; {} when there is no zip."""
+    installers = []
+    programs: List[str] = []
+    for name, (url, digest, exes) in sorted(archives.items()):
+        arch = "arm64" if "arm64" in name or "armv8" in name else "x64"
+        if any(item.startswith(f"  - Architecture: {arch}") for item in installers):
+            continue  # one zip per architecture
+        installers.append(f"  - Architecture: {arch}\n    InstallerUrl: {url}\n    InstallerSha256: {digest.upper()}")
+        programs = programs or exes
+    if not installers or not programs:
+        return {}
+    clean = re.sub(r"[^A-Za-z0-9-]+", "", publisher) or "Publisher"
+    identifier = f"{clean}.{re.sub(r'[^A-Za-z0-9-]+', '', project) or 'Project'}"
+    head = f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{{kind}}.{WINGET_SCHEMA}.schema.json\n\n" \
+           f"PackageIdentifier: {identifier}\nPackageVersion: {version}\n"
+    tail = f"ManifestVersion: {WINGET_SCHEMA}\n"
+    nested = "".join(f"  - RelativeFilePath: {exe}\n    PortableCommandAlias: "
+                     f"{os.path.splitext(exe.split(chr(92))[-1])[0]}\n" for exe in programs)
+    folder = f"{identifier[0].lower()}/{identifier.replace('.', '/')}/{version}"
+    quoted = description.replace("'", "''")
+    return {
+        f"{folder}/{identifier}.yaml": head.format(kind="version")
+        + "DefaultLocale: en-US\nManifestType: version\n" + tail,
+        f"{folder}/{identifier}.installer.yaml": head.format(kind="installer")
+        + "InstallerType: zip\nNestedInstallerType: portable\nNestedInstallerFiles:\n" + nested
+        + "Installers:\n" + "\n".join(installers) + "\nManifestType: installer\n" + tail,
+        f"{folder}/{identifier}.locale.en-US.yaml": head.format(kind="defaultLocale")
+        + f"PackageLocale: en-US\nPublisher: {publisher}\nPackageName: {project}\nPackageUrl: {homepage}\n"
+        + f"License: {license_id}\nShortDescription: '{quoted}'\nManifestType: defaultLocale\n" + tail,
+    }
 
 
 class Failure(Exception):
@@ -477,10 +601,107 @@ class Release:
             shutil.copy2(source, asset)
             made.append(asset)
 
+        made += self.installers(target, dist)
+
         if not made:
             fail("nothing to pack: PK_RELEASE_ARCHIVE is OFF and PK_RELEASE_ASSETS is empty")
         for path in made:
             out(f"{format_disk_size(os.path.getsize(path)):>10}  {os.path.relpath(path, self.root)}")
+        return 0
+
+    def installers(self, target: str, dist: str) -> List[str]:
+        """PK_RELEASE_INSTALLERS' generators for this target's OS, made with
+        CPack in the target's build tree, named like the archive."""
+        wanted = commas_to_spaces(self.get("PK_RELEASE_INSTALLERS"))
+        unknown = [name for name in wanted if not any(name in gens for gens in INSTALLERS.values())]
+        if unknown:
+            fail(f"PK_RELEASE_INSTALLERS: {', '.join(unknown)} is not one of "
+                 f"{', '.join(g for gens in INSTALLERS.values() for g in gens)}")
+        chosen = [name for name in wanted if name in INSTALLERS.get(self.target_os(target), ())]
+        if not chosen:
+            return []
+        build_type = self.get("PK_RELEASE_TYPE")
+        tree = self.build_tree(target, build_type)
+        config = os.path.join(tree, "CPackConfig.cmake")
+        if not os.path.isfile(config):
+            fail(f"{os.path.relpath(tree, self.root)} has no CPackConfig.cmake: CMakeLists.txt needs pk_enable_cpack()")
+        name = self.get("PK_RELEASE_NAME")
+        for key, value in (("project", self.project), ("version", self.version), ("target", target)):
+            name = name.replace("{" + key + "}", value)
+        work = os.path.join(self.root, WORK, target, "installers")
+        made: List[str] = []
+        for generator in chosen:
+            programs, hint = INSTALLER_TOOLS.get(generator, ((), ""))
+            if programs and not any(have(program) for program in programs):
+                fail(f"PK_RELEASE_INSTALLERS has {generator}, which needs {' or '.join(programs)}: {hint}")
+            if generator == "WIX" and have("wix"):
+                os.environ.setdefault("CPACK_WIX_VERSION", "4")
+            folder = os.path.join(work, generator)
+            remove(folder)
+            os.makedirs(folder, exist_ok=True)
+            if run(["cpack", "-G", generator, "-C", build_type, "--config", config, "-B", folder], cwd=tree) != 0:
+                fail(f"cpack -G {generator} failed for {target}")
+            outputs = [entry_ for entry_ in sorted(os.listdir(folder))
+                       if entry_.lower().endswith(INSTALLER_EXTS) and os.path.isfile(os.path.join(folder, entry_))]
+            if not outputs:
+                fail(f"cpack -G {generator} made no installer in {os.path.relpath(folder, self.root)}")
+            for output in outputs:
+                asset = os.path.join(dist, name + os.path.splitext(output)[1].lower())
+                shutil.copy2(os.path.join(folder, output), asset)
+                made.append(asset)
+        return made
+
+    # manifests ---------------------------------------------------------------
+
+    def cmd_manifests(self, args: List[str]) -> int:
+        tag, repository = "", ""
+        for arg in args:
+            if arg.startswith("--tag="):
+                tag = arg.split("=", 1)[1]
+            elif arg.startswith("--repository="):
+                repository = arg.split("=", 1)[1]
+            else:
+                fail(f"manifests: unknown argument '{arg}'")
+        tag = tag or f"v{self.version}"
+        repository = repository or os.environ.get("PK_RELEASES_REPO") or os.environ.get("GITHUB_REPOSITORY", "")
+        if not re.match(r"^[\w.-]+/[\w.-]+$", repository):
+            fail("manifests: give --repository=OWNER/NAME (where the release's files are downloaded from)")
+        dist = os.path.join(self.root, DIST)
+        if not os.path.isdir(dist):
+            fail(f"{DIST} is not there: pack (and finalize) first")
+        base = f"https://github.com/{repository}/releases/download/{tag}"
+        archives = sorted(name for name in os.listdir(dist) if name.endswith((".tar.gz", ".zip")))
+        out_dir = os.path.join(self.root, WORK, "manifests")
+        remove(out_dir)
+        written = []
+        formula = homebrew_formula(self.project, self.version, self.get("PK_RELEASE_DESCRIPTION"),
+                                   self.get("PK_RELEASE_HOMEPAGE") or f"https://github.com/{repository}",
+                                   self.get("PK_RELEASE_LICENSE"),
+                                   {name: (f"{base}/{name}", sha256(os.path.join(dist, name)))
+                                    for name in archives if name.endswith(".tar.gz")})
+        if formula:
+            path = os.path.join(out_dir, "homebrew", f"{formula_name(self.project)}.rb")
+            write_text(path, formula)
+            written.append(path)
+        publisher = self.get("PK_RELEASE_PUBLISHER") or repository.split("/")[0]
+        windows = {}
+        for name in archives:
+            if name.endswith(".zip"):
+                path = os.path.join(dist, name)
+                windows[name] = (f"{base}/{name}", sha256(path), zip_programs(path))
+        for relative, text in winget_manifests(self.project, self.version, publisher,
+                                               self.get("PK_RELEASE_DESCRIPTION") or self.project,
+                                               self.get("PK_RELEASE_LICENSE") or "Proprietary",
+                                               self.get("PK_RELEASE_HOMEPAGE") or f"https://github.com/{repository}",
+                                               windows).items():
+            path = os.path.join(out_dir, "winget", relative)
+            write_text(path, text)
+            written.append(path)
+        if not written:
+            fail(f"no .tar.gz (Homebrew) or Windows .zip (winget) in {DIST}")
+        for path in written:
+            out(os.path.relpath(path, self.root).replace(os.sep, "/"))
+        gh_output(manifests=out_dir)
         return 0
 
     # finalize ----------------------------------------------------------------
@@ -930,6 +1151,8 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
             return release.cmd_pack(args)
         if command == "finalize":
             return release.cmd_finalize(args)
+        if command == "manifests":
+            return release.cmd_manifests(args)
         if command == "list":
             return release.cmd_list()
         if command in ("help", "-h", "--help"):

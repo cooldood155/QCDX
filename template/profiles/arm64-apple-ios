@@ -1,0 +1,39 @@
+# Cross target: iPhone and iPad (arm64), iOS 15 and newer, via Xcode's
+# clang and the iphoneos SDK. macOS only.
+#
+# Composed as
+#   conan install . -pr:b native -pr:h profiles/arm64-apple-ios --build=missing
+#   cmake --workflow --preset arm64-apple-ios-release
+#
+# Conan's toolchain sets CMAKE_SYSTEM_NAME iOS, the SDK and the deployment
+# target from these settings. Apps for a device need signing, which is
+# Xcode's job: this builds the libraries and programs. os.sdk=iphonesimulator
+# builds for the simulator instead (and changes the build folder).
+#
+# Change build_folder_vars here and it breaks the matching preset's
+# toolchainFile, which points at
+# build/ios-armv8-release/generators/conan_toolchain.cmake.
+
+{% set compiler, version, compiler_exe = detect_api.detect_clang_compiler("clang") %}
+
+include(standards)
+
+[settings]
+os=iOS
+os.version=15.0
+os.sdk=iphoneos
+arch=armv8
+compiler=apple-clang
+compiler.version={{ detect_api.default_compiler_version(compiler, version) if compiler else "16" }}
+compiler.cppstd=gnu17
+compiler.libcxx=libc++
+build_type=Release
+
+[conf]
+tools.cmake.cmaketoolchain:generator=Ninja
+# Forward slashes on purpose: Conan reads this as a quoted string, and the
+# backslashes os.path.join makes on Windows would turn "\t" and "\x86" into
+# other characters.
+tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "arm64-apple-ios.cmake") | replace("\\", "/") }}"]
+tools.cmake.cmake_layout:build_folder_vars=["settings.os", "settings.arch", "settings.build_type"]
+tools.build:skip_test=True

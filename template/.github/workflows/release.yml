@@ -184,6 +184,19 @@ jobs:
         id: final
         run: python3 scripts/release.py finalize "--tag=$GITHUB_REF_NAME"
 
+      # A Homebrew formula and winget manifests for the archives, to copy into
+      # a tap and a winget-pkgs fork: kept as the run's 'manifests' artifact.
+      - name: Homebrew formula and winget manifests
+        continue-on-error: true
+        run: python3 scripts/release.py manifests "--tag=$GITHUB_REF_NAME" "--repository=$RELEASES_REPO"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manifests
+          path: build/release/manifests/
+          if-no-files-found: ignore
+          retention-days: 30
+
       # Anyone can check where a file came from with the command:
       # 'gh attestation verify <file> -R <owner/repo>'
       # (Public repositories only).

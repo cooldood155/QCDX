@@ -322,8 +322,10 @@ function(pk_create_app)
   endforeach()
 
   if(${prefix}_INSTALL AND NOT ARG_NO_INSTALL)
+    # iOS (and any MACOSX_BUNDLE app) makes a bundle, which goes beside the programs
     install(TARGETS ${ARG_TARGET_NAME}
-      RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+      RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+      BUNDLE DESTINATION "${CMAKE_INSTALL_BINDIR}")
   endif()
 
   pk_register_targets(APPLICATION TARGETS ${ARG_TARGET_NAME})

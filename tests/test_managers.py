@@ -13,6 +13,9 @@ sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 from pklib import managers  # noqa: E402
 
 requires_ninja = pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja not installed")
+# Conan's toolchain in the template's presets: 4 native build types and 4 for every cross target
+CONAN_LINES = 4 * (1 + sum(1 for path in (ROOT / "template" / "profiles").iterdir()
+                           if (ROOT / "template" / "cmake" / "toolchains" / f"{path.name}.cmake").is_file()))
 
 
 def read(path):
@@ -26,7 +29,7 @@ def deps(project):
 # The template is on Conan, and its native presets have Conan's toolchain
 def test_template_is_conan():
     assert managers.read(str(ROOT / "template")) == "conan"
-    assert read(ROOT / "template" / "CMakePresets.json").count("generators/conan_toolchain.cmake") == 20
+    assert read(ROOT / "template" / "CMakePresets.json").count("generators/conan_toolchain.cmake") == CONAN_LINES
 
 
 # Dropping and adding back the native presets' toolchain gives the same file
@@ -34,7 +37,7 @@ def test_presets_round_trip(tmp_path):
     presets = tmp_path / "CMakePresets.json"
     shutil.copy(ROOT / "template" / "CMakePresets.json", presets)
     assert managers.set_presets(str(presets), conan=False)
-    assert read(presets).count("conan_toolchain.cmake") == 16
+    assert read(presets).count("conan_toolchain.cmake") == CONAN_LINES - 4
     assert not managers.set_presets(str(presets), conan=False)
     assert managers.set_presets(str(presets), conan=True)
     assert read(presets) == read(ROOT / "template" / "CMakePresets.json")
@@ -49,7 +52,7 @@ def test_new_with_fetch(pk, tmp_path):
     assert data["manager"] == "fetch"
     assert data["packages"]["catch2"]["fetch"]["tag"] == "v3.8.1"
     assert "fetch" not in data["packages"]["cmake"]
-    assert read(project / "CMakePresets.json").count("conan_toolchain.cmake") == 16
+    assert read(project / "CMakePresets.json").count("conan_toolchain.cmake") == CONAN_LINES - 4
 
 
 # pk new refuses a manager it doesn't know, before creating anything
@@ -279,7 +282,7 @@ def test_presets_toolchains(tmp_path, newline):
     assert managers.set_presets(str(presets), toolchain="vcpkg")
     text = presets.read_bytes().decode()
     assert text.count("$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake") == 4
-    assert text.count("conan_toolchain.cmake") == 16
+    assert text.count("conan_toolchain.cmake") == CONAN_LINES - 4
     assert managers.presets_toolchain(str(presets)) == "vcpkg"
     assert "\n" not in text.replace("\r\n", "") if newline == "\r\n" else "\r" not in text
     assert managers.set_presets(str(presets), toolchain="")

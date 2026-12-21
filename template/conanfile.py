@@ -120,6 +120,10 @@ class QcdxRecipe(ConanFile):
       if kind == "test":
         self.test_requires(dep["ref"])
       elif kind == "tool":
+        # ConanCenter's cmake downloads Kitware's builds, which FreeBSD has none
+        # of: the CMake on PATH builds the packages there
+        if dep["ref"].startswith("cmake/") and str(self.settings_build.os) == "FreeBSD":
+          continue
         self.tool_requires(dep["ref"])
 
   def build(self):

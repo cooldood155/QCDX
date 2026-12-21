@@ -246,6 +246,211 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "MinSizeRel"
       }
+    },
+
+    {
+      "name": "x86_64-linux-musl-debug",
+      "displayName": "Cross / Debug / x86_64-linux-musl",
+      "description": "Cross to Linux x86_64 with musl via x86_64-linux-musl-gcc. Requires: conan install . -pr:b profiles/native -pr:h profiles/x86_64-linux-musl -s build_type=Debug --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/linux-x86_64-musl-debug/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "x86_64-linux-musl-release",
+      "displayName": "Cross / Release / x86_64-linux-musl",
+      "description": "Cross to Linux x86_64 with musl via x86_64-linux-musl-gcc. Requires: conan install . -pr:b profiles/native -pr:h profiles/x86_64-linux-musl -s build_type=Release --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/linux-x86_64-musl-release/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "x86_64-linux-musl-relwithdebinfo",
+      "displayName": "Cross / RelWithDebInfo / x86_64-linux-musl",
+      "description": "Cross to Linux x86_64 with musl via x86_64-linux-musl-gcc. Requires: conan install . -pr:b profiles/native -pr:h profiles/x86_64-linux-musl -s build_type=RelWithDebInfo --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/linux-x86_64-musl-relwithdebinfo/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "x86_64-linux-musl-minsizerel",
+      "displayName": "Cross / MinSizeRel / x86_64-linux-musl",
+      "description": "Cross to Linux x86_64 with musl via x86_64-linux-musl-gcc. Requires: conan install . -pr:b profiles/native -pr:h profiles/x86_64-linux-musl -s build_type=MinSizeRel --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/linux-x86_64-musl-minsizerel/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
+    },
+
+    {
+      "name": "aarch64-linux-musl-debug",
+      "displayName": "Cross / Debug / aarch64-linux-musl",
+      "description": "Cross to Linux armv8 with musl via aarch64-linux-musl-gcc. Requires: conan install . -pr:b profiles/native -pr:h profiles/aarch64-linux-musl -s build_type=Debug --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/linux-armv8-musl-debug/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "aarch64-linux-musl-release",
+      "displayName": "Cross / Release / aarch64-linux-musl",
+      "description": "Cross to Linux armv8 with musl via aarch64-linux-musl-gcc. Requires: conan install . -pr:b profiles/native -pr:h profiles/aarch64-linux-musl -s build_type=Release --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/linux-armv8-musl-release/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "aarch64-linux-musl-relwithdebinfo",
+      "displayName": "Cross / RelWithDebInfo / aarch64-linux-musl",
+      "description": "Cross to Linux armv8 with musl via aarch64-linux-musl-gcc. Requires: conan install . -pr:b profiles/native -pr:h profiles/aarch64-linux-musl -s build_type=RelWithDebInfo --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/linux-armv8-musl-relwithdebinfo/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "aarch64-linux-musl-minsizerel",
+      "displayName": "Cross / MinSizeRel / aarch64-linux-musl",
+      "description": "Cross to Linux armv8 with musl via aarch64-linux-musl-gcc. Requires: conan install . -pr:b profiles/native -pr:h profiles/aarch64-linux-musl -s build_type=MinSizeRel --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/linux-armv8-musl-minsizerel/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
+    },
+
+    {
+      "name": "wasm32-emscripten-debug",
+      "displayName": "Cross / Debug / wasm32-emscripten",
+      "description": "Cross to WebAssembly via Emscripten (emcc). Requires: conan install . -pr:b profiles/native -pr:h profiles/wasm32-emscripten -s build_type=Debug --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/emscripten-wasm-debug/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "wasm32-emscripten-release",
+      "displayName": "Cross / Release / wasm32-emscripten",
+      "description": "Cross to WebAssembly via Emscripten (emcc). Requires: conan install . -pr:b profiles/native -pr:h profiles/wasm32-emscripten -s build_type=Release --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/emscripten-wasm-release/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "wasm32-emscripten-relwithdebinfo",
+      "displayName": "Cross / RelWithDebInfo / wasm32-emscripten",
+      "description": "Cross to WebAssembly via Emscripten (emcc). Requires: conan install . -pr:b profiles/native -pr:h profiles/wasm32-emscripten -s build_type=RelWithDebInfo --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/emscripten-wasm-relwithdebinfo/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "wasm32-emscripten-minsizerel",
+      "displayName": "Cross / MinSizeRel / wasm32-emscripten",
+      "description": "Cross to WebAssembly via Emscripten (emcc). Requires: conan install . -pr:b profiles/native -pr:h profiles/wasm32-emscripten -s build_type=MinSizeRel --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/emscripten-wasm-minsizerel/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
+    },
+
+    {
+      "name": "aarch64-linux-android-debug",
+      "displayName": "Cross / Debug / aarch64-linux-android",
+      "description": "Cross to Android arm64-v8a (API 24+) via the Android NDK. Requires: conan install . -pr:b profiles/native -pr:h profiles/aarch64-linux-android -s build_type=Debug --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/android-armv8-debug/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "aarch64-linux-android-release",
+      "displayName": "Cross / Release / aarch64-linux-android",
+      "description": "Cross to Android arm64-v8a (API 24+) via the Android NDK. Requires: conan install . -pr:b profiles/native -pr:h profiles/aarch64-linux-android -s build_type=Release --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/android-armv8-release/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "aarch64-linux-android-relwithdebinfo",
+      "displayName": "Cross / RelWithDebInfo / aarch64-linux-android",
+      "description": "Cross to Android arm64-v8a (API 24+) via the Android NDK. Requires: conan install . -pr:b profiles/native -pr:h profiles/aarch64-linux-android -s build_type=RelWithDebInfo --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/android-armv8-relwithdebinfo/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "aarch64-linux-android-minsizerel",
+      "displayName": "Cross / MinSizeRel / aarch64-linux-android",
+      "description": "Cross to Android arm64-v8a (API 24+) via the Android NDK. Requires: conan install . -pr:b profiles/native -pr:h profiles/aarch64-linux-android -s build_type=MinSizeRel --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/android-armv8-minsizerel/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
+    },
+
+    {
+      "name": "arm64-apple-ios-debug",
+      "displayName": "Cross / Debug / arm64-apple-ios",
+      "description": "Cross to iOS arm64 (iOS 15+) via Xcode's iphoneos SDK. Requires: conan install . -pr:b profiles/native -pr:h profiles/arm64-apple-ios -s build_type=Debug --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/ios-armv8-debug/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "arm64-apple-ios-release",
+      "displayName": "Cross / Release / arm64-apple-ios",
+      "description": "Cross to iOS arm64 (iOS 15+) via Xcode's iphoneos SDK. Requires: conan install . -pr:b profiles/native -pr:h profiles/arm64-apple-ios -s build_type=Release --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/ios-armv8-release/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "arm64-apple-ios-relwithdebinfo",
+      "displayName": "Cross / RelWithDebInfo / arm64-apple-ios",
+      "description": "Cross to iOS arm64 (iOS 15+) via Xcode's iphoneos SDK. Requires: conan install . -pr:b profiles/native -pr:h profiles/arm64-apple-ios -s build_type=RelWithDebInfo --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/ios-armv8-relwithdebinfo/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "arm64-apple-ios-minsizerel",
+      "displayName": "Cross / MinSizeRel / arm64-apple-ios",
+      "description": "Cross to iOS arm64 (iOS 15+) via Xcode's iphoneos SDK. Requires: conan install . -pr:b profiles/native -pr:h profiles/arm64-apple-ios -s build_type=MinSizeRel --build=missing",
+      "inherits": "cross-base",
+      "toolchainFile": "${sourceDir}/build/ios-armv8-minsizerel/generators/conan_toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel"
+      }
     }
   ],
 
@@ -298,7 +503,52 @@
     { "name": "aarch64-mingw-llvm-w64-relwithdebinfo",
       "configurePreset": "aarch64-mingw-llvm-w64-relwithdebinfo" },
     { "name": "aarch64-mingw-llvm-w64-minsizerel",
-      "configurePreset": "aarch64-mingw-llvm-w64-minsizerel" }
+      "configurePreset": "aarch64-mingw-llvm-w64-minsizerel" },
+
+    { "name": "x86_64-linux-musl-debug",
+      "configurePreset": "x86_64-linux-musl-debug" },
+    { "name": "x86_64-linux-musl-release",
+      "configurePreset": "x86_64-linux-musl-release" },
+    { "name": "x86_64-linux-musl-relwithdebinfo",
+      "configurePreset": "x86_64-linux-musl-relwithdebinfo" },
+    { "name": "x86_64-linux-musl-minsizerel",
+      "configurePreset": "x86_64-linux-musl-minsizerel" },
+
+    { "name": "aarch64-linux-musl-debug",
+      "configurePreset": "aarch64-linux-musl-debug" },
+    { "name": "aarch64-linux-musl-release",
+      "configurePreset": "aarch64-linux-musl-release" },
+    { "name": "aarch64-linux-musl-relwithdebinfo",
+      "configurePreset": "aarch64-linux-musl-relwithdebinfo" },
+    { "name": "aarch64-linux-musl-minsizerel",
+      "configurePreset": "aarch64-linux-musl-minsizerel" },
+
+    { "name": "wasm32-emscripten-debug",
+      "configurePreset": "wasm32-emscripten-debug" },
+    { "name": "wasm32-emscripten-release",
+      "configurePreset": "wasm32-emscripten-release" },
+    { "name": "wasm32-emscripten-relwithdebinfo",
+      "configurePreset": "wasm32-emscripten-relwithdebinfo" },
+    { "name": "wasm32-emscripten-minsizerel",
+      "configurePreset": "wasm32-emscripten-minsizerel" },
+
+    { "name": "aarch64-linux-android-debug",
+      "configurePreset": "aarch64-linux-android-debug" },
+    { "name": "aarch64-linux-android-release",
+      "configurePreset": "aarch64-linux-android-release" },
+    { "name": "aarch64-linux-android-relwithdebinfo",
+      "configurePreset": "aarch64-linux-android-relwithdebinfo" },
+    { "name": "aarch64-linux-android-minsizerel",
+      "configurePreset": "aarch64-linux-android-minsizerel" },
+
+    { "name": "arm64-apple-ios-debug",
+      "configurePreset": "arm64-apple-ios-debug" },
+    { "name": "arm64-apple-ios-release",
+      "configurePreset": "arm64-apple-ios-release" },
+    { "name": "arm64-apple-ios-relwithdebinfo",
+      "configurePreset": "arm64-apple-ios-relwithdebinfo" },
+    { "name": "arm64-apple-ios-minsizerel",
+      "configurePreset": "arm64-apple-ios-minsizerel" }
   ],
 
   "testPresets": [
@@ -586,6 +836,226 @@
         },
         { "type": "build",
           "name": "aarch64-mingw-llvm-w64-minsizerel"
+        }
+      ]
+    },
+    {
+      "name": "x86_64-linux-musl-debug",
+      "steps": [
+        { "type": "configure",
+          "name": "x86_64-linux-musl-debug"
+        },
+        { "type": "build",
+          "name": "x86_64-linux-musl-debug"
+        }
+      ]
+    },
+    {
+      "name": "x86_64-linux-musl-release",
+      "steps": [
+        { "type": "configure",
+          "name": "x86_64-linux-musl-release"
+        },
+        { "type": "build",
+          "name": "x86_64-linux-musl-release"
+        }
+      ]
+    },
+    {
+      "name": "x86_64-linux-musl-relwithdebinfo",
+      "steps": [
+        { "type": "configure",
+          "name": "x86_64-linux-musl-relwithdebinfo"
+        },
+        { "type": "build",
+          "name": "x86_64-linux-musl-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "x86_64-linux-musl-minsizerel",
+      "steps": [
+        { "type": "configure",
+          "name": "x86_64-linux-musl-minsizerel"
+        },
+        { "type": "build",
+          "name": "x86_64-linux-musl-minsizerel"
+        }
+      ]
+    },
+    {
+      "name": "aarch64-linux-musl-debug",
+      "steps": [
+        { "type": "configure",
+          "name": "aarch64-linux-musl-debug"
+        },
+        { "type": "build",
+          "name": "aarch64-linux-musl-debug"
+        }
+      ]
+    },
+    {
+      "name": "aarch64-linux-musl-release",
+      "steps": [
+        { "type": "configure",
+          "name": "aarch64-linux-musl-release"
+        },
+        { "type": "build",
+          "name": "aarch64-linux-musl-release"
+        }
+      ]
+    },
+    {
+      "name": "aarch64-linux-musl-relwithdebinfo",
+      "steps": [
+        { "type": "configure",
+          "name": "aarch64-linux-musl-relwithdebinfo"
+        },
+        { "type": "build",
+          "name": "aarch64-linux-musl-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "aarch64-linux-musl-minsizerel",
+      "steps": [
+        { "type": "configure",
+          "name": "aarch64-linux-musl-minsizerel"
+        },
+        { "type": "build",
+          "name": "aarch64-linux-musl-minsizerel"
+        }
+      ]
+    },
+    {
+      "name": "wasm32-emscripten-debug",
+      "steps": [
+        { "type": "configure",
+          "name": "wasm32-emscripten-debug"
+        },
+        { "type": "build",
+          "name": "wasm32-emscripten-debug"
+        }
+      ]
+    },
+    {
+      "name": "wasm32-emscripten-release",
+      "steps": [
+        { "type": "configure",
+          "name": "wasm32-emscripten-release"
+        },
+        { "type": "build",
+          "name": "wasm32-emscripten-release"
+        }
+      ]
+    },
+    {
+      "name": "wasm32-emscripten-relwithdebinfo",
+      "steps": [
+        { "type": "configure",
+          "name": "wasm32-emscripten-relwithdebinfo"
+        },
+        { "type": "build",
+          "name": "wasm32-emscripten-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "wasm32-emscripten-minsizerel",
+      "steps": [
+        { "type": "configure",
+          "name": "wasm32-emscripten-minsizerel"
+        },
+        { "type": "build",
+          "name": "wasm32-emscripten-minsizerel"
+        }
+      ]
+    },
+    {
+      "name": "aarch64-linux-android-debug",
+      "steps": [
+        { "type": "configure",
+          "name": "aarch64-linux-android-debug"
+        },
+        { "type": "build",
+          "name": "aarch64-linux-android-debug"
+        }
+      ]
+    },
+    {
+      "name": "aarch64-linux-android-release",
+      "steps": [
+        { "type": "configure",
+          "name": "aarch64-linux-android-release"
+        },
+        { "type": "build",
+          "name": "aarch64-linux-android-release"
+        }
+      ]
+    },
+    {
+      "name": "aarch64-linux-android-relwithdebinfo",
+      "steps": [
+        { "type": "configure",
+          "name": "aarch64-linux-android-relwithdebinfo"
+        },
+        { "type": "build",
+          "name": "aarch64-linux-android-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "aarch64-linux-android-minsizerel",
+      "steps": [
+        { "type": "configure",
+          "name": "aarch64-linux-android-minsizerel"
+        },
+        { "type": "build",
+          "name": "aarch64-linux-android-minsizerel"
+        }
+      ]
+    },
+    {
+      "name": "arm64-apple-ios-debug",
+      "steps": [
+        { "type": "configure",
+          "name": "arm64-apple-ios-debug"
+        },
+        { "type": "build",
+          "name": "arm64-apple-ios-debug"
+        }
+      ]
+    },
+    {
+      "name": "arm64-apple-ios-release",
+      "steps": [
+        { "type": "configure",
+          "name": "arm64-apple-ios-release"
+        },
+        { "type": "build",
+          "name": "arm64-apple-ios-release"
+        }
+      ]
+    },
+    {
+      "name": "arm64-apple-ios-relwithdebinfo",
+      "steps": [
+        { "type": "configure",
+          "name": "arm64-apple-ios-relwithdebinfo"
+        },
+        { "type": "build",
+          "name": "arm64-apple-ios-relwithdebinfo"
+        }
+      ]
+    },
+    {
+      "name": "arm64-apple-ios-minsizerel",
+      "steps": [
+        { "type": "configure",
+          "name": "arm64-apple-ios-minsizerel"
+        },
+        { "type": "build",
+          "name": "arm64-apple-ios-minsizerel"
         }
       ]
     }

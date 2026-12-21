@@ -167,6 +167,131 @@ jobs:
           pk run
           pk doctor
 
+  # The newer platforms, each with a project made by 'pk new': Alpine (musl)
+  # natively and as the x86_64-linux-musl cross target, FreeBSD natively, and
+  # the WebAssembly, Android and iOS cross targets; and the DEB, RPM and DMG
+  # installers 'release.py pack' makes. A cross build's program isn't run,
+  # but WebAssembly's is, in Node.js.
+  platforms:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: platform ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # Alpine and FreeBSD build Conan's packages (CMake too) from source
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: alpine x86_64,  os: ubuntu-24.04 }
+          - { name: alpine aarch64, os: ubuntu-24.04-arm }
+          - { name: freebsd,        os: ubuntu-24.04 }
+          - { name: wasm,           os: ubuntu-24.04 }
+          - { name: android,        os: ubuntu-24.04 }
+          - { name: ios,            os: macos-15 }
+          - { name: deb rpm,        os: ubuntu-24.04 }
+          - { name: dmg,            os: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Alpine, in a container
+        if: startsWith(matrix.name, 'alpine')
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src alpine:3.21 sh -euxc '
+            apk add --no-cache python3 py3-pip cmake samurai g++ git bash linux-headers
+            python3 -m venv /venv && . /venv/bin/activate
+            pip install --disable-pip-version-check . "conan>=2.4,<3"
+            conan profile detect --force
+            cd /tmp && pk new rocket --no-git --c-std=17 && cd rocket
+            pk build && pk test && pk run
+            if [ "$(uname -m)" = x86_64 ]; then pk build -x x86_64-linux-musl; fi'
+
+      - name: FreeBSD, in a VM
+        if: matrix.name == 'freebsd'
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
+        with:
+          release: '14.3'
+          usesh: true
+          # FreeBSD's default Python, whichever it is (3.11's packages are gone), with
+          # its pip and sqlite3 (a package of its own there, Conan's cache needs it)
+          prepare: |
+            pkg install -y python3 cmake ninja git
+            py="py$(python3 -c 'import sys; print("%d%d" % sys.version_info[:2])')"
+            pkg install -y "$py-pip" "$py-sqlite3"
+          run: |
+            set -eux
+            python3 -m venv --system-site-packages --without-pip /tmp/venv && . /tmp/venv/bin/activate
+            python -m pip install --disable-pip-version-check . "conan>=2.4,<3"
+            conan profile detect --force
+            cd /tmp && pk new rocket --no-git --c-std=17 && cd rocket
+            pk build && pk test && pk run
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: ${{ !startsWith(matrix.name, 'alpine') && matrix.name != 'freebsd' }}
+        with:
+          python-version: '3.13'
+      - name: QCDX, Conan, CMake, Ninja
+        if: ${{ !startsWith(matrix.name, 'alpine') && matrix.name != 'freebsd' }}
+        run: |
+          python -m pip install --disable-pip-version-check . "conan>=2.4,<3" "cmake>=3.30" ninja
+          conan profile detect --force
+          cd "$RUNNER_TEMP" && pk new rocket --no-git --c-std=17 --tests=none
+
+      - name: Emscripten SDK, build for WebAssembly, run in Node.js
+        if: matrix.name == 'wasm'
+        run: |
+          git clone --quiet --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 7.0.5
+          "$RUNNER_TEMP/emsdk/emsdk" activate 7.0.5
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          cd "$RUNNER_TEMP/rocket"
+          pk build -x wasm32-emscripten
+          node build/wasm32-emscripten-debug/bin/rocket.js | tee out.txt
+          grep -q "rocket 0.0.0" out.txt
+
+      - name: Build for Android (arm64-v8a)
+        if: matrix.name == 'android'
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cd "$RUNNER_TEMP/rocket"
+          pk build -x aarch64-linux-android
+          file build/aarch64-linux-android-debug/bin/rocket | tee out.txt
+          grep -q "ARM aarch64" out.txt
+
+      - name: Build for iOS (arm64)
+        if: matrix.name == 'ios'
+        run: |
+          cd "$RUNNER_TEMP/rocket"
+          pk build -x arm64-apple-ios
+          lipo -info build/arm64-apple-ios-debug/bin/rocket.app/rocket | tee out.txt
+          grep -q "arm64" out.txt
+
+      - name: DEB and RPM installers
+        if: matrix.name == 'deb rpm'
+        run: |
+          command -v rpmbuild >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq rpm; }
+          cd "$RUNNER_TEMP/rocket"
+          echo "MIT License" > LICENSE
+          echo 'PK_RELEASE_INSTALLERS="DEB RPM"' >> scripts/helpers/release/release.conf
+          python scripts/release.py stage linux-x86_64
+          python scripts/release.py pack linux-x86_64
+          dpkg-deb -I build/release/dist/rocket-0.0.0-linux-x86_64.deb
+          rpm -qip build/release/dist/rocket-0.0.0-linux-x86_64.rpm
+          python scripts/release.py manifests --tag=v0.0.0 --repository=example/rocket
+          cat build/release/manifests/homebrew/rocket.rb
+
+      - name: DMG installer
+        if: matrix.name == 'dmg'
+        run: |
+          cd "$RUNNER_TEMP/rocket"
+          echo "MIT License" > LICENSE
+          echo 'PK_RELEASE_INSTALLERS="DragNDrop"' >> scripts/helpers/release/release.conf
+          python scripts/release.py stage macos-armv8
+          python scripts/release.py pack macos-armv8
+          hdiutil imageinfo build/release/dist/rocket-0.0.0-macos-armv8.dmg | head -5
+
   dist:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -391,7 +516,7 @@ jobs:
   # The one check main's ruleset requires: every job passed, or was skipped
   # because the pull request changed nothing it tests.
   ci-gate:
-    needs: [changes, pytest, managers, toolchains, dist, smoke, kit-packages]
+    needs: [changes, pytest, managers, toolchains, platforms, dist, smoke, kit-packages]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -220,6 +220,9 @@ def _main(
             argv = [conan, *base, pk.root, *profiles, "-s", f"build_type={build_type}"]
             if with_build:
                 argv.append("--build=missing")
+            if os.environ.get("PK_CMAKE_VERSION"):
+                # the profile's platform cmake (FreeBSD), which conan.lock can't name: the rest stays locked
+                argv.append("--lockfile-partial")
             if pk.run(argv + extra_args + extra):
                 status = 1
 

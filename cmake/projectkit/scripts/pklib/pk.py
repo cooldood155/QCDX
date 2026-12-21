@@ -35,8 +35,8 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from . import generators, managers, msvc, problems, readers, standards, targets, toolchains, tools
 from . import tree as pktree
 from .common import (BUILD_TYPES, KIT_DIR, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
-                     have, host_arch, host_platform, lines, load_conf, native_path, out, output, prefetch_versions,
-                     remove, repo_root, run, script_env, setup_output, shown, walk_files)
+                     have, host_arch, host_platform, linux_distro, lines, load_conf, native_path, out, output,
+                     prefetch_versions, remove, repo_root, run, script_env, setup_output, shown, walk_files)
 from .problems import Problem, fix_hint, fix_run
 from .steps import Result, Runner
 from .verify_base import Verify
@@ -349,6 +349,15 @@ def preset_query(query: str, preset: str = "") -> Tuple[str, ...]:
     return answer
 
 
+def platform_cmake() -> str:
+    """On FreeBSD, the version of the CMake pk uses: profiles/native hands it to Conan as
+    [platform_tool_requires], ConanCenter's cmake has no FreeBSD build. '' elsewhere."""
+    if host_platform() != "freebsd":
+        return ""
+    found = re.search(r"cmake version (\d+(?:\.\d+)+)", capture([tools.find("cmake") or "cmake", "--version"])[1])
+    return found.group(1) if found else ""
+
+
 class Pk:
     def __init__(self, root: str) -> None:
         self.root = root
@@ -365,6 +374,8 @@ class Pk:
         self.self_name = os.environ.get("PK_SELF_NAME") or "./" + self.layout.rel("scripts", "pk.py")
         self.plan = managers.plan(root)
         self.manager = self.plan.default
+        if "conan" in self.plan.managers and not os.environ.get("PK_CMAKE_VERSION") and platform_cmake():
+            os.environ["PK_CMAKE_VERSION"] = platform_cmake()
         self.deps_toolchain = ""
         self.default_type = conf.get("PK_DEFAULT_TYPE", "Debug")
         self.default_jobs = conf.get("PK_DEFAULT_JOBS")
@@ -525,6 +536,14 @@ class Pk:
             return f"pacman -S {prefix}-clang-tools-extra" if clang_tool else f"pacman -S {prefix}-{tool}"
         if system == "macos":
             return "brew install llvm" if clang_tool else f"brew install {tool}"
+        if system == "freebsd":
+            return f"pkg install {'llvm' if clang_tool else tool}   (as root)"
+        name = "clang-tools-extra" if clang_tool else tool
+        command = {"alpine": "apk add", "arch": "pacman -S", "suse": "zypper install", "fedora": "dnf install",
+                   "debian": "apt install"}.get(linux_distro(), "")
+        if command:
+            return f"sudo {command} {'clang' if clang_tool and command == 'apk add' else name}   " \
+                   "(or your distribution's package)"
         return f"sudo apt install {tool}   (or your distribution's package)"
 
     def install_fix(self, tool: str) -> Dict[str, object]:
@@ -552,6 +571,7 @@ class Pk:
         python = os.environ.get("PK_PYTHON") or sys.executable
         env = dict(os.environ, PK_CONAN=os.environ.get("PK_CONAN") or "conan",
                    PK_NATIVE_PROFILE=self.native_profile)
+        env.pop("PK_CMAKE_VERSION", None)  # conan.lock pins ConanCenter's cmake, never a platform one
         return run([python, DEPS_SCRIPT, *args], env=env)
 
     def flag_meaning(self, flag: str) -> str:
@@ -1158,6 +1178,8 @@ class Pk:
         checksum = zlib.crc32(f"{picked}|{os.environ.get('PK_CXX', '')}".encode()) if picked else 0
         if os.environ.get("PK_CC_KIND"):  # the Visual Studio generators: MSVC's ABI with no PK_CC
             checksum = zlib.crc32(os.environ["PK_CC_KIND"].encode(), checksum)
+        if os.environ.get("PK_CMAKE_VERSION"):
+            checksum = zlib.crc32(os.environ["PK_CMAKE_VERSION"].encode(), checksum)
         for name in ("conanfile.py", "conanfile.txt", "deps.json", "conan.lock",
                      self.layout.rel("profiles", self.native_profile),
                      self.layout.rel("profiles", standards.PROFILE_NAME), host_profile):
@@ -2805,7 +2827,8 @@ class Pk:
             data = managers.load(self.root)
             commit, where = managers.ensure_vcpkg_baseline(data)
             if commit:
-                managers.write_text(managers.manifest_path(self.root), json.dumps(managers.ordered(data), indent=2) + "\n")
+                text = json.dumps(managers.ordered(data), indent=2) + "\n"
+                managers.write_text(managers.manifest_path(self.root), text)
                 self.info(f"vcpkg baseline {commit[:12]} ({where})")
             elif where:
                 self.warn(f"no vcpkg baseline ({where}): Visual Studio's vcpkg needs one")

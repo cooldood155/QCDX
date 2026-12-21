@@ -297,7 +297,7 @@ def walk_files(top: str) -> Iterator[str]:
 
 def host_platform() -> str:
     """Identifies the current operating system. Variations normalized to
-    'linux', 'macos', 'windows', or 'unknown'."""
+    'linux', 'macos', 'windows', 'freebsd', or 'unknown'."""
     system = platform.system()
     if system == "Linux":
         return "linux"
@@ -305,7 +305,27 @@ def host_platform() -> str:
         return "macos"
     if system == "Windows" or system.startswith(("MINGW", "MSYS", "CYGWIN")):
         return "windows"
+    if system == "FreeBSD":
+        return "freebsd"
     return "unknown"
+
+
+def linux_distro(path: str = "/etc/os-release") -> str:
+    """The Linux distribution's family by its package manager: debian, fedora,
+    alpine, arch, suse, or '' when /etc/os-release doesn't say."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            fields = dict(line.rstrip("\n").split("=", 1) for line in file if "=" in line)
+    except OSError:
+        return ""
+    names = (fields.get("ID", "") + " " + fields.get("ID_LIKE", "")).replace('"', "").lower().split()
+    for family, members in (("alpine", ("alpine",)), ("arch", ("arch", "manjaro")),
+                            ("suse", ("suse", "opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles")),
+                            ("fedora", ("fedora", "rhel", "centos", "rocky", "almalinux")),
+                            ("debian", ("debian", "ubuntu"))):
+        if any(name in members for name in names):
+            return family
+    return ""
 
 
 def host_arch() -> str:

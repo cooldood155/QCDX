@@ -67,6 +67,16 @@ PK_RELEASE_ASSETS names as they are
 
 - add PK_RELEASE_EXTRA, write SHA256SUMS and build/release/notes.md
 
+#### manifests [--tag=TAG] [--repository=OWNER/NAME]
+
+- a Homebrew formula (the macOS and Linux `.tar.gz` archives, per OS and
+  CPU) and winget's three manifests (the Windows `.zip`s, as portable
+  programs: every `bin/*.exe`) for the release, in build/release/manifests/.
+  The download URLs are the release's on OWNER/NAME (default
+  `PK_RELEASES_REPO`, then `GITHUB_REPOSITORY`). Copy them into your tap
+  (`Formula/<name>.rb`) and a fork of `microsoft/winget-pkgs`
+  (`manifests/...`); pk doesn't push them anywhere.
+
 #### list
 
 - every target, its CI runner and if it's capable of building here
@@ -135,6 +145,23 @@ the file is read from the environment.
 | `PK_RELEASE_HASH_LINK` | | `{sha256}` URL each hash in the notes links to |
 | `PK_RELEASE_README` | | file synced to the releases repository's `README.md` |
 | `PK_RELEASE_SYNC` | | repository files synced to the releases repository using their own names |
+| `PK_RELEASE_INSTALLERS` | | CPack installers `pack` makes too, for the targets of their OS: `DEB`, `RPM` (Linux), `WIX`, `NSIS` (Windows), `DragNDrop`, `productbuild` (macOS); named like the archive (`rocket-1.2.0-linux-x86_64.deb`). CMakeLists.txt needs `pk_enable_cpack()` |
+| `PK_RELEASE_PUBLISHER` | the repository's owner | winget's `Publisher` and the first part of its `PackageIdentifier` |
+| `PK_RELEASE_LICENSE` | | an SPDX id, for Homebrew's `license` and winget's `License` |
+| `PK_RELEASE_DESCRIPTION` | the project's name | Homebrew's `desc` and winget's `ShortDescription` |
+| `PK_RELEASE_HOMEPAGE` | the repository's page | Homebrew's `homepage` and winget's `PackageUrl` |
+
+### Installers
+
+`pk_enable_cpack()` gives CPack's installer generators what they need when the
+project doesn't: DEB's maintainer (`CPACK_PACKAGE_CONTACT`, else the vendor)
+and the *target's* architecture for DEB and RPM (cross builds included), a
+WiX upgrade GUID that stays the same for every version of the project (an
+install upgrades the one before), the project's `LICENSE` as a `.txt` WiX and
+the DMG can show, the DMG's volume name. Set any of them before
+`pk_enable_cpack()` to have your own. `pack` checks each installer's tool
+first: `rpmbuild` for RPM, WiX (`wix`, v4+, or v3's `candle`) for WIX,
+`makensis` for NSIS.
 
 ### Targets and runners
 

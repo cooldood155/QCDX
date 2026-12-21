@@ -75,7 +75,20 @@ compiler.mode=icx
 [conf]
 tools.cmake.cmaketoolchain:generator=Ninja
 tools.build:skip_test=False
+{% if platform.system() == "Linux" and detect_api.detect_libc()[0] == "musl" %}
+# musl (Alpine): Conan has no libc setting, so this keeps ConanCenter's glibc
+# binaries out of the package IDs; packages build from source, once
+user.qcdx:libc=musl
+tools.info.package_id:confs=["user.qcdx:libc"]
+{% endif %}
 # 'pk build --toolchain=NAME' (PK_CC/PK_CXX): this compiler, not the detected one.
 {% if wanted %}
 tools.build:compiler_executables={"c": "{{ wanted | replace("\\", "/") }}", "cpp": "{{ os.getenv("PK_CXX", "") | replace("\\", "/") }}"}
+{% endif %}
+
+# FreeBSD: ConanCenter's cmake has no build for it, so every recipe's
+# tool_requires on cmake takes the CMake pk uses (pk gives its version)
+{% if os.getenv("PK_CMAKE_VERSION") %}
+[platform_tool_requires]
+cmake/{{ os.getenv("PK_CMAKE_VERSION") }}
 {% endif %}
