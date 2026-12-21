@@ -214,10 +214,12 @@ jobs:
         with:
           release: '14.3'
           usesh: true
-          # FreeBSD's default Python, whichever it is (3.11's packages are gone), and its pip
+          # FreeBSD's default Python, whichever it is (3.11's packages are gone), with
+          # its pip and sqlite3 (a package of its own there, Conan's cache needs it)
           prepare: |
             pkg install -y python3 cmake ninja git
-            pkg install -y "py$(python3 -c 'import sys; print("%d%d" % sys.version_info[:2])')-pip"
+            py="py$(python3 -c 'import sys; print("%d%d" % sys.version_info[:2])')"
+            pkg install -y "$py-pip" "$py-sqlite3"
           run: |
             set -eux
             python3 -m venv --system-site-packages --without-pip /tmp/venv && . /tmp/venv/bin/activate
