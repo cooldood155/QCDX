@@ -55,7 +55,10 @@ run the tests on those binaries.
   system) put `user.qcdx:libc=musl` into every package ID: ConanCenter's
   glibc binaries are never taken, every package builds once for musl.
 - **FreeBSD**: a native build, as on Linux (`pkg install cmake ninja git
-  py311-conan`, or pip's Conan); `pk doctor`'s install hints say `pkg install`.
+  databases/py-sqlite3`, then pip's Conan: Python's sqlite3, which Conan needs,
+  is a package of its own there); `pk doctor`'s install hints say `pkg install`.
+  ConanCenter's `cmake` has no FreeBSD build, so the CMake on PATH builds the
+  packages there instead of the one `deps.json` pins.
 - **WebAssembly** (`cross-wasm32-emscripten`): Emscripten's `emcc`, from an
   active Emscripten SDK (`source emsdk_env.sh`); programs are `<app>.js` +
   `<app>.wasm`, for Node.js or a browser.

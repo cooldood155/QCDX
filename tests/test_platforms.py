@@ -181,3 +181,34 @@ def test_pack_makes_a_deb(pk, tmp_path):
     assert 'set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")' in cache
     assert 'set(CPACK_PACKAGE_CONTACT "rocket maintainers")' in cache
     assert "CPACK_WIX_UPGRADE_GUID" in cache and "pk-cpack/LICENSE.txt" in cache
+
+
+# ConanCenter's cmake recipe downloads Kitware's builds, which FreeBSD has none of:
+# the template's recipe leaves it out there, the CMake on PATH builds the packages
+def test_template_recipe_skips_cmake_tool_on_freebsd(monkeypatch):
+    import importlib.util
+    import types
+
+    # the recipe only needs these names to load, not Conan itself
+    for name, names in (("conan", ["ConanFile"]), ("conan.tools", []),
+                        ("conan.tools.cmake", ["cmake_layout", "CMake", "CMakeDeps", "CMakeToolchain"]),
+                        ("conan.tools.files", ["save", "load"])):
+        module = types.ModuleType(name)
+        for attribute in names:
+            setattr(module, attribute, type(attribute, (), {}))
+        monkeypatch.setitem(sys.modules, name, module)
+    spec = importlib.util.spec_from_file_location("pk_template_recipe", ROOT / "template" / "conanfile.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    recipe = module.QcdxRecipe
+    packages = json.loads(read(ROOT / "template" / "deps.json"))["packages"]
+    assert packages["cmake"] == {**packages["cmake"], "ref": "cmake/[>=3.30 <5]", "kind": "tool"}
+    want_tests = [dep["ref"] for dep in packages.values() if dep.get("kind") == "test"]
+    for system, want_tools in (("Linux", ["cmake/[>=3.30 <5]"]), ("Macos", ["cmake/[>=3.30 <5]"]),
+                               ("Windows", ["cmake/[>=3.30 <5]"]), ("FreeBSD", [])):
+        tools, tests = [], []
+        fake = types.SimpleNamespace(recipe_folder=str(ROOT / "template"), settings_build=types.SimpleNamespace(os=system),
+                                     tool_requires=tools.append, test_requires=tests.append)
+        fake._pk_deps = lambda fake=fake: recipe._pk_deps(fake)
+        recipe.build_requirements(fake)
+        assert (tools, tests) == (want_tools, want_tests), system

@@ -54,7 +54,9 @@ satisfies it.
 | Kit through `FetchContent` | 3.25 | same file; it also uses `CMAKE_FIND_PACKAGE_REDIRECTS_DIR` (3.24) |
 | CMake that Conan builds dependencies with | 3.30 to < 5 | `deps.json`: `cmake/[>=3.30 <5]` as a `tool_requires` |
 
-The last row of the table is a Conan package (not CMake on `PATH`). The systems
+The last row of the table is a Conan package (not CMake on `PATH`), except on
+FreeBSD, which ConanCenter's `cmake` has no build for: there it is CMake on
+`PATH`. The systems
 CMake has no upper bound in the project files (e.g., CMake 4.x works).
 
 ### Conan
