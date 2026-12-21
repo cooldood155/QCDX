@@ -123,6 +123,11 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Fixed
 
+- `pk new`'s first commit failed when the user's commit hooks fixed files, as
+  pre-commit's formatters do when git's template directory installs them in
+  every new repository: pk commits again with the hooks' fixes. The template's
+  code generator no longer puts the project's name in lines that a longer name
+  pushes past clang-format's column limit. `pk -version` is `pk --version`.
 - FreeBSD builds failed installing Conan's `cmake` tool, which has no FreeBSD
   build on ConanCenter: there `profiles/native` gives Conan the CMake pk uses as
   a `[platform_tool_requires]`, for the template's pin and recipes' own (Catch2's),
