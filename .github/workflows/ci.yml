@@ -116,6 +116,13 @@ jobs:
         uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a # v1.2.5
         with:
           xmake-version: latest
+      # Spack's own clingo, which it bootstraps once per Spack version
+      - name: Spack's bootstrap store
+        if: matrix.manager == 'spack'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.spack/bootstrap
+          key: spack-bootstrap-v1.2.3-${{ runner.os }}-${{ runner.arch }}
       - name: Spack
         if: matrix.manager == 'spack'
         run: |

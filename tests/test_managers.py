@@ -469,6 +469,35 @@ def test_conan_with_no_packages(pk, tmp_path, monkeypatch):
     assert (project / "build" / "Debug" / "generators" / "conan_toolchain.cmake").is_file()
 
 
+# spack.yaml takes pk's CMake, Ninja and GNU make as externals: Spack doesn't build its own
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in tools are shell scripts")
+def test_spack_externals(tmp_path, monkeypatch):
+    from pklib import common, tools
+
+    def tool(where, name, says):
+        where.mkdir(parents=True, exist_ok=True)
+        (where / name).write_text(f"#!/bin/sh\necho '{says}'\n", encoding="utf-8")
+        (where / name).chmod(0o755)
+        return str(where / name)
+
+    monkeypatch.setenv("PK_CMAKE", tool(tmp_path / "kitware" / "bin", "cmake", "cmake version 4.5.1"))
+    monkeypatch.setenv("PK_NINJA", tool(tmp_path / "loose", "ninja", "1.13.2"))  # in no bin/
+    monkeypatch.setenv("PK_MAKE", tool(tmp_path / "usr" / "bin", "make", "GNU Make 4.4.1"))
+    tools.lookup.cache_clear()
+    monkeypatch.setattr(common, "_VERSIONS", {})
+    found = managers.spack_externals()
+    tools.lookup.cache_clear()
+    prefix = str(tmp_path).replace("\\", "/")
+    assert found == [("cmake", "4.5.1", f"{prefix}/kitware"), ("gmake", "4.4.1", f"{prefix}/usr")]
+
+    data = {"manager": "spack", "packages": {"fmt": {"ref": "fmt/[>=10]"}}}
+    text = managers.spack_yaml(data, "/p/build/spack/view", found)
+    assert text.endswith('  - "fmt@10:"\n  view: "/p/build/spack/view"\n  packages:\n    cmake:\n      externals:\n'
+                         f'      - spec: "cmake@4.5.1"\n        prefix: "{prefix}/kitware"\n    gmake:\n'
+                         f'      externals:\n      - spec: "gmake@4.4.1"\n        prefix: "{prefix}/usr"\n'), text
+    assert "packages:" not in managers.spack_yaml(data, "/p/build/spack/view")
+
+
 # On Windows 'conan profile detect' picks Visual Studio, and MSYS2's gcc and
 # clang can't take that default profile's runtime settings
 @pytest.mark.skipif(shutil.which("conan") is None or shutil.which("gcc") is None, reason="needs conan and gcc")

@@ -1354,7 +1354,7 @@ class Pk:
         env_dir = os.path.join(self.root, managers.SPACK_ENV)
         view = os.path.join(env_dir, managers.SPACK_VIEW)
         try:
-            text = managers.spack_yaml(self.plan.data, os.path.abspath(view))
+            text = managers.spack_yaml(self.plan.data, os.path.abspath(view), managers.spack_externals())
         except managers.ManagerError as error:
             self.manager_spec_die(error)
             return
