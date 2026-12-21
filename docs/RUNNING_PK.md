@@ -3,7 +3,7 @@
 There are two different ways `pk` is run:
 
 - **As a command** from the `qcdx` package. The installer puts a `pk`
-  executable on the systems `PATH`, allowing it to work from every shell: bash,
+  executable on the system's `PATH`, allowing it to work from every shell: bash,
   zsh, PowerShell, cmd, MSYS2, etc. The **same command** is also installed as
   `qcdx`; the two are identical, and `qcdx` is the name `uvx qcdx` and
   `pipx run qcdx` look for when running QCDX without installing it.
@@ -70,7 +70,8 @@ pipx install "qcdx[tools]"
 ```
 
 *Tools* already installed on the system are always used over the ones the extra
-brings in.
+brings in. On MSYS2, install CMake and Ninja with pacman and leave the extra
+out: PyPI has no CMake or Ninja built for MSYS2's Python.
 
 **Update or remove** it later:
 
@@ -180,7 +181,7 @@ shell. Use [pipx](#pipx-recommended) there to get `pk` everywhere.
 ## 4. Use the project's own script
 
 Every QCDX kitted project has `scripts/pk.py`. Without a project yet, one must
-be create (shown how without installing QCDX below) in any of these ways:
+be created (shown how without installing QCDX below) in any of these ways:
 
 ```bash
 gh repo create myproject --template cooldood155/QCDX-template --public --clone
@@ -208,7 +209,7 @@ Then run `scripts/pk.py` from the project root:
 python scripts\pk.py build  # PowerShell, cmd
 ```
 
-To type `pk` instead of invoking the projects python script directly, install
+To type `pk` instead of invoking the project's Python script directly, install
 the shell function. It will run the nearest `scripts/pk.py` above the CWD,
 allowing `pk` to work anywhere inside any QCDX project, with tab completion.
 Outside of a project it finds nothing to run and reports an error.

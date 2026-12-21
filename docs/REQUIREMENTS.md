@@ -32,7 +32,8 @@ environment. Every problem comes with the command that fixes it.
 
 installs Conan, CMake and Ninja along with `pk`, within the same limits
 (`conan>=2.4,<3`, `cmake>=3.30`, `ninja`). The system is responsible for
-providing a compiler.
+providing a compiler. PyPI has no CMake or Ninja built for MSYS2's Python:
+there, pacman installs them and `pipx install qcdx` leaves the extra out.
 
 ### Python
 
@@ -105,7 +106,7 @@ compiler:
 | GCC | 13 | 16.2 | CI builds with 13 (cross), 14 (Linux) and 16 (MSYS2); CMake can ask for C++23 from GCC 11 and C23 from 9 |
 | Clang | 18 | 23 | unchanged since QCDX 0.3; older may work (CMake can ask for C++23 from Clang 12) but hasn't been tried |
 | AppleClang | 15 | 21 | `cppstd=23` from AppleClang 13; 15 is the oldest any QCDX doc lists |
-| MSVC | not supported | - | no profile, flags or verify target for it yet |
+| MSVC | Visual Studio 2022, C++23 with C17 | not checked | Conan's `msvc` takes C11 and C17 only, so a C23 project stops with PK401 (`pk std 23 17`); CI builds with Visual Studio 2022's, as `cl` and as clang-cl |
 
 The standards profile (`profiles/standards`) sets them for the project only
 (`&:compiler.cppstd`, `&:compiler.cstd`). Conan's profile plugin checks only
@@ -230,10 +231,27 @@ is why `pip` needs `--break-system-packages`; `pipx` avoids this.
 `pk` chooses the MSYS2 environment from the first compiler found on `PATH`.
 
 `profiles/native` behaves differently outside of an MSYS2 shell. Without
-`MSYSTEM` it falls back to Conan's default detection, which prefers
-`CC`/`CXX` and then **MSVC** if Visual Studio is installed, and MSVC isn't
-supported yet. From PowerShell or cmd, set `CC`/`CXX` to the MSYS2 compiler
-first (CI does too). `pk doctor` says which compiler it found.
+`MSYSTEM` and without `--toolchain` it falls back to Conan's default
+detection, which prefers `CC`/`CXX` and then **MSVC** if Visual Studio is
+installed. To build with the MSYS2 compiler from PowerShell or cmd, name it:
+`pk build --toolchain=C:/msys64/ucrt64/bin/gcc.exe`, or set `CC`/`CXX` to it
+(CI does). `pk doctor` says which compiler it found.
+
+### Windows (Visual Studio)
+
+Visual Studio 2022 or newer, or its Build Tools, with the "Desktop
+development with C++" workload, then from PowerShell:
+
+```powershell
+py -m pip install --user pipx
+py -m pipx install "qcdx[tools]"
+pk build --toolchain=msvc        # or clang-cl, icx
+```
+
+pk finds Visual Studio and loads its environment itself, from any shell
+([`PK.md`](../cmake/projectkit/docs/PK.md#compilers-on-windows));
+`pk config set build.toolchain msvc` makes it your default. Projects on MSVC
+are C17 (`pk new --c-std=17`, or `pk std 23 17`).
 
 ## Versions Pinned in CI
 

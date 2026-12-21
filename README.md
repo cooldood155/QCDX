@@ -42,7 +42,9 @@ pipx install qcdx              # pk, with your own Conan, CMake and Ninja
 pipx install "qcdx[tools]"     # pk, plus Conan, CMake and Ninja
 ```
 
-`uv tool install qcdx` works the same way. No installer? Every
+On MSYS2, install CMake and Ninja with pacman and use the first line: PyPI
+has no CMake or Ninja built for MSYS2's Python. `uv tool install qcdx` works
+the same way. No installer? Every
 [release](https://github.com/cooldood155/QCDX/releases) has `pk.pyz`, all of
 QCDX in one file: `python pk.pyz new myproject`. Every way to install it, and
 how to make your shell find `pk`, is in
@@ -69,7 +71,7 @@ is what it is: [`REQUIREMENTS.md`](docs/REQUIREMENTS.md).
 ```bash
 pk new myproject --description="What this project is" --license=MIT
 cd myproject
-pk doctor
+pk doctor --fix
 pk build
 pk run
 pk test
@@ -360,7 +362,7 @@ GitHub template ("Use this template") instead.
 
 | Document | Covers |
 | :-- | :-- |
-| [`FROM_ZERO_TO_PROJECT.md`](docs/FROM_ZERO_TO_PROJECT.md) | from an empty directory to a packaged project |
+| [`FROM_ZERO_TO_PROJECT.md`](docs/FROM_ZERO_TO_PROJECT.md) | from nothing installed to a packaged project, easiest way first: install, create, build, code, verify, package, cross build |
 | [`RUNNING_PK.md`](docs/RUNNING_PK.md) | installing pk, per-user defaults, checking it works, troubleshooting |
 | [`REQUIREMENTS.md`](docs/REQUIREMENTS.md) | the tools needed to develop a QCDX (`pk new`) project, and their versions |
 | [`PLATFORMS.md`](docs/PLATFORMS.md) | every system a QCDX project's compiled code can be built for and run on |
