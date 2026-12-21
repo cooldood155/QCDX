@@ -70,6 +70,7 @@ COMMANDS = (
     ("project and shell", "rename", "", "bootstrap", "rename a project made from the template"),
     ("project and shell", "std", "", "standard", "show or set the project's C and C++ standards"),
     ("project and shell", "generator", "gen", "", "show or set the project's default CMake generator"),
+    ("project and shell", "ide", "", "editor", "write the files VS Code or Visual Studio need (CLion, Xcode: how)"),
     ("project and shell", "help", "", "", "show help ('help <command>' for one command)"),
     ("project and shell", "shell-init", "", "", "print a 'pk' function + completion for bash or PowerShell"),
 )
@@ -381,7 +382,8 @@ class Pk:
         self.default_jobs = conf.get("PK_DEFAULT_JOBS")
         self.stage_dir = conf.get("PK_STAGE_DIR", "stage")
         self.native_profile = conf.get("PK_NATIVE_PROFILE", "native")
-        self.default_toolchain = conf.get("PK_TOOLCHAIN", "") or toolchains.user_default()
+        self.project_toolchain = conf.get("PK_TOOLCHAIN", "")
+        self.default_toolchain = self.project_toolchain or toolchains.user_default()
         self.format_exclude = conf.get("PK_FORMAT_EXCLUDE",
                                        f"{self.layout.rel('kit')}/ build/ stage/ _install/").split()
         self.upstream_url = conf.get("PK_UPSTREAM_URL", "https://github.com/cooldood155/QCDX.git")
@@ -640,6 +642,7 @@ class Pk:
             "shell-init": "shell-init [bash|powershell]",
             "std": "std [CXX [C]] [--cxx=N] [--c=N] [-n]",
             "generator": "generator [NAME] [-n]",
+            "ide": "ide [add|update|remove] [IDE...]",
         }.get(command, command)
 
     def examples(self, command: str) -> List[str]:
@@ -673,6 +676,8 @@ class Pk:
             "std": [f"{s} std", f"{s} std 20", f"{s} std 17 11", f"{s} std --c=17 -n"],
             "generator": [f"{s} generator", f'{s} generator "Unix Makefiles"', f"{s} generator multi",
                           f"{s} build -G make    (this tree only)"],
+            "ide": [f"{s} ide", f"{s} ide add vscode", f"{s} ide add vs", f"{s} ide update",
+                    f"{s} ide remove vscode"],
             "shell-init": [
                 f'eval "$(python3 {native_path(self.root)}/{self.layout.rel("scripts", "pk.py")} shell-init)"'
                 "    # once, in ~/.bashrc",
@@ -730,6 +735,12 @@ class Pk:
                       f"{self.stage_dir}/pk-stage.txt, one 'kind|field|value' record per line:",
                       "  meta|type|Debug   file|lib/libx.a   check|<label>|pass   result|passed",
                       "Your build tree and its options are not touched."],
+            "ide": ["vscode writes .vscode/ (settings, tasks running pk, a debug configuration per app,",
+                    "the extensions to install), vs writes .vs/launch.vs.json (a debug configuration",
+                    "per app); both let their files past .gitignore. CLion and Xcode need no files:",
+                    "'ide' says how to open the project in them. pk owns only its 'pk: ...' entries",
+                    "and its settings; the rest of each file is yours. 'update' writes them again",
+                    "after an app is added ('tree apply' runs it)."],
             "shell-init": ["Without an argument: powershell when started outside an MSYS2 shell on",
                            "Windows, bash everywhere else."],
             "fix": ["Every error pk reports is kept in build/pk-last-error.json with its fix. 'fix'",
@@ -2794,6 +2805,20 @@ class Pk:
             self.warn(f"{wanted} hasn't been tested with QCDX yet; tell us how it goes")
         return 0
 
+    def ide_project(self):
+        from . import ide
+
+        return ide.Project(self.root, self.layout.rel("scripts", "pk.py"), self.app_names(),
+                           toolchains.msvc_family(self.project_toolchain) in ("msvc", "clang-cl", "intel-cl"))
+
+    def cmd_ide(self, args: List[str]) -> int:
+        from . import ide
+
+        self.cmd = "ide"
+        if args and args[0] in ("-h", "--help"):
+            return self.help_command("ide")
+        return ide.main(args, self.ide_project(), self.self_name, self.project)
+
     def cmd_dep_switch(self, args: List[str]) -> int:
         self.cmd = "dep"
         dry = False
@@ -2974,6 +2999,8 @@ class Pk:
             out("\n".join(words))
         elif resolved == "shell-init":
             out("bash\npowershell")
+        elif resolved == "ide":
+            out("\n".join(["add", "update", "remove", "help", "vscode", "vs", "clion", "xcode"]))
         elif resolved == "generator":
             out("\n".join(["ninja", "make", "mingw", "msys", "multi", "nmake", "xcode", "vs"]))
         elif resolved == "std":
@@ -3076,6 +3103,8 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         return pk.cmd_std(args)
     if resolved == "generator":
         return pk.cmd_generator(args)
+    if resolved == "ide":
+        return pk.cmd_ide(args)
 
     pk.parse_args(args)
     if not pk.verbose and pk.verbose_default:

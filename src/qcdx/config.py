@@ -89,6 +89,7 @@ KEYS = (
     Key("new.generator", "CMake generator of new projects: Ninja, Unix Makefiles, multi, ...", any_text),
     Key("new.kit", "where new projects' kit is: vendored (a copy in each), shared, or a kit 'pk kit list' "
         "shows", kit_choice),
+    Key("new.ide", "IDE files new projects get, comma separated: vscode, vs", any_text),
 )
 NAMES = [key.name for key in KEYS]
 

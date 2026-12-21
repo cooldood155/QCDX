@@ -125,7 +125,7 @@ from, for `pk sync` (10).
 (`--tree=minimal`), parts to leave out (`--omit=tools,clangd`), the package
 manager (`--deps=vcpkg`), the test framework (`--tests=gtest`), the standards
 (`--cxx-std=20 --c-std=17`), the generator (`--generator=make`), a shared kit
-(`--kit=shared`). Choices you always make can be saved once:
+(`--kit=shared`), files for VS Code or Visual Studio (`--ide=vscode,vs`). Choices you always make can be saved once:
 
 ```bash
 pk config set new.license MIT
@@ -225,6 +225,11 @@ pk config set build.toolchain msvc # your default, for every project
 On a machine without QCDX installed, every project carries its own
 `scripts/pk.py`: `./scripts/pk.py build` (`python scripts\pk.py build` from
 PowerShell or cmd).
+
+To work in an IDE, `pk ide add vscode` (or `vs`) writes its files: tasks that
+run pk, and a debug configuration per application. CLion opens the folder as
+it is, and `pk build -G xcode` makes an Xcode project. `pk ide` says how for
+each ([`PK.md`](../cmake/projectkit/docs/PK.md#ides)).
 
 `pk` only decides which steps are needed; they can always be run by hand:
 
