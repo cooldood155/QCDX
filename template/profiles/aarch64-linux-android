@@ -1,0 +1,42 @@
+# Cross target: 64-bit ARM Android (arm64-v8a), API level 24 and newer, via
+# the Android NDK's clang.
+#
+# Composed as
+#   conan install . -pr:b native -pr:h profiles/aarch64-linux-android --build=missing
+#   cmake --workflow --preset aarch64-linux-android-release
+#
+# The NDK is ANDROID_NDK_HOME, else ANDROID_NDK_ROOT, else
+# ANDROID_NDK_LATEST_HOME (GitHub's runners). Conan's toolchain includes the
+# NDK's own android.toolchain.cmake from it (tools.android:ndk_path), with
+# ANDROID_ABI, ANDROID_PLATFORM and ANDROID_STL from these settings. Change
+# os.api_level for an older or newer minimum Android.
+#
+# Change build_folder_vars here and it breaks the matching preset's
+# toolchainFile, which points at
+# build/android-armv8-release/generators/conan_toolchain.cmake.
+
+{% set ndk = os.getenv("ANDROID_NDK_HOME") or os.getenv("ANDROID_NDK_ROOT") or os.getenv("ANDROID_NDK_LATEST_HOME") or "" %}
+{% set host = {"Linux": "linux-x86_64", "Darwin": "darwin-x86_64", "Windows": "windows-x86_64"}.get(platform.system(), "linux-x86_64") %}
+{% set compiler, version, compiler_exe = detect_api.detect_clang_compiler(ndk + "/toolchains/llvm/prebuilt/" + host + "/bin/clang") %}
+
+include(standards)
+
+[settings]
+os=Android
+os.api_level=24
+arch=armv8
+compiler=clang
+compiler.version={{ detect_api.default_compiler_version(compiler, version) if compiler else "18" }}
+compiler.cppstd=gnu17
+compiler.libcxx=c++_shared
+build_type=Release
+
+[conf]
+tools.cmake.cmaketoolchain:generator=Ninja
+tools.android:ndk_path={{ ndk | replace("\\", "/") }}
+# Forward slashes on purpose: Conan reads this as a quoted string, and the
+# backslashes os.path.join makes on Windows would turn "\t" and "\x86" into
+# other characters.
+tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "aarch64-linux-android.cmake") | replace("\\", "/") }}"]
+tools.cmake.cmake_layout:build_folder_vars=["settings.os", "settings.arch", "settings.build_type"]
+tools.build:skip_test=True

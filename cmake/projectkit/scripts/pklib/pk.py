@@ -35,8 +35,8 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from . import generators, managers, msvc, problems, readers, standards, targets, toolchains, tools
 from . import tree as pktree
 from .common import (BUILD_TYPES, KIT_DIR, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
-                     have, host_arch, host_platform, lines, load_conf, native_path, out, output, prefetch_versions,
-                     remove, repo_root, run, script_env, setup_output, shown, walk_files)
+                     have, host_arch, host_platform, linux_distro, lines, load_conf, native_path, out, output,
+                     prefetch_versions, remove, repo_root, run, script_env, setup_output, shown, walk_files)
 from .problems import Problem, fix_hint, fix_run
 from .steps import Result, Runner
 from .verify_base import Verify
@@ -525,6 +525,14 @@ class Pk:
             return f"pacman -S {prefix}-clang-tools-extra" if clang_tool else f"pacman -S {prefix}-{tool}"
         if system == "macos":
             return "brew install llvm" if clang_tool else f"brew install {tool}"
+        if system == "freebsd":
+            return f"pkg install {'llvm' if clang_tool else tool}   (as root)"
+        name = "clang-tools-extra" if clang_tool else tool
+        command = {"alpine": "apk add", "arch": "pacman -S", "suse": "zypper install", "fedora": "dnf install",
+                   "debian": "apt install"}.get(linux_distro(), "")
+        if command:
+            return f"sudo {command} {'clang' if clang_tool and command == 'apk add' else name}   " \
+                   "(or your distribution's package)"
         return f"sudo apt install {tool}   (or your distribution's package)"
 
     def install_fix(self, tool: str) -> Dict[str, object]:
@@ -2805,7 +2813,8 @@ class Pk:
             data = managers.load(self.root)
             commit, where = managers.ensure_vcpkg_baseline(data)
             if commit:
-                managers.write_text(managers.manifest_path(self.root), json.dumps(managers.ordered(data), indent=2) + "\n")
+                text = json.dumps(managers.ordered(data), indent=2) + "\n"
+                managers.write_text(managers.manifest_path(self.root), text)
                 self.info(f"vcpkg baseline {commit[:12]} ({where})")
             elif where:
                 self.warn(f"no vcpkg baseline ({where}): Visual Studio's vcpkg needs one")

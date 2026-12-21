@@ -1,0 +1,37 @@
+# Cross target: WebAssembly in a browser or Node.js, via Emscripten (emcc).
+#
+# Composed as
+#   conan install . -pr:b native -pr:h profiles/wasm32-emscripten --build=missing
+#   cmake --workflow --preset wasm32-emscripten-release
+#
+# Programs come out as <name>.js next to <name>.wasm; run one with
+# 'node build/wasm32-emscripten-release/bin/<name>.js'. emcc comes from the Emscripten
+# SDK (emsdk): activate it ('source emsdk_env.sh') before building, or put
+# its emscripten folder on PATH.
+#
+# Change build_folder_vars here and it breaks the matching preset's
+# toolchainFile, which points at
+# build/emscripten-wasm-release/generators/conan_toolchain.cmake.
+
+{% set compiler, version, compiler_exe = detect_api.detect_emcc_compiler("emcc") %}
+
+include(standards)
+
+[settings]
+os=Emscripten
+arch=wasm
+compiler=emcc
+compiler.version={{ version }}
+compiler.cppstd=gnu17
+compiler.libcxx=libc++
+build_type=Release
+
+[conf]
+tools.cmake.cmaketoolchain:generator=Ninja
+# Forward slashes on purpose: Conan reads this as a quoted string, and the
+# backslashes os.path.join makes on Windows would turn "\t" and "\x86" into
+# other characters.
+tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "wasm32-emscripten.cmake") | replace("\\", "/") }}"]
+tools.cmake.cmake_layout:build_folder_vars=["settings.os", "settings.arch", "settings.build_type"]
+tools.build:compiler_executables={"c": "emcc", "cpp": "em++"}
+tools.build:skip_test=True

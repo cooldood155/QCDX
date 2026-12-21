@@ -1,0 +1,183 @@
+"""Area of the newer platforms and of packaging: the cross targets for musl,
+WebAssembly, Android and iOS, FreeBSD and Alpine as build machines, CPack's
+installers in 'release.py pack', and the Homebrew and winget manifests."""
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tarfile
+import zipfile
+
+import pytest
+
+from conftest import ROOT, requires_cmake
+from test_managers import read, requires_ninja
+
+sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
+
+from pklib import common, release, targets  # noqa: E402
+
+NEW = ("x86_64-linux-musl", "aarch64-linux-musl", "wasm32-emscripten", "aarch64-linux-android", "arm64-apple-ios")
+
+
+# Each new cross target: a profile, its toolchain file, 4 presets of each kind, and a verify/release record
+@pytest.mark.parametrize("name", NEW)
+def test_cross_target_is_complete(name):
+    profile = read(ROOT / "template" / "profiles" / name)
+    assert f'"{name}.cmake"' in profile and "include(standards)" in profile
+    assert (ROOT / "template" / "cmake" / "toolchains" / f"{name}.cmake").is_file()
+    presets = json.loads(read(ROOT / "template" / "CMakePresets.json"))
+    for kind in ("configurePresets", "buildPresets", "workflowPresets"):
+        names = [preset["name"] for preset in presets[kind]]
+        assert all(f"{name}-{t}" in names for t in ("debug", "release", "relwithdebinfo", "minsizerel")), kind
+    configure = next(p for p in presets["configurePresets"] if p["name"] == f"{name}-release")
+    assert configure["inherits"] == "cross-base" and configure["toolchainFile"].endswith(
+        "-release/generators/conan_toolchain.cmake")
+    assert targets.record(f"cross-{name}") is not None and f"cross-{name}" in release.RUNNERS
+
+
+# The folder each profile's build_folder_vars makes is the one its presets point at
+@pytest.mark.parametrize("name, folder", [
+    ("x86_64-linux-musl", "linux-x86_64-musl"), ("aarch64-linux-musl", "linux-armv8-musl"),
+    ("wasm32-emscripten", "emscripten-wasm"), ("aarch64-linux-android", "android-armv8"),
+    ("arm64-apple-ios", "ios-armv8"),
+])
+def test_cross_folders_match(name, folder):
+    presets = read(ROOT / "template" / "CMakePresets.json")
+    assert f"/build/{folder}-debug/generators/conan_toolchain.cmake" in presets
+    assert f"build/{folder}-release/generators" in read(ROOT / "template" / "profiles" / name)
+
+
+# musl: user.qcdx:libc in every package ID, natively (Alpine) too
+def test_musl_keeps_glibc_binaries_out():
+    for name in ("x86_64-linux-musl", "aarch64-linux-musl"):
+        text = read(ROOT / "template" / "profiles" / name)
+        assert 'user.qcdx:libc=musl\ntools.info.package_id:confs=["user.qcdx:libc"]' in text
+        assert '"const.musl"' in text
+    native = read(ROOT / "template" / "profiles" / "native")
+    assert 'detect_api.detect_libc()[0] == "musl"' in native and "user.qcdx:libc=musl" in native
+
+
+# FreeBSD is a host of its own; install hints follow the Linux distribution
+def test_hosts_and_distros(tmp_path, monkeypatch):
+    monkeypatch.setattr(common.platform, "system", lambda: "FreeBSD")
+    assert common.host_platform() == "freebsd"
+    for text, family in (('ID=alpine\n', "alpine"), ('ID="rocky"\nID_LIKE="rhel centos fedora"\n', "fedora"),
+                         ('ID=linuxmint\nID_LIKE="ubuntu debian"\n', "debian"), ('ID=endeavouros\nID_LIKE=arch\n',
+                                                                                   "arch"),
+                         ('ID="opensuse-tumbleweed"\n', "suse"), ('ID=nixos\n', "")):
+        path = tmp_path / "os-release"
+        path.write_text(text, encoding="utf-8")
+        assert common.linux_distro(str(path)) == family, text
+    assert common.linux_distro(str(tmp_path / "missing")) == ""
+
+
+# A Homebrew formula per OS and CPU, from the release's .tar.gz archives
+def test_homebrew_formula():
+    text = release.homebrew_formula("my_rocket", "1.2.0", 'A "fast" rocket', "https://example.com", "MIT", {
+        "my_rocket-1.2.0-macos-armv8.tar.gz": ("https://dl/m.tar.gz", "a" * 64),
+        "my_rocket-1.2.0-linux-x86_64.tar.gz": ("https://dl/l.tar.gz", "b" * 64),
+        "my_rocket-1.2.0-windows-ucrt64.zip": ("https://dl/w.zip", "c" * 64),
+    })
+    assert text.startswith("class MyRocket < Formula\n") and release.formula_name("my_rocket") == "my-rocket"
+    assert "desc \"A 'fast' rocket\"" in text and 'license "MIT"' in text and 'version "1.2.0"' in text
+    assert "  on_macos do\n    on_arm do\n      url \"https://dl/m.tar.gz\"\n      sha256 \"" + "a" * 64 in text
+    assert "  on_linux do\n    on_intel do\n      url \"https://dl/l.tar.gz\"" in text
+    assert "w.zip" not in text and 'prefix.install Dir["*"]' in text
+    assert release.homebrew_formula("x", "1", "", "", "", {"x-1-windows-ucrt64.zip": ("u", "d")}) == ""
+
+
+# winget's three manifests: portable programs from the zip's bin/, one installer per architecture
+def test_winget_manifests(tmp_path):
+    archive = tmp_path / "rocket-1.2.0-windows-ucrt64.zip"
+    with zipfile.ZipFile(archive, "w") as handle:
+        handle.writestr("rocket-1.2.0-windows-ucrt64/bin/rocket.exe", b"MZ")
+        handle.writestr("rocket-1.2.0-windows-ucrt64/bin/librocket.dll", b"MZ")
+        handle.writestr("rocket-1.2.0-windows-ucrt64/share/doc.txt", b"x")
+    programs = release.zip_programs(str(archive))
+    assert programs == ["rocket-1.2.0-windows-ucrt64\\bin\\rocket.exe"]
+    files = release.winget_manifests("rocket", "1.2.0", "Evan R", "It's a rocket", "MIT", "https://example.com", {
+        archive.name: ("https://dl/x64.zip", "ab" * 32, programs),
+        "rocket-1.2.0-windows-clangarm64.zip": ("https://dl/arm.zip", "cd" * 32, programs),
+    })
+    folder = "e/EvanR/rocket/1.2.0"
+    assert sorted(files) == [f"{folder}/EvanR.rocket.installer.yaml", f"{folder}/EvanR.rocket.locale.en-US.yaml",
+                             f"{folder}/EvanR.rocket.yaml"]
+    installer = files[f"{folder}/EvanR.rocket.installer.yaml"]
+    assert "PackageIdentifier: EvanR.rocket\nPackageVersion: 1.2.0\n" in installer
+    assert "InstallerType: zip\nNestedInstallerType: portable\n" in installer
+    assert "  - RelativeFilePath: rocket-1.2.0-windows-ucrt64\\bin\\rocket.exe\n    PortableCommandAlias: rocket\n" \
+        in installer
+    assert "  - Architecture: x64\n    InstallerUrl: https://dl/x64.zip\n    InstallerSha256: " + "AB" * 32 in installer
+    assert "  - Architecture: arm64\n" in installer and installer.endswith("ManifestVersion: 1.9.0\n")
+    locale = files[f"{folder}/EvanR.rocket.locale.en-US.yaml"]
+    assert "Publisher: Evan R\n" in locale and "ShortDescription: 'It''s a rocket'\n" in locale
+    assert "# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json" in locale
+    assert release.winget_manifests("r", "1", "p", "d", "MIT", "h", {}) == {}
+
+
+# release.py manifests: from build/release/dist, for the release on OWNER/NAME
+def test_manifests_command(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=none")[0] == 0
+    project = tmp_path / "rocket"
+    dist = project / "build" / "release" / "dist"
+    dist.mkdir(parents=True)
+    with tarfile.open(dist / "rocket-0.0.0-linux-x86_64.tar.gz", "w:gz") as handle:
+        handle.add(str(project / "README.md"), arcname="rocket-0.0.0-linux-x86_64/README.md")
+    digest = hashlib.sha256((dist / "rocket-0.0.0-linux-x86_64.tar.gz").read_bytes()).hexdigest()
+    script = project / "scripts" / "release.py"
+    import subprocess
+
+    env = dict(os.environ, PK_REPO_ROOT=str(project), NO_COLOR="1", GITHUB_REPOSITORY="", PK_RELEASES_REPO="")
+    result = subprocess.run([sys.executable, str(script), "manifests", "--tag=v0.0.0"], cwd=str(project), env=env,
+                            capture_output=True, text=True)
+    assert result.returncode != 0 and "--repository=OWNER/NAME" in result.stdout + result.stderr
+    result = subprocess.run([sys.executable, str(script), "manifests", "--tag=v0.0.0", "--repository=me/rocket"],
+                            cwd=str(project), env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    formula = read(project / "build" / "release" / "manifests" / "homebrew" / "rocket.rb")
+    assert "https://github.com/me/rocket/releases/download/v0.0.0/rocket-0.0.0-linux-x86_64.tar.gz" in formula
+    assert digest in formula
+
+
+# pk_enable_cpack's installer defaults, and a DEB from 'release.py pack' named like the archive
+@pytest.mark.slow
+@requires_cmake
+@requires_ninja
+def test_pack_makes_a_deb(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=none")[0] == 0
+    project = tmp_path / "rocket"
+    (project / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+    conf = project / "scripts" / "helpers" / "release" / "release.conf"
+    conf.write_text(read(conf) + 'PK_RELEASE_INSTALLERS="DEB RPM WIX"\nPK_RELEASE_TESTS="OFF"\n', encoding="utf-8")
+    import subprocess
+
+    env = dict(os.environ, PK_REPO_ROOT=str(project), NO_COLOR="1", PK_HOME=str(tmp_path / "pk-home"))
+    script = str(project / "scripts" / "release.py")
+    target = "linux-x86_64" if sys.platform.startswith("linux") else None
+    if target is None or common.host_arch() != "x86_64":
+        pytest.skip("a DEB from a Linux x86_64 build")
+    result = subprocess.run([sys.executable, script, "stage", target], cwd=str(project), env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    result = subprocess.run([sys.executable, script, "pack", target], cwd=str(project), env=env,
+                            capture_output=True, text=True)
+    out = result.stdout + result.stderr
+    if shutil.which("rpmbuild"):
+        assert result.returncode == 0, out
+        assert (project / "build" / "release" / "dist" / f"rocket-0.0.0-{target}.rpm").is_file()
+    else:
+        assert result.returncode != 0 and "RPM, which needs rpmbuild" in out, out
+    conf.write_text(read(conf).replace('"DEB RPM WIX"', '"DEB WIX"'), encoding="utf-8")
+    result = subprocess.run([sys.executable, script, "pack", target], cwd=str(project), env=env,
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    deb = project / "build" / "release" / "dist" / f"rocket-0.0.0-{target}.deb"
+    assert deb.is_file() and deb.read_bytes().startswith(b"!<arch>\n")
+    assert not list((project / "build" / "release" / "dist").glob("*.msi"))  # WIX is for Windows targets
+    cache = read(project / "build" / "native-release" / "CPackConfig.cmake")
+    assert 'set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")' in cache
+    assert 'set(CPACK_PACKAGE_CONTACT "rocket maintainers")' in cache
+    assert "CPACK_WIX_UPGRADE_GUID" in cache and "pk-cpack/LICENSE.txt" in cache

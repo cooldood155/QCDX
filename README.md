@@ -212,6 +212,8 @@ Each cross target is a Conan profile in `profiles/` plus matching presets:
 ```bash
 pk list
 pk build -x x86_64-mingw-w64
+pk build -x wasm32-emscripten        # also: aarch64-linux-gnu, x86_64-linux-musl,
+                                     # aarch64-linux-android, arm64-apple-ios, ...
 ```
 
 `pk` builds the host tools natively first, then the cross build. Binaries built

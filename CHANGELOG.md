@@ -66,6 +66,21 @@ and/or fixes that directly impact users and is not logged in this document.
   NMake with MSVC, Xcode with its clang. A `--toolchain` a generator can't use
   stops with PK300.
 
+- Cross targets for musl (`x86_64-linux-musl`, `aarch64-linux-musl`: musl-cross-make's
+  gcc, or Alpine's own), WebAssembly (`wasm32-emscripten`, Emscripten's emcc), Android
+  (`aarch64-linux-android`, the NDK) and iOS (`arm64-apple-ios`, Xcode's iphoneos SDK), in
+  the template and in `targets.py` for verify and release; `pk-setup` installs the
+  Emscripten SDK and finds the runner's NDK for them.
+- FreeBSD and Alpine (musl) as build machines: `pk doctor`'s install hints use
+  `pkg`, `apk`, `dnf`, `pacman` or `zypper` as the system has them, and the native
+  profile keeps ConanCenter's glibc binaries out on a musl system (`user.qcdx:libc`
+  in the package ID).
+- Installers: `PK_RELEASE_INSTALLERS` makes `release.py pack` add CPack's DEB, RPM,
+  WiX (MSI), NSIS, DMG or productbuild installers for the targets of their OS, and
+  `pk_enable_cpack()` gives them their maintainer, target architecture, a stable WiX
+  upgrade GUID, the license and the DMG's name. `release.py manifests` writes a Homebrew
+  formula and winget manifests for a release's archives.
+
 ### Changed
 
 - Every `pk dep` command works on every manager, not only Conan: `lock` and

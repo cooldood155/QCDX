@@ -41,6 +41,9 @@ inputs:
   llvm-mingw-sha256:
     description: SHA-256 of that asset, checked before it is unpacked.
     default: 534b92e067b22a6b4441f48ae9240a3341b17825d04d577eab0cf85c44b4deda
+  emsdk-version:
+    description: Emscripten SDK version emsdk installs (cross-wasm32-emscripten only).
+    default: '7.0.5'
 
 outputs:
   conan-key:
@@ -171,6 +174,27 @@ runs:
         tar -xJf "$archive" -C "$RUNNER_TEMP/llvm-mingw" --strip-components=1
         rm -f "$archive"
         echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+    - name: Install the Emscripten SDK
+      if: inputs.kit-only != 'true' && (inputs.target == 'cross-wasm32-emscripten')
+      shell: bash
+      env:
+        VERSION: ${{ inputs.emsdk-version }}
+      run: |
+        git clone --quiet --depth 1 --branch "$VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+        "$RUNNER_TEMP/emsdk/emsdk" install "$VERSION"
+        "$RUNNER_TEMP/emsdk/emsdk" activate "$VERSION"
+        echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+        echo "$RUNNER_TEMP/emsdk/upstream/emscripten" >> "$GITHUB_PATH"
+
+    # GitHub's runners carry an NDK: ANDROID_NDK_LATEST_HOME.
+    - name: Find the Android NDK
+      if: inputs.kit-only != 'true' && (inputs.target == 'cross-aarch64-linux-android')
+      shell: bash
+      run: |
+        if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:?no Android NDK on this runner}" >> "$GITHUB_ENV"
+        fi
 
     - name: Point Conan at the runner temp directory
       if: inputs.kit-only != 'true' && (runner.os != 'Windows')

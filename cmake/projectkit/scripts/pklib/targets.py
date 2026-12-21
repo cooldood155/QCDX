@@ -38,6 +38,16 @@ RECORDS = (
      "Cross to Windows x86_64 via MinGW-w64 GCC"),
     ("cross-aarch64-mingw-llvm-w64", "cross", "any", "any", "-", "aarch64-w64-mingw32-clang",
      "Cross to Windows armv8 via llvm-mingw"),
+    ("cross-x86_64-linux-musl", "cross", "linux", "any", "-", "x86_64-linux-musl-gcc",
+     "Cross to Linux x86_64 with musl via x86_64-linux-musl-gcc"),
+    ("cross-aarch64-linux-musl", "cross", "linux", "any", "-", "aarch64-linux-musl-gcc",
+     "Cross to Linux armv8 with musl via aarch64-linux-musl-gcc"),
+    ("cross-wasm32-emscripten", "cross", "any", "any", "-", "emcc",
+     "Cross to WebAssembly via Emscripten (emcc)"),
+    ("cross-aarch64-linux-android", "cross", "any", "any", "-", "-",
+     "Cross to Android arm64-v8a (API 24+) via the Android NDK"),
+    ("cross-arm64-apple-ios", "cross", "macos", "any", "-", "xcrun",
+     "Cross to iOS arm64 (iOS 15+) via Xcode's iphoneos SDK"),
 )
 
 DEFAULT_TYPE_STAGES = ["workflow", "library_matrix", "auto_discovery", "install", "consumer",

@@ -21,6 +21,12 @@ Tools needed on the **development machine** are listed within the
 | macOS         | `x86_64`  | `macos-x86_64`                        | -                              | no                           |
 | Windows       | `x86_64`  | `windows-ucrt64`, `windows-clang64`   | `cross-x86_64-mingw-w64`       | yes (`windows-ucrt64`)       |
 | Windows       | `arm64`   | `windows-clangarm64`                  | `cross-aarch64-mingw-llvm-w64` | yes (`windows-clangarm64`)   |
+| Linux (musl)  | `x86_64`  | `linux-x86_64` on Alpine              | `cross-x86_64-linux-musl`      | no                           |
+| Linux (musl)  | `aarch64` | `linux-armv8` on Alpine               | `cross-aarch64-linux-musl`     | no                           |
+| FreeBSD       | `x86_64`, `aarch64` | a native build on FreeBSD (`pk build`) | -                   | no                           |
+| WebAssembly   | `wasm32`  | -                                     | `cross-wasm32-emscripten`      | no                           |
+| Android       | `arm64-v8a` | -                                   | `cross-aarch64-linux-android`  | no                           |
+| iOS           | `arm64`   | -                                     | `cross-arm64-apple-ios` (macOS) | no                          |
 
 "Released by default" corresponds to the variable `PK_RELEASE_TARGETS` in
 `scripts/helpers/release/release.conf`
@@ -39,6 +45,26 @@ run the tests on those binaries.
 | `windows-ucrt64` | Windows `x86_64`, MSYS2 UCRT64 | GCC 13+ | MinGW | UCRT | libstdc++ |
 | `windows-clang64` | Windows `x86_64`, MSYS2 CLANG64 | Clang 18+ | MinGW | UCRT | libc++ |
 | `windows-clangarm64` | Windows on Arm, MSYS2 CLANGARM64 | Clang 18+ | MinGW | UCRT | libc++ |
+
+## The newer targets
+
+- **musl** (`cross-x86_64-linux-musl`, `cross-aarch64-linux-musl`): GCC for
+  musl (`x86_64-linux-musl-gcc` from musl-cross-make or musl.cc), or Alpine's
+  own gcc, which the profiles and toolchain files take on a musl machine.
+  Conan has no libc setting, so the profiles (and `profiles/native` on a musl
+  system) put `user.qcdx:libc=musl` into every package ID: ConanCenter's
+  glibc binaries are never taken, every package builds once for musl.
+- **FreeBSD**: a native build, as on Linux (`pkg install cmake ninja git
+  py311-conan`, or pip's Conan); `pk doctor`'s install hints say `pkg install`.
+- **WebAssembly** (`cross-wasm32-emscripten`): Emscripten's `emcc`, from an
+  active Emscripten SDK (`source emsdk_env.sh`); programs are `<app>.js` +
+  `<app>.wasm`, for Node.js or a browser.
+- **Android** (`cross-aarch64-linux-android`): the NDK from
+  `ANDROID_NDK_HOME` (or `ANDROID_NDK_ROOT`, `ANDROID_NDK_LATEST_HOME`), API
+  level 24 and newer, `c++_shared` (change `os.api_level` in the profile).
+- **iOS** (`cross-arm64-apple-ios`): Xcode's clang and the `iphoneos` SDK,
+  iOS 15 and newer, macOS only; `os.sdk=iphonesimulator` builds for the
+  simulator. Signing a program for a device is Xcode's job.
 
 ## Checks per Native Target
 
@@ -156,13 +182,13 @@ replace any of these. Windows signing needs a Windows runner, so the two
 | Platform or toolchain             | Reasoning                                                                                          |
 | :--                               | :--                                                                                                |
 | 32-bit anything                   | no target, profile or toolchain file                                                               |
-| MSVC                              | `profiles/native` sets `compiler.cstd=23`, which Conan rejects for MSVC; no target in `targets.py` |
+| MSVC as a release target          | builds with `--toolchain=msvc` (PK.md, "Compilers on Windows"), but no target in `targets.py` releases with it yet |
 | MSYS2 MINGW64                     | links `msvcrt.dll`, with weak C99 conformance                                                      |
 | MSYS2 MSYS                        | builds against `msys-2.0.dll`, not native Windows programs                                         |
-| Linux with musl                   | no target                                                                                          |
 | macOS universal binaries          | each architecture is a separate target                                                             |
 | Windows 8.1 and older             | UCRT is not part of the OS, and nothing is tested there                                            |
-| iOS, Android, BSDs, WebAssembly   | no target                                                                                          |
+| BSDs other than FreeBSD           | nothing tests them                                                                                 |
+| Running cross builds              | WebAssembly, Android and iOS programs are built, not run: `node build/wasm32-emscripten-release/bin/<app>.js`, `adb push`, or Xcode run them |
 
 Dependencies could narrow this further. A GUI library such as wxWidgets, for
 example, needs the system's GUI libraries on Linux at run time.
