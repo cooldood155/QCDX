@@ -32,7 +32,7 @@ import zlib
 from functools import lru_cache
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import generators, managers, problems, readers, standards, targets, toolchains, tools
+from . import generators, managers, msvc, problems, readers, standards, targets, toolchains, tools
 from . import tree as pktree
 from .common import (BUILD_TYPES, KIT_DIR, SCRIPTS_DIR, C, capture, confirm, entry, err, exit_code, flush, has_file,
                      have, host_arch, host_platform, lines, load_conf, native_path, out, output, prefetch_versions,
@@ -1051,6 +1051,8 @@ class Pk:
             return ""
         msystem = os.environ.get("MSYSTEM", "").upper()
         kind = os.environ.get("PK_CC_KIND", "")
+        if kind in toolchains.MSVC_KINDS:
+            return ""  # vcpkg's own Windows default is MSVC's
         if msystem in ("MINGW64", "UCRT64", "CLANG64", "CLANGARM64") or kind == "gcc":
             arch = "arm64" if msystem == "CLANGARM64" or host_arch() in ("armv8", "arm64", "aarch64") else "x64"
             return f"{arch}-mingw-dynamic"
@@ -1058,25 +1060,86 @@ class Pk:
 
     def choose_compilers(self) -> None:
         """--toolchain, else the tree's remembered one, else the project's or
-        your default; 'auto' (or nothing) leaves it to detection."""
+        your default; 'auto' (or nothing) leaves it to detection. MSVC, clang-cl
+        and icx on Windows (and NMake) get Visual Studio's environment; the
+        Visual Studio generators pick their compiler themselves."""
         name = self.compiler_name or cache_get(self.tree, "PK_TOOLCHAIN") or self.default_toolchain
         self.compiler_name = "" if name == "auto" else name
-        for key in ("PK_CC", "PK_CXX", "PK_CC_KIND"):
+        for key in ("PK_CC", "PK_CXX", "PK_CC_KIND", "PK_MSVC_TOOLSET"):
             os.environ.pop(key, None)
-        if not self.compiler_name:
-            self.compilers = None
+        self.compilers = None
+        family = toolchains.msvc_family(self.compiler_name) if self.compiler_name else ""
+        visual_studio = generators.is_visual_studio(self.generator)
+        if visual_studio and self.compiler_name and family not in ("msvc", "clang-cl"):
+            self.die(f"the {self.generator} generator builds with MSVC or clang-cl, not {self.compiler_name}",
+                     "PK300", fixes=[fix_hint(f"{self.self_name} build --toolchain=msvc    (or clang-cl)"),
+                                     fix_hint(f"{self.self_name} build -G ninja --toolchain={self.compiler_name}")],
+                     docs=["kit:PK.md#compilers-on-windows"])
+        if self.generator == "Xcode" and self.compiler_name:
+            self.die(f"the Xcode generator builds with Xcode's clang, not {self.compiler_name}", "PK300",
+                     fixes=[fix_hint(f"{self.self_name} build --toolchain=auto"),
+                            fix_hint(f"{self.self_name} build -G ninja --toolchain={self.compiler_name}")],
+                     docs=["kit:PK.md#compilers-on-windows"])
+        nmake = self.generator == "NMake Makefiles"
+        if nmake and self.compiler_name and family not in ("msvc", "clang-cl", "intel-cl"):
+            self.die(f"NMake builds with MSVC-style compilers (msvc, clang-cl, icx), not {self.compiler_name}",
+                     "PK300", fixes=[fix_hint(f"{self.self_name} build --toolchain=msvc")],
+                     docs=["kit:PK.md#compilers-on-windows"])
+        if os.name == "nt" and not visual_studio and (family in toolchains.MSVC_KINDS or nmake):
+            self.load_msvc_env()
+        if visual_studio:
+            # MSBuild finds its own compiler; Conan builds the dependencies for its ABI
+            os.environ["PK_CC_KIND"] = "clang-cl" if family == "clang-cl" else "msvc"
+            if family != "clang-cl":
+                return
+        elif not self.compiler_name:
+            if nmake:
+                os.environ["PK_CC_KIND"] = "msvc"
             return
         try:
             self.compilers = toolchains.resolve(self.compiler_name)
         except toolchains.ToolchainError as error:
-            family = os.path.basename(self.compiler_name).split("-")[0]
-            install = [self.install_fix(family)] if family in ("gcc", "clang") else \
+            family_name = os.path.basename(self.compiler_name).split("-")[0]
+            install = [self.install_fix(family_name)] if family_name in ("gcc", "clang") else \
                 [fix_hint(f"install {self.compiler_name}, or give its path: --toolchain=/path/to/its/cc")]
             self.die(f"--toolchain={self.compiler_name}: {error}", "PK300",
-                     fixes=[*install, fix_hint(f"{self.self_name} build --toolchain=auto    (the detected compiler)")])
+                     fixes=[*install, fix_hint(f"{self.self_name} build --toolchain=auto    (the detected compiler)")],
+                     docs=["kit:PK.md#compilers-on-windows"] if family else [])
             return
-        kind = "clang" if "clang" in capture([self.compilers.cc, "--version"])[1].lower() else "gcc"
+        text = "" if self.compilers.kind else capture([self.compilers.cc, "--version"])[1]
+        kind = toolchains.kind_of(self.compilers, text)
         os.environ.update(PK_CC=self.compilers.cc, PK_CXX=self.compilers.cxx, PK_CC_KIND=kind)
+        if kind in ("clang-cl", "intel-cl") and msvc.toolset_version():
+            os.environ["PK_MSVC_TOOLSET"] = msvc.toolset_version()
+
+    def load_msvc_env(self) -> None:
+        """Visual Studio's C++ environment (vcvarsall.bat), unless it's there."""
+        try:
+            env, batch = msvc.environment(self.root)
+        except msvc.MsvcError as error:
+            self.die(f"Visual Studio's C++ tools: {error}", "PK300",
+                     why="cl, clang-cl, icx and nmake need the environment Visual Studio's vcvarsall.bat sets; "
+                         "pk looks for Visual Studio with vswhere (PK_VS_PATH names one)",
+                     fixes=[fix_hint("install Visual Studio or its Build Tools with the 'Desktop development "
+                                     "with C++' workload"),
+                            fix_hint("or run pk from a Developer Command Prompt")],
+                     docs=["https://visualstudio.microsoft.com/downloads/", "kit:PK.md#compilers-on-windows"])
+            return
+        if env:
+            msvc.apply(env)
+            self.info(f"Visual Studio's environment: {batch} {msvc.arch()}")
+
+    @property
+    def pass_compilers(self) -> bool:
+        """Whether CMake gets the compilers: not with the Visual Studio and
+        Xcode generators, which pick their own (clang-cl: the ClangCL toolset)."""
+        return bool(self.compilers) and not generators.is_visual_studio(self.generator) \
+            and self.generator != "Xcode"
+
+    def generator_toolset(self) -> str:
+        if generators.is_visual_studio(self.generator) and os.environ.get("PK_CC_KIND") == "clang-cl":
+            return "ClangCL"
+        return ""
 
     def banner(self) -> None:
         tests_now = cache_get(self.tree, f"{self.prefix}_BUILD_TESTS")
@@ -1093,6 +1156,8 @@ class Pk:
     def deps_key(self, host_profile: str) -> str:
         picked = os.environ.get("PK_CC")
         checksum = zlib.crc32(f"{picked}|{os.environ.get('PK_CXX', '')}".encode()) if picked else 0
+        if os.environ.get("PK_CC_KIND"):  # the Visual Studio generators: MSVC's ABI with no PK_CC
+            checksum = zlib.crc32(os.environ["PK_CC_KIND"].encode(), checksum)
         for name in ("conanfile.py", "conanfile.txt", "deps.json", "conan.lock",
                      self.layout.rel("profiles", self.native_profile),
                      self.layout.rel("profiles", standards.PROFILE_NAME), host_profile):
@@ -1157,6 +1222,7 @@ class Pk:
             args.append(f"--host-profile={cross}")
         skip = "False" if want_tests else "True"
         args += ["--", "-c", f"tools.build:skip_test={skip}", "-c", f"tools.graph:skip_test={skip}"]
+        args += self.standards_settings()
         if self.verbose:
             args.append("-vvv")
         if self.cmd == "deps":
@@ -1305,6 +1371,22 @@ class Pk:
                       "give it the template's _pk_deps(), which keeps the packages on Conan (PK_DEP.md, "
                       "'Mixing managers')")
 
+    def standards_settings(self) -> List[str]:
+        """The project's C++ standard for Conan where the native profile can't
+        include profiles/standards (icx: intel-cc has no compiler.cstd); and
+        MSVC, which has no C23 or C++26, stops here instead of in Conan."""
+        kind = os.environ.get("PK_CC_KIND", "")
+        if kind not in ("msvc", "intel", "intel-cl"):
+            return []
+        wanted, _source = standards.current(self.root, self.layout.rel("profiles"), self.native_profile)
+        short = standards.unsupported(kind, wanted)
+        if short:
+            fits = standards.fitting(kind, wanted)
+            self.die(f"{kind} can't build this project's standards: {'; '.join(short)}", "PK401",
+                     fixes=[fix_run(["pk", "std", fits.cxx, fits.c], f"C++{fits.cxx} / C{fits.c}", rerun=True)],
+                     docs=["kit:PK.md#compilers-on-windows"])
+        return ["-s:h", f"&:compiler.cppstd={wanted.cxx}"] if kind.startswith("intel") else []
+
     def unpinned_packages(self) -> List[str]:
         """deps.json packages conan.lock has no pin for (a framework 'pk new --tests'
         just added, or a hand edit)."""
@@ -1381,7 +1463,7 @@ class Pk:
         if self.multi_config:
             defs.append(f"CMAKE_CONFIGURATION_TYPES={self.type}")
         defs.append(f"PK_TOOLCHAIN={self.compiler_name or 'auto'}")
-        if self.compilers:
+        if self.pass_compilers and self.compilers:
             defs += [f"CMAKE_C_COMPILER={self.compilers.cc}", f"CMAKE_CXX_COMPILER={self.compilers.cxx}"]
         defs += self.manager_defs()
         cached_cxx = cache_get(self.tree, "CMAKE_CXX_COMPILER") or ""
@@ -1396,11 +1478,18 @@ class Pk:
             reason = "new tree"
         elif self.tree_generator and self.tree_generator != self.generator:
             reason, fresh = f"generator {self.tree_generator} -> {self.generator}", True
-        elif (self.compilers and cached_cxx and not toolchains.same_compiler(cached_cxx, self.compilers.cxx)) or \
-                (not self.compilers and (cache_get(self.tree, "PK_TOOLCHAIN") or "auto") != "auto"):
-            reason, fresh = f"compiler -> {self.compilers.cxx if self.compilers else 'detected'}", True
+        elif (self.pass_compilers and self.compilers and cached_cxx
+              and not toolchains.same_compiler(cached_cxx, self.compilers.cxx)) or \
+                (not self.pass_compilers and (cache_get(self.tree, "PK_TOOLCHAIN") or "auto")
+                 != (self.compiler_name or "auto")):
+            now = self.compilers.cxx if self.pass_compilers and self.compilers else (self.compiler_name or "detected")
+            reason, fresh = f"compiler -> {now}", True
+        elif (cache_get(self.tree, "CMAKE_GENERATOR_TOOLSET") or "") != self.generator_toolset() \
+                and os.path.isfile(os.path.join(self.tree, "CMakeCache.txt")):
+            reason, fresh = f"toolset -> {self.generator_toolset() or 'the default'}", True
         elif not (any(os.path.isfile(os.path.join(self.tree, name)) for name in ("build.ninja", "Makefile"))
-                  or glob.glob(os.path.join(self.tree, "*.sln")) or glob.glob(os.path.join(self.tree, "*.xcodeproj"))):
+                  or glob.glob(os.path.join(self.tree, "*.sln")) or glob.glob(os.path.join(self.tree, "*.slnx"))
+                  or glob.glob(os.path.join(self.tree, "*.xcodeproj"))):
             reason = "last configure did not finish"
         elif have_toolchain != self.deps_toolchain and (have_toolchain or self.deps_toolchain in ("conan", "vcpkg")):
             reason, fresh = f"package manager toolchain is now {self.deps_toolchain or 'none'}", True
@@ -1432,6 +1521,8 @@ class Pk:
             args += ["-B", self.tree]
         if fresh:
             args.append("--fresh")
+        if self.generator_toolset():
+            args += ["-T", self.generator_toolset()]
         args += [f"-D{definition}" for definition in defs]
         if self.cmd == "configure":
             args += self.extra
@@ -2343,12 +2434,18 @@ class Pk:
         (gcc, clang, apple-clang) for the version table."""
         msystem = os.environ.get("MSYSTEM", "")
         if self.default_toolchain and self.default_toolchain != "auto":
+            if os.name == "nt" and toolchains.msvc_family(self.default_toolchain) in toolchains.MSVC_KINDS:
+                try:
+                    env, _batch = msvc.environment(self.root)
+                    msvc.apply(env)
+                except msvc.MsvcError:
+                    return "", ""
             try:
                 picked = toolchains.resolve(self.default_toolchain)
             except toolchains.ToolchainError:
                 return "", ""
-            text = capture([picked.cc, "--version"], merge=True)[1].lower()
-            return picked.cc, "apple-clang" if "apple" in text else ("clang" if "clang" in text else "gcc")
+            text = "" if picked.kind else capture([picked.cc, "--version"], merge=True)[1]
+            return picked.cc, toolchains.kind_of(picked, text)
         if msystem.startswith("CLANG"):
             names = ["clang"]
         elif msystem:
@@ -2539,7 +2636,13 @@ class Pk:
 
         profiles = self.layout.path(self.root, "profiles")
         wanted, source = standards.current(self.root, profiles, self.native_profile)
-        if compiler and kind:
+        if compiler and kind and standards.unsupported(kind, wanted):
+            fits = standards.fitting(kind, wanted)
+            failed = not self.check_line(False, "compiler", f"{kind}: {'; '.join(standards.unsupported(kind, wanted))}",
+                                         f"{self.self_name} std {fits.cxx} {fits.c}") or failed
+        elif compiler and kind in toolchains.MSVC_KINDS:
+            self.check_line(True, "compiler", f"{kind} for C++{wanted.cxx} / C{wanted.c}")
+        elif compiler and kind:
             text = capture([compiler, "-dumpversion"], merge=True)[1].strip()
             found = re.match(r"(\d+)", text) or re.search(r"version (\d+)", capture([compiler, "--version"])[1])
             if found:

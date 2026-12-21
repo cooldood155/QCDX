@@ -258,3 +258,42 @@ def newest_for(kind: str, major: int, wanted: Standards) -> Standards:
         return fits[-1] if order.index(fits[-1]) < order.index(value) else value
 
     return Standards(pick("cxx", wanted.cxx, CXX_STANDARDS), pick("c", wanted.c, C_STANDARDS))
+
+
+# What Conan's settings have no value for, per compiler kind: Conan's msvc
+# takes C++14 to 23 and C11 or C17; its intel-cc C++ up to 23 (and no C
+# standard at all, which pk leaves out for it).
+NOT_IN_CONAN = {
+    "msvc": {"cxx": ("26",), "c": ("99", "23")},
+    "intel": {"cxx": ("26",), "c": ()},
+    "intel-cl": {"cxx": ("26",), "c": ()},
+}
+
+
+def unsupported(kind: str, wanted: Standards) -> List[str]:
+    """What a compiler kind can't take through Conan, e.g. ['C23 (msvc: C11, C17)']."""
+    table = NOT_IN_CONAN.get(kind)
+    if table is None:
+        return []
+    short = []
+    for language, label, value, order in (("cxx", "C++", wanted.cxx, CXX_STANDARDS), ("c", "C", wanted.c, C_STANDARDS)):
+        if value in table[language]:
+            takes = ", ".join(f"{label}{item}" for item in order if item not in table[language])
+            short.append(f"{label}{value} ({kind} takes {takes})")
+    return short
+
+
+def fitting(kind: str, wanted: Standards) -> Standards:
+    """The wanted standards moved to the nearest ones the kind takes."""
+    table = NOT_IN_CONAN.get(kind)
+    if table is None:
+        return wanted
+
+    def pick(language: str, value: str, order: Tuple[str, ...]) -> str:
+        if value not in table[language]:
+            return value
+        allowed = [item for item in order if item not in table[language]]
+        lower = [item for item in allowed if order.index(item) < order.index(value)]
+        return lower[-1] if lower else allowed[0]
+
+    return Standards(pick("cxx", wanted.cxx, CXX_STANDARDS), pick("c", wanted.c, C_STANDARDS))

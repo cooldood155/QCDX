@@ -47,6 +47,7 @@ def test_template_profiles_include_the_standards():
 
 
 # The native profile builds dependencies with the default profile's standard
+# (MSVC-style compilers, which don't include it, with Conan's default for them)
 def test_template_native_sets_no_standard_of_its_own():
     native = read(ROOT / "template" / "profiles" / "native")
     assert re.findall(r"^compiler\.(?:cppstd|cstd)=.*$", native, re.MULTILINE) == \

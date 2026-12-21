@@ -10,18 +10,30 @@
 #   conan install . -pr:a profiles/native -s build_type=Release --build=missing
 #   cmake --workflow --preset native-release
 
-{% set msystem = os.getenv("MSYSTEM", "") %}
+{% set kind = os.getenv("PK_CC_KIND", "") %}
 {% set wanted = os.getenv("PK_CC", "") %}
+{% set msystem = os.getenv("MSYSTEM", "") %}
+{% set windows_abi = kind in ("msvc", "clang-cl", "intel-cl") %}
 {# On Windows the default profile is usually Visual Studio's ('conan profile
-   detect' finds it before gcc), and MSYS2's compilers can't take its runtime
-   settings: there this profile is the whole compiler #}
+   detect' finds it before gcc): MSYS2's compilers can't take its runtime
+   settings, and MSVC can't take an MSYS2 one's libcxx. There this profile is
+   the whole compiler #}
 {% set windows = platform.system() == "Windows" %}
 {% if not windows %}
 include(default)
 {% endif %}
+{# Conan's intel-cc has no C standard setting: pk passes its C++ one itself #}
+{% if kind not in ("intel", "intel-cl") %}
 include(standards)
+{% endif %}
 
-{% if wanted and os.getenv("PK_CC_KIND", "") == "clang" %}
+{% if kind == "msvc" and wanted %}
+{%   set compiler, version, compiler_exe = detect_api.detect_cl_compiler(wanted) %}
+{% elif kind == "msvc" %}
+{%   set compiler, version, compiler_exe = detect_api.detect_msvc_compiler() %}
+{% elif kind in ("intel", "intel-cl") %}
+{%   set compiler, version, compiler_exe = detect_api.detect_intel_compiler(wanted) %}
+{% elif wanted and kind in ("clang", "apple-clang", "clang-cl") %}
 {%   set compiler, version, compiler_exe = detect_api.detect_clang_compiler(wanted) %}
 {% elif wanted %}
 {%   set compiler, version, compiler_exe = detect_api.detect_gcc_compiler(wanted) %}
@@ -40,14 +52,24 @@ arch={{ detect_api.detect_arch() }}
 build_type=Release
 {% endif %}
 compiler={{ compiler }}
+{% if kind in ("intel", "intel-cl") %}
+compiler.version={{ version }}
+{% else %}
 compiler.version={{ detect_api.default_compiler_version(compiler, version) }}
+{% endif %}
 {% if windows %}
 compiler.cppstd={{ detect_api.default_cppstd(compiler, version) }}
 {% endif %}
-{% if windows and compiler == "msvc" %}
+{% if windows and (windows_abi or compiler == "msvc") %}
 compiler.runtime=dynamic
 {% elif windows %}
 compiler.libcxx={{ "libc++" if compiler == "clang" and msystem.startswith("CLANG") else "libstdc++11" }}
+{% endif %}
+{% if kind == "clang-cl" %}
+compiler.runtime_version={{ os.getenv("PK_MSVC_TOOLSET", "v144") }}
+{% endif %}
+{% if kind in ("intel", "intel-cl") %}
+compiler.mode=icx
 {% endif %}
 
 [conf]
