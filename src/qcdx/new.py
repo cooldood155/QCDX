@@ -55,6 +55,8 @@ build-time tool, all named NAME, that configures and builds right away.
                         project), shared (this QCDX's kit, installed once in
                         ~/.pk/kits and shared), or a kit 'pk kit list' shows
                         (a version, or a saved kit's name); 'pk kit' changes it
+  --ide=IDE,...         files for vscode and/or vs (Visual Studio); 'pk ide'
+                        adds them later, and says how CLion and Xcode open it
   --no-git, --git       skip (or make) the git repository and first commit
   --force               allow a DIR that exists and is not empty
   -h, --help            this message
@@ -228,7 +230,7 @@ def set_manager(target: Path, manager: str) -> None:
 def create(name: str, directory: Optional[str], description: str, version: str, author: str, url: str,
            license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
            cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "", tests: str = "",
-           kit_spec: str = "") -> Path:
+           kit_spec: str = "", ide: str = "") -> Path:
     names = kit_names()
     if names.problem(name):
         raise NewError(names.problem(name))
@@ -248,6 +250,12 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         if not known.resolve(generator):
             raise NewError(f"--generator: unknown generator '{generator}': {', '.join(known.known())}, or "
                            "make, mingw, msys, multi, nmake, xcode, vs")
+
+    ides = [word for word in re.split(r"[,\s]+", ide) if word]
+    known_ides = kit_module("ide")
+    for word in ides:
+        if not known_ides.resolve(word):
+            raise NewError(f"--ide: no IDE '{word}': {', '.join(known_ides.IDES)}")
 
     shared_ref = ""
     if kit_spec and kit_spec != "vendored":
@@ -352,6 +360,10 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         if made != resources.version():
             print(f"  note: kit {shared_ref} is QCDX {made}'s, the rest of the project QCDX {resources.version()}'s")
 
+    if ides:
+        project_pk(target, ["ide", "add", *ides], "the IDE files")
+        print(f"  ide: {', '.join(known_ides.resolve(word) for word in ides)}")
+
     if use_git:
         init_git(target, name)
     return target
@@ -452,7 +464,7 @@ def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
     options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
-               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": "", "kit": ""}
+               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": "", "kit": "", "ide": ""}
     omit: List[str] = []
     use_git, force = True, False
 
@@ -513,7 +525,7 @@ def main(argv: List[str]) -> int:
         target = create(name, directory, options["description"], options["version"], options["author"],
                         url, options["license"], use_git, force, options["tree"], omit,
                         options["cxx-std"], options["c-std"], options["deps"], options["generator"],
-                        options["tests"], options["kit"])
+                        options["tests"], options["kit"], options["ide"])
     except NewError as error:
         errors.report("PK904", f"pk new: {error}")
         return 1

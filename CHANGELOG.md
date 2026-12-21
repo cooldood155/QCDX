@@ -35,6 +35,12 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Added
 
+- `pk ide add vscode|vs` (and `pk new --ide=vscode,vs`) writes the files an IDE
+  needs to build the project with pk and debug each application: VS Code's
+  settings, tasks, launch configurations and recommended extensions, and Visual
+  Studio's `launch.vs.json`, let past `.gitignore`. `pk ide` says how CLion and
+  Xcode open the project (they need no files), `pk ide update` follows new
+  apps and `pk tree apply` runs it; only pk's own entries are touched (#26).
 - Five more package managers: `vcpkg` (pk writes `vcpkg.json` from
   `deps.json`, test packages in its `tests` feature, the presets get vcpkg's
   toolchain from `VCPKG_ROOT`, MinGW builds get the `x64-mingw-dynamic`

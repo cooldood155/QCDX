@@ -91,7 +91,7 @@ fails, `pk fix` fixes it and `pk explain` says what the error means.
 leave out (`--omit=tools,clangd`), the standards (`--cxx-std=20 --c-std=17`),
 the package manager (`--deps=vcpkg`, `fetch`, `cpm`, `xrepo`, `conda`, `spack`,
 `system`, or `--deps=none` for a project that needs no package at all), the test framework (`--tests=gtest`), the generator
-(`--generator=make`), no git repository (`--no-git`). Options you always pass can be set once:
+(`--generator=make`), IDE files (`--ide=vscode,vs`), no git repository (`--no-git`). Options you always pass can be set once:
 
 ```bash
 pk config set new.license MIT
@@ -112,6 +112,7 @@ pk config set new.tree minimal
 | `pk dep ...` | add, change, remove, update and inspect third-party packages |
 | `pk std [CXX [C]]` | show or set the project's C and C++ standards |
 | `pk generator [NAME]` | show or set the default CMake generator (`pk build -G NAME` for one tree) |
+| `pk ide add vscode` | the files VS Code (or Visual Studio: `vs`) needs to build with pk and debug each app |
 | `pk status` | the build trees, their options and dependency state |
 | `pk doctor` | tools, versions and environment, with the fix for each problem |
 | `pk sync` | bring kit updates from QCDX into the project |

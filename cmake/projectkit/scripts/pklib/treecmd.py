@@ -14,9 +14,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 import tempfile
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import ide
 from . import tree as pktree
 from .problems import Problem, fix_hint
 from .problems import report as report_problem
@@ -480,6 +482,20 @@ def show_plan(plan: Plan) -> None:
     out(f"{C.bold}update{C.reset}  files that name those paths, and {pktree.TREE_FILE}")
 
 
+def refresh_ide(root: str, new: Tree) -> List[str]:
+    """'pk ide update' after the scripts moved: the IDE files name pk.py's path.
+    'ide' is imported with this module, before the kit moves away from it."""
+    if not ide.present(root):
+        return []
+    script = os.path.join(root, *new.rel("scripts", "pk.py").split("/"))
+    env = dict(os.environ, PK_REPO_ROOT=root, NO_COLOR="1")
+    if run([sys.executable, script, "ide", "update"], cwd=root, env=env) != 0:
+        err("'pk ide update' failed: the IDE files may name the old path of pk.py")
+    found = [ide.VS_FILE] if os.path.isfile(os.path.join(root, *ide.VS_FILE.split("/"))) else []
+    return found + [f"{ide.VSCODE}/{name}" for name in ide.VSCODE_FILES
+                    if os.path.isfile(os.path.join(root, ide.VSCODE, name))]
+
+
 def cmd_apply(root: str, self_name: str, args: List[str]) -> int:
     spec = ""
     omit: List[str] = []
@@ -563,6 +579,7 @@ def cmd_apply(root: str, self_name: str, args: List[str]) -> int:
         return 1
 
     out(f"{C.green}done{C.reset}: the project has the new tree ({describe(new)})")
+    ide_files = refresh_ide(root, new)
     if stale:
         out(f"{C.yellow}check{C.reset}: these lines still name an old path (pk left them alone):")
         for line in stale[:40]:
@@ -572,7 +589,8 @@ def cmd_apply(root: str, self_name: str, args: List[str]) -> int:
     if git:
         folders = {plan.old.rel(k) for k in BY_KEY if BY_KEY[k].movable and plan.old.has(k)} | \
                   {plan.new.rel(k) for k in BY_KEY if BY_KEY[k].movable and plan.new.has(k)}
-        candidates = sorted(folders | set(plan.deletes) | set(plan.rewrite_files()) | {pktree.TREE_FILE})
+        candidates = sorted(folders | set(plan.deletes) | set(plan.rewrite_files()) | {pktree.TREE_FILE} |
+                            set(ide_files))
         tracked = set(lines(["git", "ls-files", "--", *candidates], cwd=root))
         paths = [p for p in candidates if os.path.lexists(os.path.join(root, *p.split("/")))
                  or p in tracked or any(t.startswith(p + "/") for t in tracked)]

@@ -71,6 +71,7 @@ type pk
 | `rename`    | runs `scripts/bootstrap.py` with the given arguments            |
 | `std`       | show or set the project's C and C++ standards (`pk std 20 17`)  |
 | `generator` | show or set the project's default CMake generator               |
+| `ide`       | write the files VS Code or Visual Studio need ([IDEs](#ides))   |
 | `shell-init`| prints the `pk` function and completion for `~/.bashrc`         |
 
 Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install,
@@ -236,6 +237,41 @@ Built and tested: Ninja, Unix Makefiles, Ninja Multi-Config, and (in CI's
 Makefiles with MSVC, and Xcode. MinGW and MSYS Makefiles go through the same
 code as Unix Makefiles, Visual Studio 18 2026 (CMake 4.2 or newer) as 2022.
 `pk verify` uses the project's default generator.
+
+## IDEs
+
+`pk ide add vscode` (or `vs`, or both) writes what an IDE needs to build the
+project with pk and debug its applications; `pk new --ide=vscode,vs` does it
+when the project is made. `pk ide` says which IDEs have their files, and how
+to open the project in each:
+
+| IDE | Files | Opening the project |
+| :-- | :-- | :-- |
+| VS Code | `.vscode/settings.json`, `tasks.json`, `launch.json`, `extensions.json` | open the folder: `pk: build` is the default build task (Ctrl+Shift+B), `pk: test` the test task, F5 debugs `pk: <app>` |
+| Visual Studio | `.vs/launch.vs.json` | File > Open > Folder: Visual Studio reads `CMakePresets.json`; `pk: <app>` debugs an app |
+| CLion | none | open the folder: CLion reads `CMakePresets.json` |
+| Xcode | none | `pk build -G xcode`, then open `build/native-debug/<project>.xcodeproj` |
+
+The presets find the dependencies where pk installs them, so build once with
+pk (`pk build`, with `--toolchain=msvc` for Visual Studio) before an IDE
+configures. VS Code's settings keep CMake Tools from configuring on its own
+(`cmake.configureOnOpen`), point IntelliSense and clangd at the
+`compile_commands.json` the kit links into the project root, and its tasks
+run the project's own `pk.py` (`python3`, `python` on Windows). A debug
+configuration per application starts `build/native-debug/bin/<app>` after
+`pk: build`: with gdb (lldb on macOS), or with Visual Studio's debugger
+(`cppvsdbg`) when `PK_TOOLCHAIN` in `pk.conf` is `msvc`, `clang-cl` or an
+`icx` on Windows.
+
+The files are the project's: `add` swaps `.gitignore`'s `.vscode/` (or
+`.vs/`) line for lines that let pk's files into git and keep the rest of the
+folder out. pk owns only what it put in them, its `pk: ...` tasks and
+configurations, its settings and the extensions it recommends; everything
+else in the files is yours and stays where it is. `pk ide update` writes them
+again after an application is added or removed, and `pk tree apply` runs it
+when the scripts move. `pk ide remove vscode` takes out only what pk wrote. A
+file with comments or trailing commas (VS Code allows them) is left alone,
+with a message: pk rewrites only plain JSON.
 
 ## Standards
 
