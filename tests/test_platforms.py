@@ -212,3 +212,58 @@ def test_template_recipe_skips_cmake_tool_on_freebsd(monkeypatch):
         fake._pk_deps = lambda fake=fake: recipe._pk_deps(fake)
         recipe.build_requirements(fake)
         assert (tools, tests) == (want_tools, want_tests), system
+
+
+# FreeBSD: every recipe's tool_requires on cmake (catch2's too) takes the CMake pk uses, through the
+# profile's [platform_tool_requires]; conan.lock keeps pinning the rest
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in cmake is a shell script")
+def test_platform_cmake_on_freebsd_only(tmp_path, monkeypatch):
+    from pklib import pk as pkmod
+    from pklib import tools
+
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "cmake").write_text("#!/bin/sh\necho 'cmake version 3.31.12'\n", encoding="utf-8")
+    (tmp_path / "bin" / "cmake").chmod(0o755)
+    monkeypatch.setenv("PK_CMAKE", str(tmp_path / "bin" / "cmake"))
+    monkeypatch.setattr(common, "_VERSIONS", {})
+    tools.lookup.cache_clear()
+    try:
+        for system, want in (("freebsd", "3.31.12"), ("linux", ""), ("macos", ""), ("windows", "")):
+            monkeypatch.setattr(pkmod, "host_platform", lambda system=system: system)
+            assert pkmod.platform_cmake() == want, system
+    finally:
+        tools.lookup.cache_clear()
+
+
+@pytest.mark.skipif(shutil.which("conan") is None, reason="needs conan")
+def test_native_profile_platform_cmake(tmp_path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan-home"))
+    subprocess.run(["conan", "profile", "detect", "--force"], capture_output=True, check=True)
+    native = str(ROOT / "template" / "profiles" / "native")
+    monkeypatch.delenv("PK_CMAKE_VERSION", raising=False)
+    shown = subprocess.run(["conan", "profile", "show", "-pr:a", native], capture_output=True, text=True)
+    assert shown.returncode == 0 and "platform_tool_requires" not in shown.stdout, shown.stdout + shown.stderr
+    monkeypatch.setenv("PK_CMAKE_VERSION", "3.31.12")
+    shown = subprocess.run(["conan", "profile", "show", "-pr:a", native], capture_output=True, text=True)
+    host = shown.stdout.split("Build profile")[0]
+    assert shown.returncode == 0 and "[platform_tool_requires]\ncmake/3.31.12" in host, shown.stdout + shown.stderr
+
+
+@pytest.mark.skipif(shutil.which("conan") is None, reason="needs conan")
+def test_conan_install_partial_lock_with_platform_cmake(pk, tmp_path, monkeypatch):
+    from pklib import package
+
+    assert pk("new", "rocket", "--no-git", "--tests=none")[0] == 0
+    project = str(tmp_path / "rocket")
+    for name in ("PK_REPO_ROOT", "PK_TEST_SOURCE"):  # package.main sets them for its own run: put back after
+        monkeypatch.setenv(name, "")
+    for version, partial in (("", False), ("3.31.12", True)):
+        seen = []
+        if version:
+            monkeypatch.setenv("PK_CMAKE_VERSION", version)
+        else:
+            monkeypatch.delenv("PK_CMAKE_VERSION", raising=False)
+        assert package.main(["install"], project, runner=lambda argv: seen.append(argv) or 0) == 0
+        assert seen and all(("--lockfile-partial" in argv) == partial for argv in seen), seen

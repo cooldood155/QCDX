@@ -349,6 +349,15 @@ def preset_query(query: str, preset: str = "") -> Tuple[str, ...]:
     return answer
 
 
+def platform_cmake() -> str:
+    """On FreeBSD, the version of the CMake pk uses: profiles/native hands it to Conan as
+    [platform_tool_requires], ConanCenter's cmake has no FreeBSD build. '' elsewhere."""
+    if host_platform() != "freebsd":
+        return ""
+    found = re.search(r"cmake version (\d+(?:\.\d+)+)", capture([tools.find("cmake") or "cmake", "--version"])[1])
+    return found.group(1) if found else ""
+
+
 class Pk:
     def __init__(self, root: str) -> None:
         self.root = root
@@ -365,6 +374,8 @@ class Pk:
         self.self_name = os.environ.get("PK_SELF_NAME") or "./" + self.layout.rel("scripts", "pk.py")
         self.plan = managers.plan(root)
         self.manager = self.plan.default
+        if "conan" in self.plan.managers and not os.environ.get("PK_CMAKE_VERSION") and platform_cmake():
+            os.environ["PK_CMAKE_VERSION"] = platform_cmake()
         self.deps_toolchain = ""
         self.default_type = conf.get("PK_DEFAULT_TYPE", "Debug")
         self.default_jobs = conf.get("PK_DEFAULT_JOBS")
@@ -560,6 +571,7 @@ class Pk:
         python = os.environ.get("PK_PYTHON") or sys.executable
         env = dict(os.environ, PK_CONAN=os.environ.get("PK_CONAN") or "conan",
                    PK_NATIVE_PROFILE=self.native_profile)
+        env.pop("PK_CMAKE_VERSION", None)  # conan.lock pins ConanCenter's cmake, never a platform one
         return run([python, DEPS_SCRIPT, *args], env=env)
 
     def flag_meaning(self, flag: str) -> str:
@@ -1166,6 +1178,8 @@ class Pk:
         checksum = zlib.crc32(f"{picked}|{os.environ.get('PK_CXX', '')}".encode()) if picked else 0
         if os.environ.get("PK_CC_KIND"):  # the Visual Studio generators: MSVC's ABI with no PK_CC
             checksum = zlib.crc32(os.environ["PK_CC_KIND"].encode(), checksum)
+        if os.environ.get("PK_CMAKE_VERSION"):
+            checksum = zlib.crc32(os.environ["PK_CMAKE_VERSION"].encode(), checksum)
         for name in ("conanfile.py", "conanfile.txt", "deps.json", "conan.lock",
                      self.layout.rel("profiles", self.native_profile),
                      self.layout.rel("profiles", standards.PROFILE_NAME), host_profile):

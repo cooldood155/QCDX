@@ -102,8 +102,9 @@ and/or fixes that directly impact users and is not logged in this document.
 ### Fixed
 
 - FreeBSD builds failed installing Conan's `cmake` tool, which has no FreeBSD
-  build on ConanCenter: the template's `conanfile.py` leaves it out there, the
-  CMake on PATH builds the packages.
+  build on ConanCenter: there `profiles/native` gives Conan the CMake pk uses as
+  a `[platform_tool_requires]`, for the template's pin and recipes' own (Catch2's),
+  and the template's `conanfile.py` leaves its pin out.
 - iOS builds failed to configure: an app's bundle (CMake makes every iOS program
   one) installs to `bin/` too.
 - MSYS2 builds failed with `'settings.compiler.runtime' doesn't exist for 'gcc'`
