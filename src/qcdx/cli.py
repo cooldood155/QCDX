@@ -245,7 +245,7 @@ def run(argv: List[str]) -> int:
         from . import config
 
         return config.main(argv[1:])
-    if command in ("--version", "-V", "version"):
+    if command in ("--version", "-V", "-version", "version"):
         print(f"QCDX {resources.version()}{where_installed()}")
         if project is not None:
             print(f"kit {project_kit_version(project)} in {project}")

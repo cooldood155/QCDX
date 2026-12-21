@@ -398,11 +398,21 @@ def init_git(target: Path, name: str) -> bool:
     # Inherit the terminal so a commit signing passphrase can be asked for.
     try:
         committed = subprocess.run(["git", "commit", "-q", "-m", message], cwd=str(target)).returncode == 0
+        fixed = False
+        if not committed and git(["diff", "--quiet"], target).returncode != 0:
+            # A commit hook (pre-commit from git's template directory, say)
+            # fixed files and failed, as formatters do: commit with its fixes.
+            fixed = True
+            git(["add", "-A"], target)
+            committed = subprocess.run(["git", "commit", "-q", "-m", message], cwd=str(target)).returncode == 0
     except KeyboardInterrupt:
         print(f"\n  git: first commit interrupted, files are staged (finish with: git commit -m \"{message}\")")
         return True
     if committed:
-        print(f"  git: first commit '{message}'")
+        print(f"  git: first commit '{message}'" + (" (with the commit hooks' fixes)" if fixed else ""))
+    elif fixed:
+        print("  git: files are staged; the commit hooks failed twice, even after their own fixes (their output is "
+              f"above). Fix what they report, then: git add -A && git commit -m \"{message}\"")
     else:
         print("  git: files are staged, the first commit failed (check user.name/user.email or the signing key, "
               "then commit)")
