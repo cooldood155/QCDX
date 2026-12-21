@@ -8,9 +8,11 @@ name: ci
 # A push to main only runs when at least one changed file can change what it
 # tests. A pull request always runs, so ci-gate (the one check main's ruleset
 # requires) always reports: 'changes' skips the jobs its files can't change,
-# and ci-gate passes when every job passed or was skipped. docs.yml checks the
-# docs and issue forms instead. A run from release.yml (workflow_call) or by
-# hand (workflow_dispatch) always runs everything.
+# and ci-gate passes when every job passed or was skipped. A merge into main
+# whose files are exactly the ones its pull request already passed with skips
+# every job too (see 'changes'). docs.yml checks the docs and issue forms
+# instead. A run from release.yml (workflow_call) or by hand
+# (workflow_dispatch) always runs everything.
 on:
   push:
     branches: [main]
@@ -38,14 +40,24 @@ concurrency:
 
 jobs:
   # Whether a pull request changed anything the jobs test (the same files a
-  # push's paths-ignore leaves out). Every other run runs everything.
+  # push's paths-ignore leaves out), and whether a push to main is a merge that
+  # was already tested. Every other run runs everything.
+  #
+  # A merge is already tested when its tree is the tree of the pull request's
+  # head (main had nothing the branch didn't) and ci passed on that head. It
+  # still runs when it changes a cache key (the top-level conanfile.py,
+  # deps.json, conan.lock or profiles/ that pk-setup hashes, or a key in
+  # pk-setup or here): caches saved on main are the only ones every branch can
+  # restore.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
+      contents: read
       pull-requests: read
     outputs:
-      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
+      code: ${{ (github.event_name == 'pull_request' && steps.filter.outputs.code == 'true') || (github.event_name != 'pull_request' && steps.tested.outputs.tested != 'true') }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
@@ -64,6 +76,42 @@ jobs:
               - '!.github/workflows/template-sync.yml'
               - '!dev/template-repo/**'
               - '!.pre-commit-config.yaml'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Already tested in its pull request
+        id: tested
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          head="$(git rev-parse -q --verify 'HEAD^2' || true)"
+          if [ -z "$head" ]; then
+            echo "not a merge: testing"
+            exit 0
+          fi
+          if [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "$head^{tree}")" ]; then
+            echo "the merge has changes its pull request never had: testing"
+            exit 0
+          fi
+          keys="$(git diff --name-only 'HEAD^1' HEAD | grep -E '^(conanfile\.py|deps\.json|conan\.lock)$|^profiles/' || true)"
+          keys+="$(git diff 'HEAD^1' HEAD -- .github/actions .github/workflows/ci.yml | grep -E '^[-+][[:space:]]*(key|restore-keys|PREFIX|HASH):|^[-+].*hashFiles\(' || true)"
+          if [ -n "$keys" ]; then
+            printf 'changes what the caches are keyed on, so main saves them: testing\n%s\n' "$keys"
+            exit 0
+          fi
+          passed="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success" -q .total_count || echo 0)"
+          if [ "${passed:-0}" -gt 0 ]; then
+            echo "tested=true" >> "$GITHUB_OUTPUT"
+            echo "$head passed ci in its pull request with these same files: skipping"
+          else
+            echo "no passed pull request run for $head: testing"
+          fi
 
   pytest:
     needs: changes
