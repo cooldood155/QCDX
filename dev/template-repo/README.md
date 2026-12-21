@@ -273,7 +273,7 @@ my-project/
 
 | Document | Covers |
 | :-- | :-- |
-| [`docs/FROM_ZERO_TO_PROJECT.md`](docs/FROM_ZERO_TO_PROJECT.md) | from an empty directory to a packaged project |
+| [`docs/FROM_ZERO_TO_PROJECT.md`](docs/FROM_ZERO_TO_PROJECT.md) | from nothing installed to a packaged project, easiest way first: install, create, build, code, verify, package, cross build |
 | [`docs/BUILDING.md`](docs/BUILDING.md) | supported platforms, toolchains and cross targets |
 | [`PK.md`](cmake/projectkit/docs/PK.md) | every `pk` command, flag and setting |
 | [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md) | `deps.json`, `conan.lock`, `pk dep` and `DEPS_*` |

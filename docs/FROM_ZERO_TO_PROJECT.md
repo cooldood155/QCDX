@@ -1,132 +1,232 @@
-# From an empty directory to a working project
+# From nothing to a working project
 
-This is the whole path: install the tools, start a repository from the QCDX
-template, rename it, build it, add code, verify it, package it, and consume it
-from somewhere else.
-
-```text
-template: https://github.com/cooldood155/QCDX
-```
-
-The template carries ProjectKit under `cmake/projectkit/`, the driver scripts
-(`pk.py`, `verify.py`, `package.py`, `bootstrap.py`), CMake presets, Conan
-profiles, and a tiny working library, app, test and tool so that a fresh clone
-builds before you have written a line of code.
-Where this guide uses `qcdx` as the template's own project name, substitute
-whatever the template actually uses if it differs.
-
-## 1. Prerequisites
-
-### 1.1 Windows, MSYS2 UCRT64
+The whole path is here!! Install QCDX, create a project, build it, add your own
+code and dependencies, verify it, package it, use it from another project,
+cross build it, and keep its kit up to date. The short version:
 
 ```bash
-pacman -S --needed \
+pipx install "qcdx[tools]"
+pk new myproject --description="What this project is" --license=MIT
+cd myproject
+pk doctor --fix
+pk build
+pk run
+pk test
+```
+
+Each step below says what it does, what it does for you, and the other ways
+to do it when the easiest one doesn't fit.
+
+## 1. Install
+
+### 1.1 A compiler, Python and Git
+
+QCDX needs Python 3.9 or newer, Git, and a C and C++ compiler. Conan, CMake
+and Ninja come with it (1.2) unless you already have them. Pick your system:
+
+**Linux** (Ubuntu 24.04; GCC 13 or newer, or Clang 18 or newer elsewhere):
+
+```bash
+sudo apt install g++ git pipx
+pipx ensurepath
+```
+
+**macOS** (AppleClang 15 or newer comes with the Command Line Tools):
+
+```bash
+xcode-select --install
+brew install pipx
+pipx ensurepath
+```
+
+**Windows, MSYS2 UCRT64** (GCC), from the UCRT64 shell:
+
+```bash
+pacman -S --needed git \
   mingw-w64-ucrt-x86_64-toolchain \
   mingw-w64-ucrt-x86_64-cmake \
   mingw-w64-ucrt-x86_64-ninja \
-  mingw-w64-ucrt-x86_64-python-pip \
-  git
-pip install --user conan
-conan --version
+  mingw-w64-ucrt-x86_64-python-pipx
+pipx ensurepath
 ```
 
-The commands below are written for the UCRT64 shell. The scripts are Python
-and also run from PowerShell, cmd or Git Bash once `C:\msys64\ucrt64\bin` is
-on PATH; start them there as `python scripts\pk.py ...`. The toolchain is
-whichever compiler PATH finds first. The verify script reads the MSYS2
-environment from that compiler's location and refuses to build a CLANG64
-target unless CLANG64's `clang` comes first, rather than producing a broken
-binary.
+MSYS2 brings CMake and Ninja itself: PyPI has no CMake or Ninja built for
+MSYS2's Python, so install pk without the `tools` extra there (1.2). CLANG64
+and CLANGARM64 work the same way with their own packages.
 
-### 1.2 Linux or macOS
+**Windows, Visual Studio** (MSVC or clang-cl): Visual Studio 2022 or newer, or
+its Build Tools, with the "Desktop development with C++" workload, plus
+[Python](https://www.python.org/downloads/) and
+[Git](https://git-scm.com/download/win). From PowerShell:
 
-```bash
-python3 -m pip install --user conan
-conan --version
-cmake --version
-ninja --version
+```powershell
+py -m pip install --user pipx
+py -m pipx ensurepath
 ```
 
-### 1.3 One-time Conan setup
+Open a new shell after `ensurepath`. Every version and why it is what it is:
+[`REQUIREMENTS.md`](REQUIREMENTS.md).
+
+### 1.2 Install pk
 
 ```bash
-conan profile detect --force
-conan profile show
+pipx install "qcdx[tools]"     # pk, plus Conan, CMake and Ninja
 ```
 
-The template ships its own profiles under `profiles/`, and the scripts prefer
-`profiles/native` when it exists, so the detected default profile is only a
-fallback.
-
-## 2. Create the repository
-
-### 2.1 With the GitHub CLI
+On MSYS2, and anywhere Conan, CMake and Ninja are installed already:
 
 ```bash
-gh repo create cooldood155/my-project \
-  --template cooldood155/QCDX \
-  --public \
-  --clone
+pipx install qcdx
+pipx install "conan>=2.4,<3"   # only if Conan isn't installed yet
+```
+
+Check it:
+
+```bash
+pk --version
+```
+
+This installs `pk` (and the same command as `qcdx`) on `PATH`, so it works
+from every shell. Tools already on the system are always used before the ones
+the extra brings. `pipx upgrade qcdx` updates it; existing projects don't
+change until you `pk sync` them (10).
+
+### 1.3 Other ways to get pk
+
+| Way | Command | When |
+| :-- | :-- | :-- |
+| uv | `uv tool install "qcdx[tools]"` | you use uv instead of pipx |
+| pip | `python -m pip install --user qcdx` | neither pipx nor uv is available; you put its folder on `PATH` yourself |
+| No install | `uvx qcdx new myproject` or `pipx run qcdx new myproject` | try it once, or create a project and use its own `scripts/pk.py` after |
+| One file | `python pk.pyz new myproject` | `pk.pyz` from a [release](https://github.com/cooldood155/QCDX/releases), nothing to install |
+| From a clone | `pipx install -e . --suffix=_dev` | working on QCDX itself, as `pk_dev` next to the released `pk` |
+
+Each of them, how to make your shell find `pk`, and what to do when it
+doesn't: [`RUNNING_PK.md`](RUNNING_PK.md).
+
+## 2. Create the project
+
+### 2.1 pk new
+
+```bash
+pk new myproject --description="What this project is" --license=MIT
+cd myproject
+```
+
+Or just `pk new`: on a terminal it asks for the name and every choice, with
+your saved defaults as the answers Enter keeps.
+
+The project has a library, an application, tests and a build-time tool, all
+named `myproject` (also the C++ namespace), and it builds right away. It is a
+git repository with one commit, and the kit records which QCDX commit it came
+from, for `pk sync` (10).
+
+`pk new --help` lists every choice: where each part of the project goes
+(`--tree=minimal`), parts to leave out (`--omit=tools,clangd`), the package
+manager (`--deps=vcpkg`), the test framework (`--tests=gtest`), the standards
+(`--cxx-std=20 --c-std=17`), the generator (`--generator=make`), a shared kit
+(`--kit=shared`). Choices you always make can be saved once:
+
+```bash
+pk config set new.license MIT
+pk config set new.author "Your Name <you@example.com>"
+```
+
+On GitHub, with the [GitHub CLI](https://cli.github.com):
+
+```bash
+gh repo create myproject --source=. --public --push
+```
+
+With MSVC, which has no C23, start the project on C17: `--c-std=17` (3).
+
+### 2.2 From the GitHub template
+
+[QCDX-template](https://github.com/cooldood155/QCDX-template) is what
+`pk new qcdx` creates, kept up to date on every QCDX release. Use it when you
+want a repository first and nothing installed:
+
+```bash
+gh repo create my-project --template cooldood155/QCDX-template --public --clone
 cd my-project
 ```
 
-### 2.2 Without it
-
-Open the template page, press "Use this template", create the repository, then:
-
-```bash
-git clone https://github.com/cooldood155/my-project.git
-cd my-project
-```
-
-### 2.3 Without GitHub at all
+Without the GitHub CLI, press **Use this template** on its page, create the
+repository and clone it. Then give the project its own name. The rename covers
+directories, file names and file contents, and refuses to run on a dirty tree
+so `git diff` shows exactly what it changed (`--dry-run` shows the plan
+first):
 
 ```bash
-git clone --depth 1 https://github.com/cooldood155/QCDX.git my-project
-cd my-project
-rm -rf .git
-git init
-git add -A
-git commit -m "start from QCDX template"
-```
-
-## 3. Rename the project
-
-```bash
-git add -A && git commit -m "start from QCDX template"
-./scripts/bootstrap.py myproject \
-  --description="What this project is" \
-  --version=0.1.0
+./scripts/pk.py rename myproject --description="What this project is" --version=0.1.0
 git diff --stat
+git add -A && git commit -m "Rename to myproject"
 ```
 
-`./scripts/pk.py rename` runs the same script with the same arguments.
+`pk rename` is the same command when pk is installed. Then check `url` in
+`conanfile.py`, and rewrite `README.md`, which still describes the template.
 
-The script renames directories, file names and file contents, and refuses to
-run on a dirty tree so that `git diff` is a usable review. Add `--dry-run`
-first if you want to see the plan. The kit under `cmake/projectkit` is never
-touched, because nothing in it carries a project name.
-
-Then check `conanfile.py` for `url` and `package_info`, and rewrite
-`README.md`, which still describes the template.
-
-## 4. First build
+### 2.3 A CMake project you already have
 
 ```bash
-./scripts/pk.py doctor
-./scripts/pk.py build
-./scripts/pk.py test
+cd existing-project
+pk adopt
 ```
 
-`doctor` checks the required and optional tools and the Conan profile.
-`build` installs the Conan dependencies, configures and builds, each only when
-needed, one line per step (`-v` shows every command and all of its output,
-`build/pk-logs/` keeps it either way). `test` turns the tests on
-in the tree, installs Catch2 if the last dependency install skipped it, builds
-and runs ctest. To type `pk` instead of `./scripts/pk.py`, install the shell
-function for bash or PowerShell described in `PK.md`.
+It adds what pk needs next to the project's own files (presets, settings,
+profiles, the kit, two lines after `project()`), so `pk build`, `pk test` and
+the rest work on it. `pk eject` takes it all back:
+[`KIT.md`](../cmake/projectkit/docs/KIT.md#adopting-and-ejecting).
 
-`pk` decides which of these steps are needed; they can always be run by hand:
+### 2.4 No pk at all
+
+The kit is also a CMake package (`find_package(QCDX)`, or `FetchContent` from
+a release) for a project of your own layout and your own build commands:
+[`README.md`](../README.md#without-pk-new).
+
+## 3. First build
+
+```bash
+pk doctor --fix
+pk build
+pk run
+pk test
+```
+
+`doctor` checks the tools, their versions and the compiler against the
+project's standards, and prints the command that fixes each problem. `--fix`
+makes Conan's default profile when there is none (Conan needs one per
+machine), the only thing it changes; everything else it leaves to you. `build` installs the dependencies, configures and builds,
+each only when needed, one line per step: `-v` shows every command and all of
+its output, and `build/pk-logs/` keeps it either way. `run` builds the
+application and starts it. `test` turns the tests on in the tree, builds and
+runs ctest.
+
+When something fails, `pk fix` applies the fix pk printed and runs the command
+again, and `pk explain` says what the error means.
+
+Build types are `debug` (default), `release`, `relwithdebinfo` and
+`minsizerel`: `pk build release`. Options are remembered per build tree:
+
+```bash
+pk build --werror --lib=both
+pk test --sanitize=address,undefined
+```
+
+Pick the compiler on purpose rather than whatever is first on `PATH`
+([`PK.md`](../cmake/projectkit/docs/PK.md#toolchains)):
+
+```bash
+pk build --toolchain=clang
+pk build --toolchain=msvc          # Windows: pk loads Visual Studio's environment itself
+pk config set build.toolchain msvc # your default, for every project
+```
+
+On a machine without QCDX installed, every project carries its own
+`scripts/pk.py`: `./scripts/pk.py build` (`python scripts\pk.py build` from
+PowerShell or cmd).
+
+`pk` only decides which steps are needed; they can always be run by hand:
 
 ```bash
 ./scripts/package.py install --build_type=Debug
@@ -135,26 +235,17 @@ cmake --build build/native-debug
 ctest --test-dir build/native-debug --output-on-failure
 ```
 
-What each step is for:
-
 `package.py install` runs `conan install`, which writes
-`build/Debug/generators/conan_toolchain.cmake` plus the dependency data files.
-The presets point at that toolchain, so this must happen first.
+`build/Debug/generators/conan_toolchain.cmake` and the dependency data files.
+The presets point at that toolchain, so it comes first.
+`cmake --preset native-debug` configures; the kit checks that Conan's output
+exists for that build type and belongs to it, so a mismatch stops there with a
+readable message. `cmake --workflow --preset native-debug` is configure, build
+and test in one command.
 
-`cmake --preset native-debug` configures. The pre-`project()` module checks
-that the Conan output exists for this build type and that the toolchain file
-belongs to it, so a mismatch stops here with a readable message instead of a
-confusing error later.
+## 4. Add your own code
 
-The same thing in one command, which is what the verify script uses:
-
-```bash
-cmake --workflow --preset native-debug
-```
-
-## 5. Add your own code
-
-### 5.1 A library
+### 4.1 A library
 
 Put sources in `src/<project>/` and public headers in `include/<project>/`,
 then in `src/CMakeLists.txt`:
@@ -180,7 +271,10 @@ nothing:
 MYPROJECT_EXPORT const char* myproject_version();
 ```
 
-### 5.2 An application
+A library with a C interface and a C++ implementation takes `LANGUAGE C`: its
+public headers are `.h` files and its export header becomes `export.h`.
+
+### 4.2 An application
 
 Sources in `apps/<project>/`, and in `apps/CMakeLists.txt`:
 
@@ -194,8 +288,8 @@ pk_create_app(
 `TARGET_NAME` accepts several names when one set of sources should produce more
 than one executable, with `OUTPUT_NAME` matched to it one for one.
 
-C and C++ applications also gets a generated `<project>/app_paths.h` (C) or
-`<project>/app_paths.hpp` (C++), providing the program's location on the system
+C and C++ applications also get a generated `<project>/app_paths.h` (C) or
+`<project>/app_paths.hpp` (C++), with the program's location on the system
 and the per-user config, data, cache and log folders, all found when the
 program runs:
 
@@ -216,17 +310,14 @@ if (paths == NULL) {
 printf("Settings are in %s\n", paths->config);
 ```
 
-`docs/GENERATED_FILES.md` explains how these work and how to
-generate custom headers and sources.
+[`GENERATED_FILES.md`](GENERATED_FILES.md) explains how these work and how to
+generate headers and sources of your own.
 
-### 5.3 Tests
+### 4.3 Tests
 
 Sources in `tests/<project>/`, and in `tests/CMakeLists.txt`:
 
 ```cmake
-pk_deps_find(catch2)
-include(Catch)
-
 pk_create_test(NAME myproject)
 ```
 
@@ -263,23 +354,28 @@ Only header-only private code, or code built into the static library, links
 from a test: a shared library exports only what is marked
 `MYPROJECT_EXPORT`.
 
-Catch2 comes from `deps.json`, just as all third-party package do. To use
-another one, declare it and use it:
+The creator builds one test executable per library variant, so a
+`STATIC+SHARED` build tests both.
+
+### 4.4 Dependencies
+
+Third-party packages are declared once, in `deps.json`, and pinned in
+`conan.lock`; both are committed. The test framework comes from there too.
 
 ```bash
-./scripts/pk.py dep add "sqlite3/[>=3.45 <4]"
+pk dep add "sqlite3/[>=3.45 <4]"
 ```
 
 ```cmake
 pk_create_library(NAME myproject ... DEPS_PRIVATE sqlite3)
 ```
 
-`cmake/projectkit/docs/PK_DEP.md` covers versions, locking and reports.
+Versions only change when you ask (`pk dep update`, or a new range).
+[`PK_DEP.md`](../cmake/projectkit/docs/PK_DEP.md) covers versions, locking,
+reports and the other package managers (vcpkg, FetchContent, CPM, xrepo,
+conda, Spack, the system's).
 
-The creator builds one test executable per library variant, so a
-`STATIC+SHARED` build tests both.
-
-### 5.4 A build-time tool
+### 4.5 A build-time tool
 
 Sources in `tools/`, and in `tools/CMakeLists.txt`:
 
@@ -290,46 +386,48 @@ pk_create_tool(
   SOURCES "codegen.cpp")
 ```
 
-Tools run on the build machine. When cross compiling, configure a native build
-first and point `<project>HostTools_DIR` at its binary directory, which is what
+Tools run on the build machine. A cross build (8) needs them built natively
+first; `pk build -x` does that itself, and by hand you point
+`<project>HostTools_DIR` at the native build, which is what
 `pk_require_host_tools` looks for.
 
-## 6. Verify
+## 5. Verify
 
 ```bash
-./scripts/verify.py list
-./scripts/verify.py run --build_type=Debug
-./scripts/verify.py run --build_type=Debug,Release,RelWithDebInfo,MinSizeRel
+pk verify list
+pk verify run --build_type=Debug
+pk verify run --build_type=Debug,Release,RelWithDebInfo,MinSizeRel
 ```
 
 This runs the full pipeline per build type: workflow, library type matrix,
 auto-discovery probe, install, a consumer project that only sees installed
-files, CPack, and host tools. Full detail in `VERIFY.md`.
+files, CPack, and host tools. `--keep` leaves the build trees in place while
+you debug. Full detail in [`VERIFY.md`](../cmake/projectkit/docs/VERIFY.md).
 
-Use `--keep` while debugging so the reset stage does not delete the build tree
-you are inspecting.
-
-For a quicker check of only the tree you are working in, `stage` runs the
-install and consumer stages against it and writes every result to
+For a quicker check of only the tree you are working in, `stage` installs it
+into `stage/`, checks the result and writes every finding to
 `stage/pk-stage.txt`:
 
 ```bash
-./scripts/pk.py stage
+pk stage
 ```
 
-## 7. Package
+Every project also has a GitHub Actions workflow that runs the verification
+on Linux, macOS and Windows for each push and pull request to `main`.
+
+## 6. Package
 
 ```bash
-./scripts/package.py create --build_type=Debug,Release
-./scripts/package.py list
+pk package create --build_type=Debug,Release
+pk package list
 ```
 
-`create` builds, packages, and then builds a small consumer against the
-packaged result. Full detail in `PACKAGE.md`.
+`create` builds the Conan package, then builds a small consumer against it.
+Full detail in [`PACKAGE.md`](../cmake/projectkit/docs/PACKAGE.md).
 
-## 8. Consume it from another project
+## 7. Use it from another project
 
-From the cache, in the other project's `conanfile.py`:
+From the Conan cache, in the other project's `conanfile.py`:
 
 ```python
 def requirements(self):
@@ -346,42 +444,54 @@ target_link_libraries(other PRIVATE myproject::myproject)
 While developing both at once, skip packaging entirely:
 
 ```bash
-cd /k/Practice/myproject
-./scripts/package.py editable add
+cd path/to/myproject
+pk package editable add
 
-cd /k/Practice/other-project
-./scripts/package.py install --build_type=Debug
+cd path/to/other-project
+pk deps
 ```
 
-Remember that consumers resolve an editable at graph time, so re-run `install`
-in the consumer after changing the recipe. Source edits alone do not need it.
+Consumers resolve an editable when they install their dependencies, so run
+that again in the consumer after changing the recipe. Source edits alone don't
+need it.
 
-## 9. Cross builds
+## 8. Cross builds
 
-Each cross target needs three things, named after one triple:
+```bash
+pk list                          # the cross targets this project has
+pk build -x x86_64-mingw-w64
+pk build -x wasm32-emscripten
+```
+
+`pk` builds the host tools natively first, then the cross build. Tests are
+built but not run: binaries for another system can't run here. Every target
+and what it needs installed: [`PLATFORMS.md`](PLATFORMS.md) and
+[`BUILDING.md`](BUILDING.md).
+
+A target of your own needs three things, named after one triple:
 
 1. A Conan profile at `profiles/<triple>`.
 2. Configure presets named `<triple>-debug`, `<triple>-release` and so on.
-3. A record in `RECORDS` in `cmake/projectkit/scripts/pklib/targets.py`.
+3. A record in `RECORDS` in `cmake/projectkit/scripts/pklib/targets.py`, for
+   `pk verify` and releases.
 
 Then:
 
 ```bash
-./scripts/verify.py list-possible
-./scripts/verify.py run --cross
-./scripts/package.py create --profile=native --host-profile=x86_64-mingw-w64
+pk verify list-possible
+pk verify run --cross
+pk package create --profile=native --host-profile=x86_64-mingw-w64
 ```
 
-Cross presets keep Conan output in a per-triple directory rather than
-`build/<Type>/`. The pre-`project()` module reads the directory from the
-toolchain file rather than guessing it from the build type, which is what makes
-that layout work.
+Cross presets keep Conan's output in a folder per triple rather than
+`build/<Type>/`; the kit reads that folder from the toolchain file rather than
+guessing it from the build type.
 
-## 10. Static analysis
+## 9. Static analysis
 
 ```bash
-./scripts/pk.py analyze
-./scripts/pk.py analyze -O SA_OUTPUT=files
+pk analyze
+pk analyze -O SA_OUTPUT=files
 ```
 
 `analyze` builds in its own tree, `build/native-debug-analyze`, so the normal
@@ -393,111 +503,96 @@ cmake --preset native-debug -DMYPROJECT_SA_ALL=ON
 cmake --preset native-debug -DMYPROJECT_SA_ALL=ON -DMYPROJECT_SA_OUTPUT=files
 ```
 
-Reports then land under `build/native-debug/analysis/`. Full detail in
-`ANALYSER_LAUNCHER.md`.
+Reports then land under `build/native-debug/analysis/`. `pk sanitize`,
+`pk memcheck` (Valgrind) and `pk format` are next to it. Full detail in
+[`ANALYSER_LAUNCHER.md`](../cmake/projectkit/docs/ANALYSER_LAUNCHER.md).
 
-## 11. Updating ProjectKit later
+## 10. Keeping the kit up to date
 
-The kit is vendored: every project keeps its own copy under
-`cmake/projectkit/`. `sync` brings the template's later changes into it:
-
-```bash
-./scripts/pk.py sync -n
-./scripts/pk.py sync
-```
-
-The template is fetched from GitHub, and only its changes since the last sync
-are applied, as a 3-way merge, to `cmake/projectkit` and the `pk.py`,
-`verify.py`, `package.py` and `bootstrap.py` wrappers. Changes you made to
-the kit in this project are kept; where both sides changed the same lines you
-get conflict markers to resolve, and `git reset --merge` undoes the whole
-sync. The result is one commit, together with
-`scripts/helpers/pk/upstream.conf`, which records the template commit for the
-next sync.
-
-Run it once right after creating the project, even with nothing to update:
-that first sync records which template commit the kit came from, so every later
-sync starts from the exact base instead of a search.
-
-Do not update by deleting `cmake/projectkit` and copying the template's over
-it: that silently throws away every change made to the kit in this project.
-
-A fork of the template sets `PK_UPSTREAM_URL` in `scripts/helpers/pk/pk.conf`.
-Full detail in `PK.md`.
-
-If you would rather pin the kit as a git submodule, `pk sync` does not apply;
-updates are then `git submodule update --remote`:
+Every project carries its own copy of the kit (`cmake/projectkit/` and the
+scripts), so upgrading QCDX never changes a project by itself. Bring QCDX's
+later changes in with:
 
 ```bash
-git rm -r cmake/projectkit
-git submodule add https://github.com/cooldood155/QCDX.git extern/qcdx
-# then point the module path at extern/qcdx/cmake/projectkit in CMakeLists.txt
-# and the script wrappers at extern/qcdx/cmake/projectkit/scripts
+pk sync -n      # what would change
+pk sync
 ```
 
-Either way, the only project-side references to the kit are the
-`CMAKE_MODULE_PATH` line in the top-level `CMakeLists.txt` and the `sys.path`
-line in each wrapper script under `scripts/`.
+Only QCDX's changes since the last sync are applied, as a 3-way merge:
+changes you made to the kit in this project are kept, and where both sides
+changed the same lines you get conflict markers to resolve
+(`git reset --merge` undoes the whole sync). The result is one commit, with
+`scripts/helpers/pk/upstream.conf` recording the QCDX commit for the next
+sync. Don't update by copying a newer `cmake/projectkit` over this one: that
+throws away every change made to the kit here.
 
-## 12. Layout reference
+Or keep no copy at all: a shared kit is installed once per machine
+(`~/.pk/kits`) and used by every project on it, with the files you change kept
+in the project:
+
+```bash
+pk kit share       # this project's kit moves out to ~/.pk/kits
+pk kit use 0.6.0   # later: the next release's kit
+```
+
+A fork of QCDX sets `PK_UPSTREAM_URL` in `scripts/helpers/pk/pk.conf`.
+Details: [`PK.md`](../cmake/projectkit/docs/PK.md#sync-kit-updates-from-the-template)
+and [`KIT.md`](../cmake/projectkit/docs/KIT.md).
+
+## 11. Layout
+
+`pk tree` draws a project's own tree; this is the classic one:
 
 ```text
-my-project/
-  CMakeLists.txt                  project(), pk_project_setup, subdirectories
-  CMakePresets.json               native-<type>, host-tools, cross presets
-  conanfile.py                    recipe, version parsed from CMakeLists.txt
-  cmake/
-    <project>Config.cmake.in      package config, overrides the kit template
-    projectkit/                   the kit, updated with pk sync
-      docs/                       PK, PK_DEP, VERIFY, PACKAGE, ANALYSER_LAUNCHER
-      scripts/
-        analyser_launcher.py      clang-tidy and cppcheck launcher
-        pklib/                    pk, verify, package, bootstrap, shared code
-        helpers/pk/{deps.py,presets.cmake}
-      templates/
-      test_package/
-    toolchains/                   cross toolchain files
-  profiles/                       conan profiles, one per target
-  include/<project>/              public headers
-  src/<project>/                  library sources and private headers
-  apps/<project>/                 application sources
-  tests/<project>/                test sources
-  tools/                          build-machine tools
-  scripts/
-    pk.py                         wrapper, runs pklib with this repo as root
-    verify.py                     wrapper, runs pklib with this repo as root
-    package.py                    wrapper, runs pklib with this repo as root
-    bootstrap.py                  wrapper, runs pklib with this repo as root
-    helpers/verify/{verify.conf,consumer.cpp}
-    helpers/package/package.conf
-    helpers/pk/pk.conf            optional pk settings
-    helpers/pk/upstream.conf      written by pk sync
-  docs/                           guides
+myproject/
+|-- .github/workflows/     verify.yml and release.yml (CI)
+|-- apps/                  applications
+|-- cmake/
+|   |-- projectkit/        the kit, updated with pk sync
+|   `-- toolchains/        cross toolchain files
+|-- include/               public headers, include/<project>/
+|-- profiles/              Conan profiles: native, standards, cross targets, CI
+|-- scripts/               pk.py, verify.py, package.py, release.py, bootstrap.py
+|   `-- helpers/           their settings
+|-- src/                   library sources and private headers, src/<project>/
+|-- tests/                 tests, tests/<project>/
+|-- tools/                 build-time tools
+|-- CMakeLists.txt         project(), pk_project_setup and the subdirectories
+|-- CMakePresets.json      native, host-tools and cross presets
+|-- conanfile.py           Conan recipe, version read from CMakeLists.txt
+|-- deps.json, conan.lock  the dependencies and their pinned versions
+`-- AGENTS.md              how to work on the project, for AI agents and new contributors
 ```
 
-## 13. First-run checklist
+Each part can live somewhere else (`pk tree minimal` hides the
+infrastructure in `.pk/`): [`TREE.md`](../cmake/projectkit/docs/TREE.md).
+
+## 12. First-run checklist
 
 ```text
-[ ] conan profile detect --force
-[ ] rename done and the diff reviewed
-[ ] ./scripts/package.py reference prints <project>/<version>
-[ ] ./scripts/pk.py doctor
-[ ] ./scripts/pk.py build
-[ ] ./scripts/pk.py test
-[ ] ./scripts/verify.py run --build_type=Debug
-[ ] ./scripts/package.py create
-[ ] git commit
-[ ] ./scripts/pk.py sync (records the template commit the kit came from)
+[ ] pipx install "qcdx[tools]"   (or 1.3)
+[ ] pk new myproject             (or 2.2 to 2.4)
+[ ] pk doctor --fix              ends with 'ready'
+[ ] pk build
+[ ] pk test
+[ ] pk verify run --build_type=Debug
+[ ] pk package create
+[ ] git push                     (gh repo create myproject --source=. --public --push)
 ```
 
-## 14. Troubleshooting the first hour
+## 13. Troubleshooting the first hour
 
-| symptom | cause |
-| ------------------------------------------------------------ | ----- |
-| `A build type must be specified` | Configured without a preset. Use `cmake --preset native-debug`. |
-| `Conan has not generated dependencies for Debug yet` | `package.py install --build_type=Debug` has not been run for this build type. `pk build` runs it when needed. |
+| Symptom | Cause |
+| :-- | :-- |
+| `pk: command not found` | The installer's folder isn't on `PATH` yet: open a new shell after `pipx ensurepath`, or see [`RUNNING_PK.md`](RUNNING_PK.md#troubleshooting). |
+| `error[PK...]` | `pk explain` says what it means, `pk fix` applies the fix. |
+| No default Conan profile (PK405) | `pk doctor --fix` makes it. |
+| `pk doctor`: `cmake 3.28.3, the project needs 3.30+` | An older CMake on `PATH` (Ubuntu 24.04's) comes before the one `qcdx[tools]` brought. Remove it (`sudo apt remove cmake`), or name the new one: `export PK_CMAKE=~/.local/share/pipx/venvs/qcdx/bin/cmake` (in `~/.bashrc` to keep it). |
+| `A build type must be specified` | Configured with plain `cmake`, without a preset. Use `pk build`, or `cmake --preset native-debug`. |
+| `Conan has not generated dependencies for Debug yet` | The dependencies weren't installed for this build type. `pk build` installs them when needed (`pk deps` by itself). |
 | `is not the Conan output for that build type` | The preset's toolchain belongs to another build type. Use the matching preset, or pass `-DCMAKE_TOOLCHAIN_FILE` explicitly. |
-| `no sources found for '<project>'` | Sources are not under `src/<project>/`, or the rename left a directory behind. |
+| `no sources found for '<project>'` | Sources are not under `src/<project>/`, or a rename left a directory behind. |
+| C23 refused with MSVC (PK401) | Conan's `msvc` has no C23: `pk std 23 17`. |
 | Shared build links but the consumer sees undefined symbols | Public headers are missing the `<PROJECT>_EXPORT` macro. |
-| `cannot determine the project name` from a script | The script was run outside the project, or `project()` is not in the top-level `CMakeLists.txt`. |
-| Two projects in one tree fight over options | They do not. Options are prefixed per project. Check that you are setting `<PROJECT>_BUILD_TESTS`, not a bare `BUILD_TESTS`. |
+| `cannot determine the project name` from a script | The script ran outside the project, or `project()` is not in the top-level `CMakeLists.txt`. |
+| Two projects in one tree fight over options | They don't: options are prefixed per project. Set `<PROJECT>_BUILD_TESTS`, not a bare `BUILD_TESTS`. |

@@ -100,6 +100,13 @@ and/or fixes that directly impact users and is not logged in this document.
   (by their frontend), not GCC's.
 - A project on C23 or C++26 with MSVC (or C++26 with icx) stops with PK401 and
   the `pk std` that fits before Conan rejects it; `pk doctor` says so too.
+- `FROM_ZERO_TO_PROJECT.md` starts where most people do, `pipx install
+  "qcdx[tools]"` and `pk new`, with every other way to install pk and to start
+  a project (the GitHub template, `pk adopt`, no pk at all) after it, and pk's
+  commands instead of the scripts throughout. `REQUIREMENTS.md` and
+  `BUILDING.md` list MSVC and clang-cl as the supported compilers they are now,
+  and the install docs say to leave the `tools` extra out on MSYS2, whose
+  Python PyPI has no CMake or Ninja for.
 
 ### Fixed
 
