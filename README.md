@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/cooldood155/QCDX/actions/workflows/ci.yml/badge.svg)](https://github.com/cooldood155/QCDX/actions/workflows/ci.yml) [![release](https://github.com/cooldood155/QCDX/actions/workflows/release.yml/badge.svg)](https://github.com/cooldood155/QCDX/actions/workflows/release.yml) [![template-sync](https://github.com/cooldood155/QCDX/actions/workflows/template-sync.yml/badge.svg)](https://github.com/cooldood155/QCDX/actions/workflows/template-sync.yml)
 
-[![PyPI Downloads](https://img.shields.io/pepy/dt/qcdx?color=crimson&label=PyPI+downloads&labelColor=maroon&style=round)](https://pepy.tech/projects/qcdx)
+[![installs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcooldood155%2FQCDX%2Fbadges%2Finstalls-total.json)](https://github.com/cooldood155/QCDX/tree/badges) [![installs/month](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcooldood155%2FQCDX%2Fbadges%2Finstalls-month.json)](https://github.com/cooldood155/QCDX/tree/badges)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/cooldood155/badge.svg)](https://hub.xerj.org/contributors/cooldood155)
 
 [Documentation](#documentation)

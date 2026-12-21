@@ -1,0 +1,93 @@
+name: installs
+
+# Counts QCDX's real installs from PyPI's download log in BigQuery (people's
+# installers only: no CI, mirrors, browsers or scanners, see dev/installs.py)
+# and publishes the README's two install badges on the 'badges' branch. Every
+# day, and by hand. Each run counts again only the last few days, a few MB of
+# BigQuery's free monthly terabyte.
+#
+# One-time setup: run dev/installs-gcp.sh in Google Cloud Shell. It makes a
+# Google Cloud project with BigQuery and lets this workflow (this repository
+# only, no keys) query from it, then prints the three repository variables
+# INSTALLS_GCP_PROJECT, INSTALLS_GCP_PROVIDER and INSTALLS_GCP_ACCOUNT to set.
+# Main's ruleset must leave the 'badges' branch alone (each run replaces it
+# with one new commit).
+on:
+  schedule:
+    - cron: '37 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installs
+  cancel-in-progress: false
+
+jobs:
+  count:
+    if: github.repository == 'cooldood155/QCDX'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Check the setup
+        env:
+          PROJECT: ${{ vars.INSTALLS_GCP_PROJECT }}
+          PROVIDER: ${{ vars.INSTALLS_GCP_PROVIDER }}
+          ACCOUNT: ${{ vars.INSTALLS_GCP_ACCOUNT }}
+        run: |
+          if [ -z "$PROJECT" ] || [ -z "$PROVIDER" ] || [ -z "$ACCOUNT" ]; then
+            echo "::error::the repository variables INSTALLS_GCP_PROJECT, INSTALLS_GCP_PROVIDER and INSTALLS_GCP_ACCOUNT aren't all set (see the top of installs.yml)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --disable-pip-version-check google-cloud-bigquery==3.47.2
+
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          project_id: ${{ vars.INSTALLS_GCP_PROJECT }}
+          workload_identity_provider: ${{ vars.INSTALLS_GCP_PROVIDER }}
+          service_account: ${{ vars.INSTALLS_GCP_ACCOUNT }}
+
+      - name: The badges branch as it is
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          dir="$RUNNER_TEMP/badges"
+          if git ls-remote --exit-code --heads "https://github.com/$REPO.git" badges >/dev/null; then
+            git clone --depth 1 --branch badges "https://github.com/$REPO.git" "$dir"
+          else
+            mkdir -p "$dir"
+          fi
+
+      - name: Count
+        env:
+          INSTALLS_GCP_PROJECT: ${{ vars.INSTALLS_GCP_PROJECT }}
+        run: python dev/installs.py "$RUNNER_TEMP/badges"
+
+      # One commit, replacing the last: the branch never grows.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          cd "$RUNNER_TEMP/badges"
+          rm -rf .git
+          git init -q -b badges
+          git add installs.csv installs-total.json installs-month.json README.md
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Installs through $(tail -n 1 installs.csv | cut -d, -f1)"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+              push --force "https://github.com/$REPO.git" badges
