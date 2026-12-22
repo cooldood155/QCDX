@@ -383,7 +383,7 @@ GitHub template ("Use this template") instead.
 
 ## Contributing
 
-[`AGENTS.md`](AGENTS.md) is the short version for AI agents. Work on QCDX from a clone installed as `pk_dev`, next to the released `pk`
+Work on QCDX from a clone installed as `pk_dev`, next to the released `pk`
 ([how](docs/RUNNING_PK.md#2-install-from-a-clone)). `python -m pytest` runs
 the tests. A change users would notice goes in [`CHANGELOG.md`](CHANGELOG.md)
 under `## [Unreleased]`, in the same pull request. Issues and ideas:
