@@ -101,7 +101,8 @@ Then replace this README with your own project's.
 | `pk stage` | install into `stage/`, check the package and write a report |
 | `pk dep ...` | add, change, remove, update and inspect third-party packages |
 | `pk status` | the build trees, their options and dependency state |
-| `pk sync` | pull projectkit updates from QCDX |
+| `pk sync` | pull projectkit updates from QCDX (with or without git) |
+| `pk ide add vscode` | VS Code's (or Visual Studio's: `vs`) tasks and debug configurations |
 | `pk full-clean` | remove everything the build generated |
 | `pk help COMMAND` | every flag a command accepts |
 

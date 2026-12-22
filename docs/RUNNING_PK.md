@@ -258,6 +258,8 @@ pk config set new.author "Evan R. Reumann <evanrileyreumann@gmail.com>"
 pk config set new.url "https://github.com/cooldood155/{name}"
 pk config set new.tree minimal
 pk config set new.cxx-std 20
+pk config set new.ide vscode           # VS Code's files in every new project
+pk config set new.vcs none             # no git repository
 pk config                         # every setting, and the file's path
 pk config get new.tree            # one value (exit 1 when unset)
 pk config unset new.tree          # back to pk's own default

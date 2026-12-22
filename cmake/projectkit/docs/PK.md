@@ -157,8 +157,11 @@ pk build --toolchain=auto         # back to detection
 `PK_TOOLCHAIN=clang` in `scripts/helpers/pk/pk.conf` is the project's default,
 `pk config set build.toolchain clang` yours (every project). The flag wins,
 then the tree's remembered one, the project's, yours; with none of them,
-detection decides as before (`CC`/`CXX`, the MSYS2 environment, Conan's
-default).
+detection decides: `CC`/`CXX`, the MSYS2 environment, Visual Studio's `cl` in
+a Developer Prompt, and in PowerShell or cmd the gcc (else clang) on `PATH`,
+which pk names for CMake and Conan both (Conan's own detection would take
+Visual Studio's MSVC there); then Conan's default. The tree remembers `auto`
+for a detected compiler.
 
 The C++ compiler is the C compiler's sibling (`clang` -> `clang++`, `gcc-14`
 -> `g++-14`, same folder). CMake gets both as `CMAKE_C_COMPILER` and

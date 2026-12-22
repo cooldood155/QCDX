@@ -18,7 +18,7 @@ The machines and operating systems the **compiled code runs on** are listed in
 | CMake | 3.30 | none declared | `cmake_minimum_required`, `CMakePresets.json` `cmakeMinimumRequired`, `pk doctor` |
 | Conan | 2.4, raised by systems compiler (see below) | < 3 | `pyproject.toml` `tools` extra; features used by the profiles and recipe |
 | Ninja | none declared | none declared | every profile sets `generator=Ninja` |
-| Git | none declared | none declared | `pk doctor`, `pk new`, `pk sync` |
+| Git | none declared | none declared | `pk new`, `pk sync`, `pk tree apply`, `pk rename`, `pk format` use it in a git repository; a `pk new --vcs=none` project needs none, and `pk doctor` only asks for it inside a repository |
 | C and C++ compiler | see [Compilers](#compilers) | see [Compilers](#compilers) | the project's standards (`pk std`), CMake's compile features, the Conan versions that list it |
 
 #### `pk doctor`
@@ -230,12 +230,12 @@ is why `pip` needs `--break-system-packages`; `pipx` avoids this.
 
 `pk` chooses the MSYS2 environment from the first compiler found on `PATH`.
 
-`profiles/native` behaves differently outside of an MSYS2 shell. Without
-`MSYSTEM` and without `--toolchain` it falls back to Conan's default
-detection, which prefers `CC`/`CXX` and then **MSVC** if Visual Studio is
-installed. To build with the MSYS2 compiler from PowerShell or cmd, name it:
-`pk build --toolchain=C:/msys64/ucrt64/bin/gcc.exe`, or set `CC`/`CXX` to it
-(CI does). `pk doctor` says which compiler it found.
+From PowerShell or cmd (no `MSYSTEM`), with no `--toolchain`, no `CC` and no
+Visual Studio `cl` on `PATH`, pk takes the gcc (else clang) on `PATH`, MSYS2's
+when its `bin` folder is there, and names it for CMake and Conan both: Conan's
+own detection would take Visual Studio's MSVC when Visual Studio is installed.
+A Developer Prompt (`cl` on `PATH`) builds with MSVC, and `--toolchain` or
+`CC`/`CXX` pick any other. `pk doctor` says which compiler it found.
 
 ### Windows (Visual Studio)
 
