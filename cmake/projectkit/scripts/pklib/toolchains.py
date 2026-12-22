@@ -143,3 +143,15 @@ def user_default(home: Optional[str] = None) -> str:
     except OSError:
         pass
     return ""
+
+
+def windows_default(nt: bool, env, have) -> str:
+    """The compiler a build with no --toolchain gets from a Windows shell
+    outside MSYS2 (PowerShell, cmd): the gcc or clang on PATH, which CMake
+    takes when Visual Studio's cl isn't there, named for Conan too, whose own
+    detection would take Visual Studio's MSVC instead. '' leaves it to
+    detection: MSYS2 (MSYSTEM), CC set, a Developer Prompt (cl on PATH), or no
+    such compiler."""
+    if not nt or env.get("MSYSTEM") or env.get("CC") or have("cl"):
+        return ""
+    return next((name for name in ("gcc", "clang") if have(name)), "")

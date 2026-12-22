@@ -127,6 +127,12 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Fixed
 
+- A build from PowerShell or cmd (outside MSYS2, no `--toolchain`) failed with
+  `Invalid setting '23' is not a valid 'settings.compiler.cstd' value` where
+  Visual Studio is installed: Conan's detection took Visual Studio's MSVC while
+  CMake took the gcc on `PATH`. pk now names the gcc (or clang) on `PATH` for
+  both, as it does for `--toolchain`; a Developer Prompt (`cl` on `PATH`), `CC`
+  or MSYS2 still decide as before.
 - `pk new`'s first commit failed when the user's commit hooks fixed files, as
   pre-commit's formatters do when git's template directory installs them in
   every new repository: pk commits again with the hooks' fixes. The template's

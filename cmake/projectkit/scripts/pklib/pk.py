@@ -1120,12 +1120,14 @@ class Pk:
             os.environ["PK_CC_KIND"] = "clang-cl" if family == "clang-cl" else "msvc"
             if family != "clang-cl":
                 return
-        elif not self.compiler_name:
-            if nmake:
-                os.environ["PK_CC_KIND"] = "msvc"
+        elif not self.compiler_name and nmake:
+            os.environ["PK_CC_KIND"] = "msvc"
+            return
+        wanted = self.compiler_name or toolchains.windows_default(os.name == "nt", os.environ, have)
+        if not wanted:
             return
         try:
-            self.compilers = toolchains.resolve(self.compiler_name)
+            self.compilers = toolchains.resolve(wanted)
         except toolchains.ToolchainError as error:
             family_name = os.path.basename(self.compiler_name).split("-")[0]
             install = [self.install_fix(family_name)] if family_name in ("gcc", "clang") else \
