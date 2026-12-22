@@ -220,6 +220,7 @@ Pick the compiler on purpose rather than whatever is first on `PATH`
 ```bash
 pk build --toolchain=clang
 pk build --toolchain=msvc          # Windows: pk loads Visual Studio's environment itself
+pk build --toolchain=gcc           # Windows: MSYS2's gcc (from PowerShell the one on PATH anyway)
 pk config set build.toolchain msvc # your default, for every project
 ```
 

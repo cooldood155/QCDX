@@ -25,8 +25,14 @@ day-to-day step for you.
   library.
 - **Checks built in**: warnings, hardening, sanitizers, clang-tidy, cppcheck,
   Valgrind and coverage, each one option away.
-- **Your tree**: put each part of the project where you want it, or hide the
-  infrastructure in `.pk/` (`pk new --tree=minimal`).
+- **Your tree**: put each part of the project where you want it, hide the
+  infrastructure in `.pk/` (`pk new --tree=minimal`), and add folders of your
+  own that CMake finds with `pk_tree_dir()`.
+- **Git or not**: `pk new --vcs=none` makes no repository, and `pk sync`,
+  `pk rename` and `pk tree apply` work without one.
+- **Your IDE**: `pk ide add vscode` (or `vs`) writes the tasks and debug
+  configurations VS Code (or Visual Studio) needs; CLion and Xcode open the
+  project as it is.
 - **Shared kits**: install the kit once per machine and keep none in your
   projects (`pk new --kit=shared`, `pk kit share`); change any of its files
   per project, or save your changes as a kit of your own for other projects.
@@ -58,7 +64,7 @@ how to make your shell find `pk`, is in
 | CMake | 3.30 or newer |
 | Conan | 2.4 or newer, below 3 (only when a package is on Conan, the default) |
 | Ninja | any recent (or make, with `--generator=make`) |
-| Git | any recent |
+| Git | any recent (not with `pk new --vcs=none`) |
 | Compiler | GCC 13+, Clang 18+, AppleClang 15+, MSVC (Visual Studio 2022+), clang-cl or Intel's icx |
 
 On Windows, the compiler comes from MSYS2: UCRT64 (GCC), CLANG64 or

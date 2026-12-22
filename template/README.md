@@ -18,6 +18,8 @@ pk build release   # optimized build
 
 `pk` is the global command from `pipx install qcdx`; without it, every command
 also works as `./scripts/pk.py ...` (`python scripts\pk.py ...` in PowerShell).
+`pk ide add vscode` (or `vs`) writes the files VS Code (or Visual Studio)
+needs to build with pk and debug the application.
 `pk help` lists them all, `pk help COMMAND` every flag of one.
 
 ## Layout

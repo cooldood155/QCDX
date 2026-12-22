@@ -37,6 +37,7 @@ it knows this project's tree, presets, package manager and remembered options.
 | which packages exist and who uses them | `pk dep ls` |
 | the C and C++ standards | `pk std`, `pk std 20 17` |
 | every build tree and its options | `pk status` |
+| files for VS Code / Visual Studio (tasks, debugging) | `pk ide add vscode` / `pk ide add vs` |
 | every command and flag | `pk help`, `pk help COMMAND` |
 
 Every step prints one line; the whole output of each is in `build/pk-logs/`.
