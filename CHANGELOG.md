@@ -48,6 +48,10 @@ and/or fixes that directly impact users and is not logged in this document.
   markers. `pk format` finds the files itself and `pk doctor` and `pk verify`
   don't ask for git outside a repository; rename, tree apply and release
   already worked without it (#20).
+- A tree can name parts of the project's own (`notes = docs/notes` in a `.conf`
+  tree, or a `<notes>` folder line in a drawing): `pk tree apply` moves them with
+  the tree and CMake's `pk_tree_dir()` returns them. A name close to one of pk's
+  parts is reported as a typo of it (part of #21).
 - Five more package managers: `vcpkg` (pk writes `vcpkg.json` from
   `deps.json`, test packages in its `tests` feature, the presets get vcpkg's
   toolchain from `VCPKG_ROOT`, MinGW builds get the `x64-mingw-dynamic`

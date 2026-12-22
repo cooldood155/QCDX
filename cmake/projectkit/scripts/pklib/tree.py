@@ -62,6 +62,23 @@ PARTS: Tuple[Part, ...] = (
 )
 BY_KEY: Dict[str, Part] = {part.key: part for part in PARTS}
 
+# A tree may name folders of its own ('docs = documentation'): pk moves them
+# with the tree and CMake's pk_tree_dir() returns them; nothing needs them.
+OWN_ABOUT = "your own part ('pk_tree_dir(var <name>)' in CMake)"
+_OWN_NAME = re.compile(r"[a-z][a-z0-9-]*")
+
+
+def own_problem(key: str) -> Optional[str]:
+    """Why key can't name a part of the user's own, or None."""
+    import difflib
+
+    if not _OWN_NAME.fullmatch(key) or key == "omit":
+        return f"'{key}' is not a part name (letters, digits and -, starting with a letter)"
+    close = difflib.get_close_matches(key, list(BY_KEY), n=1, cutoff=0.75)
+    if close:
+        return f"'{key}' is not a part; did you mean '{close[0]}'? (a part of your own needs a name of its own)"
+    return None
+
 # Always at the root: CMake, Conan and git only look for them there.
 FIXED = ("CMakeLists.txt", "CMakePresets.json", "conanfile.py", "deps.json", "conan.lock", "README.md",
          ".gitignore", ".gitattributes")
@@ -135,6 +152,16 @@ class Tree:
     def has(self, key: str) -> bool:
         return key not in self.omit
 
+    def own(self) -> List[str]:
+        """The parts of the user's own, in the order they were given."""
+        return [key for key in self.paths if key not in BY_KEY]
+
+    def part(self, key: str) -> Part:
+        return BY_KEY.get(key) or Part(key, self.paths[key], True, True, True, OWN_ABOUT)
+
+    def parts(self) -> List[Part]:
+        return list(PARTS) + [self.part(key) for key in self.own()]
+
     def rel(self, key: str, *parts: str) -> str:
         """A part's path (or a path inside it), relative, with '/'."""
         return "/".join([self.paths[key], *(p.strip("/") for p in parts if p)])
@@ -147,7 +174,7 @@ class Tree:
         return self == Tree()
 
     def moved(self) -> Dict[str, str]:
-        return {key: path for key, path in self.paths.items() if path != BY_KEY[key].default}
+        return {key: path for key, path in self.paths.items() if key in BY_KEY and path != BY_KEY[key].default}
 
     # -- checks ---------------------------------------------------------------
 
@@ -158,7 +185,11 @@ class Tree:
                 found.append(f"omit: '{key}' is not a part")
             elif not BY_KEY[key].optional:
                 found.append(f"omit: '{key}' cannot be left out, every project needs it")
-        for part in PARTS:
+        for key in self.own():
+            problem = own_problem(key)
+            if problem:
+                found.append(problem)
+        for part in self.parts():
             path = self.paths[part.key]
             if not part.movable:
                 if path != part.default:
@@ -174,7 +205,7 @@ class Tree:
                 found.append(f"{part.key}: '{path}' is inside a folder pk keeps for itself or for git")
             if path.lower() in (name.lower() for name in FIXED):
                 found.append(f"{part.key}: '{path}' is a file that stays at the root")
-        movable = [part.key for part in PARTS if part.movable and self.has(part.key)]
+        movable = [part.key for part in self.parts() if part.movable and self.has(part.key)]
         for index, first in enumerate(movable):
             for second in movable[index + 1:]:
                 if self.paths[first].lower() == self.paths[second].lower():
@@ -216,7 +247,7 @@ class Tree:
     # -- writing --------------------------------------------------------------
 
     def to_conf(self) -> str:
-        width = max(len(part.key) for part in PARTS)
+        width = max(len(part.key) for part in self.parts())
         lines = [
             "# The tree of this project: where each part lives, relative to the root.",
             "# Written by pk; change it with 'pk tree apply FILE' (which also moves the",
@@ -228,6 +259,9 @@ class Tree:
                 lines.append(f"{part.key:<{width}} = {self.paths[part.key]}")
         omitted = [part.key for part in PARTS if part.key in self.omit]
         lines.append(f"{'omit':<{width}} = {' '.join(omitted)}".rstrip())
+        if self.own():
+            lines += ["", "# parts of this project's own"]
+            lines += [f"{key:<{width}} = {self.paths[key]}" for key in self.own()]
         return "\n".join(lines) + "\n"
 
     def draw(self, name: str = "project") -> str:
@@ -245,10 +279,10 @@ class Tree:
                     entry["tags"].append(tag)
                 node = entry["children"]
 
-        for part in PARTS:
+        for part in self.parts():
             if not self.has(part.key):
                 continue
-            mark = f"<{part.key}>" + (" optional" if part.optional else "")
+            mark = f"<{part.key}>" + (" yours" if part.key not in BY_KEY else " optional" if part.optional else "")
             add(self.paths[part.key], mark, part.folder)
         for fixed in FIXED:
             add(fixed, "", False)
@@ -277,6 +311,7 @@ class Tree:
             "#   move a part     put its line under another folder, or rename its folder",
             "#   leave one out   delete its line (only lines marked optional)",
             "#   a part is a line ending in <name>; every other line is only a picture",
+            "#   your own part   a folder line ending in <name> of your choosing",
             "#",
             "# A broken drawing changes nothing: 'pk tree apply' checks it first, and",
             "# 'pk tree reset' redraws the tree that works now.",
@@ -326,12 +361,12 @@ def parse_conf(text: str, origin: str = "tree.conf") -> Tree:
                                     f"({', '.join(p.key for p in PARTS if p.optional)} can be left out)")
                 else:
                     omit.add(part)
-        elif key in BY_KEY:
+        elif key in BY_KEY or not own_problem(key):
             if key in paths:
                 problems.append(f"line {number}: '{key}' is set twice")
             paths[key] = _clean(value)
         else:
-            problems.append(f"line {number}: '{key}' is not a part (parts: {', '.join(BY_KEY)}, omit)")
+            problems.append(f"line {number}: {own_problem(key)}")
     if problems:
         raise TreeError(f"{origin}:\n  " + "\n  ".join(problems))
     return Tree(paths, omit, origin).check()
@@ -372,8 +407,10 @@ def parse_drawing(text: str, origin: str = "drawing") -> Tree:
             stack.append((column, path))
         for tag in _TAG.findall(body):
             key = _key(tag)
-            if key not in BY_KEY:
-                problems.append(f"line {number}: <{tag}> is not a part (parts: {', '.join(BY_KEY)})")
+            if key not in BY_KEY and own_problem(key):
+                problems.append(f"line {number}: <{tag}> {own_problem(key).split(' ', 1)[1]}")
+            elif key not in BY_KEY and not name.endswith("/"):
+                problems.append(f"line {number}: <{key}> of your own must be a folder (end the line's name with /)")
             elif key in paths:
                 problems.append(f"line {number}: <{key}> is already on line {lines_of[key]}")
             else:

@@ -188,13 +188,21 @@ def walk(root: str, top: str) -> List[str]:
 def owner(path: str, tree: Tree) -> Optional[str]:
     """The deepest movable part a file belongs to in a tree."""
     best = None
-    for part in PARTS:
+    for part in tree.parts():
         if not part.movable or not tree.has(part.key):
             continue
         folder = tree.rel(part.key)
         if path.startswith(folder + "/") and (best is None or len(folder) > len(tree.rel(best))):
             best = part.key
     return best
+
+
+def moving_keys(old: Tree, new: Tree) -> List[str]:
+    """The movable parts both trees have: pk's, and the user's own that both
+    name (one only the new tree names is just recorded; its folder is
+    wherever the user puts it)."""
+    keys = [key for key in BY_KEY if BY_KEY[key].movable and old.has(key) and new.has(key)]
+    return keys + [key for key in new.own() if key in old.own()]
 
 
 class Plan:
@@ -204,8 +212,8 @@ class Plan:
         self.new = new
         self.moves: List[Tuple[str, str]] = []      # (from, to), files
         self.deletes: List[str] = []                # files and folders, relative
-        self.part_moves = {old.rel(key): new.rel(key) for key in BY_KEY
-                           if BY_KEY[key].movable and old.has(key) and new.has(key) and old.rel(key) != new.rel(key)}
+        self.part_moves = {old.rel(key): new.rel(key) for key in moving_keys(old, new)
+                           if old.rel(key) != new.rel(key)}
         self.problems: List[str] = []
         self.build()
 
@@ -230,7 +238,7 @@ class Plan:
                os.path.isdir(os.path.join(self.root, *pktree.PK_SETUP.split("/"))):
                 self.deletes.append(pktree.PK_SETUP)
 
-        moving = [key for key in BY_KEY if BY_KEY[key].movable and old.has(key) and new.has(key)]
+        moving = moving_keys(old, new)
         sources = set()
         for key in moving:
             for path in walk(self.root, old.rel(key)):
@@ -587,8 +595,8 @@ def cmd_apply(root: str, self_name: str, args: List[str]) -> int:
         if len(stale) > 40:
             out(f"  ... and {len(stale) - 40} more")
     if git:
-        folders = {plan.old.rel(k) for k in BY_KEY if BY_KEY[k].movable and plan.old.has(k)} | \
-                  {plan.new.rel(k) for k in BY_KEY if BY_KEY[k].movable and plan.new.has(k)}
+        folders = {plan.old.rel(p.key) for p in plan.old.parts() if p.movable and plan.old.has(p.key)} | \
+                  {plan.new.rel(p.key) for p in plan.new.parts() if p.movable and plan.new.has(p.key)}
         candidates = sorted(folders | set(plan.deletes) | set(plan.rewrite_files()) | {pktree.TREE_FILE} |
                             set(ide_files))
         tracked = set(lines(["git", "ls-files", "--", *candidates], cwd=root))
