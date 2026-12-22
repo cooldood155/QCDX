@@ -50,6 +50,35 @@ These always stay at the root, since CMake, Conan and git only look for them
 there: `CMakeLists.txt`, `CMakePresets.json`, `conanfile.py`, `deps.json`,
 `conan.lock`, `README.md`, `.gitignore`, `.gitattributes`.
 
+### Parts of your own
+
+A tree can name folders of the project's own, with a name of your choosing:
+
+```ini
+# a .conf tree: one line each
+notes   = docs/notes
+samples = examples
+```
+
+```plaintext
+|-- docs/
+|   `-- notes/                          <notes>
+```
+
+(in a drawing: a folder line ending in `<name>`; `pk tree draw` marks them
+`yours`). `pk tree apply` records them in `.pk/tree.conf` and moves their files
+with the rest of the tree, in the same commit; CMake gets their folder from
+`pk_tree_dir(<var> <name>)`, as for pk's parts:
+
+```cmake
+pk_tree_dir(notes_dir notes)    # <root>/docs/notes
+install(DIRECTORY "${notes_dir}/" DESTINATION share/doc/${PROJECT_NAME})
+```
+
+Nothing of pk needs them, so a missing folder is fine, and taking one out of
+the tree leaves its files where they are. A name close to one of pk's parts
+(`header`) is taken for a typo of it, not for a part of your own.
+
 ## Trees by name
 
 | Name      | What it does                                                          |
@@ -184,7 +213,7 @@ the files. Two things can still go wrong, and both have one answer:
 
 | Reader                         | Reads                                          |
 |--------------------------------|------------------------------------------------|
-| CMake (`Layout.cmake`)         | `pk_tree_dir(<var> <part>)` for the creators' default folders |
+| CMake (`Layout.cmake`)         | `pk_tree_dir(<var> <part>)` for the creators' default folders, and yours |
 | `pk.py`, `verify.py`, `release.py`, `package.py`, `pk dep` | profiles, settings, apps, tests |
 | the wrappers in `scripts/`     | where the kit is                               |
 | the global `pk`                | where the project's `pk.py` is                 |

@@ -73,7 +73,8 @@ endfunction()
 
 # pk_tree_dir(<out-var> <part> [ROOT <dir>])
 #   The absolute folder of a part (kit, helpers, profiles, toolchains, cmake,
-#   headers, sources, apps, tests, tools) of the current project.
+#   headers, sources, apps, tests, tools, or one of the project's own that
+#   .pk/tree.conf names) of the current project.
 function(pk_tree_dir OUT_VAR PART)
   cmake_parse_arguments(ARG "" "ROOT" "" ${ARGN})
   if(NOT ARG_ROOT)
