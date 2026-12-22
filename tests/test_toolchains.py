@@ -212,3 +212,19 @@ def test_native_profile_renders(tmp_path, kind, program, line, expected):
     for setting in expected:
         assert setting in host.splitlines(), (setting, host)
     assert "compiler.libcxx" not in host
+
+
+# PowerShell or cmd on Windows, no --toolchain: the gcc (or clang) on PATH that
+# CMake takes, named for Conan too, whose detection would take Visual Studio's
+# MSVC (a C23 project then failed with "Invalid setting '23' ... cstd")
+@pytest.mark.parametrize("nt, env, on_path, expected", [
+    (True, {}, {"gcc", "clang"}, "gcc"),
+    (True, {}, {"clang"}, "clang"),
+    (True, {}, set(), ""),
+    (True, {"MSYSTEM": "UCRT64"}, {"gcc"}, ""),
+    (True, {"CC": "clang"}, {"gcc"}, ""),
+    (True, {}, {"cl", "gcc"}, ""),
+    (False, {}, {"gcc"}, ""),
+])
+def test_windows_default(nt, env, on_path, expected):
+    assert toolchains.windows_default(nt, env, lambda name: name in on_path) == expected
