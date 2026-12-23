@@ -13,7 +13,8 @@ import os
 import shutil
 from typing import Dict, List, NamedTuple, Tuple
 
-from .common import host_platform, linux_distro
+from . import tools
+from .common import host_platform, linux_distro, shown
 
 
 class Manager(NamedTuple):
@@ -156,6 +157,16 @@ def hint(*tools: str) -> str:
     """The same as one line to type."""
     words, note = install(*tools)
     return " ".join(words) + (f"    ({note})" if note else "")
+
+
+def get(tool: str) -> str:
+    """What to type to get a tool of pk's here: cmake, ninja and conan come from
+    Python's packages where that works, few systems have a conan."""
+    name = "cmake" if tool == "ctest" else tool
+    argv = tools.python_install(name) if name in ("cmake", "ninja", "conan") else []
+    if argv:
+        return shown(argv)
+    return f"{hint('pipx')} && pipx install conan" if name == "conan" else hint(name)
 
 
 def can_run(words: List[str]) -> bool:

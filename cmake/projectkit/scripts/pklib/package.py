@@ -9,6 +9,7 @@ import os
 import shutil
 from typing import Callable, Dict, List, Optional
 
+from . import systems
 from . import tree as pktree
 from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, load_conf, mend_times,
                      native_path, out, repo_root, run, setup_output, shown)
@@ -199,7 +200,7 @@ def _main(
             pk.die(f"invalid build type: '{build_type}'")
 
     if not shutil.which(pk.conan):
-        pk.die("conan is not on PATH")
+        pk.die(f"conan is not on PATH. Get it: {systems.get('conan')}")
 
     build_profile = pk.profile_path(profile_arg or pk.profile)
     if host_profile_arg or pk.host_profile:

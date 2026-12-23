@@ -67,7 +67,7 @@ def test_slips_of_the_tongue(pk, tmp_path):
             ("conifg", "pk config"), ("clean build/native-release", "'pk help clean'"),
             ("clean -- build/native-release", "'pk help clean'"), ("test realease", "pk test release")):
         code, out = pk(*typed.split(), cwd=project)
-        assert code == 2 and fix in out and "--reset" not in out, (typed, out)
+        assert code == 2 and fix in out and "--reset" not in out, f"{typed}\n{out}"
     for typed in ("uninstall", "delete", "remove"):
         out = pk(typed, cwd=project)[1]
         assert "pk install " not in out and "pk rename" not in out and "pk release" not in out, out

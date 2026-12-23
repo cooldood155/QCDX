@@ -8,7 +8,7 @@ import shutil
 
 import pytest
 
-from conftest import requires_cmake
+from conftest import program, requires_cmake
 
 requires_ninja = pytest.mark.skipif(shutil.which("ninja") is None, reason="ninja not installed")
 posix = pytest.mark.skipif(os.name == "nt", reason="POSIX only")
@@ -176,15 +176,19 @@ def test_no_warnings_of_python(pk, project, monkeypatch):
         assert code == 0 and "Warning" not in out and "Traceback" not in out, out
 
 
-# The sample program of 'pk stage' is the project's own: once the library changed, the error is in that file
-def test_stage_after_the_library_changed(pk, tmp_path):
+# The sample program of 'pk stage' is the project's own: once the library changed, the error is in that file,
+# also when another check failed before it
+def test_stage_after_the_library_changed(pk, tmp_path, monkeypatch):
     assert pk("new", "rocket", "--no-git", "--deps=none", "--omit=apps,tests,tools")[0] == 0
     project = tmp_path / "rocket"
     (project / "include" / "rocket" / "core.hpp").rename(project / "include" / "rocket" / "engine.hpp")
     core = project / "src" / "rocket" / "core.cpp"
     core.write_text(core.read_text().replace("core.hpp", "engine.hpp"))
-    code, out = pk("stage", cwd=project)
-    assert code == 1 and "error[PK702]" in out, out
+    program(tmp_path / "bin", "pkg-config", "raise SystemExit(1)")
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+        code, out = pk("stage", cwd=project)
+    assert code == 1 and "error[PK702]: 2 of " in out and "pkg-config reads rocket.pc" in out, out
     assert "fix  make scripts/helpers/verify/consumer.cpp use what your library has now" in out, out
     assert re.search(r"scripts/helpers/verify/consumer\.cpp[:(]\d+", out), out
     consumer = project / "scripts" / "helpers" / "verify" / "consumer.cpp"

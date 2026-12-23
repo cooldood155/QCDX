@@ -100,7 +100,7 @@ def test_conan_only_commands_refuse(pk, tmp_path):
     assert code == 0, out
     for args in (("verify", "list"), ("package", "create"), ("build", "-x", "x86_64-mingw-w64")):
         code, out = pk(*args, cwd=project)
-        assert code == 2 and "PK301" in out and "pk dep switch conan" in out, (args, out)
+        assert code == 2 and "PK301" in out and "pk dep switch conan" in out, f"{args}\n{out}"
 
 
 # pk config new.deps
@@ -453,7 +453,7 @@ def test_dep_commands_without_conan(pk, tmp_path):
     assert deps(project)["packages"]["fmt"]["fetch"] == {"git": "https://example.com/fmt.git", "tag": "11.0.2"}
     for args in (("lock",), ("update",)):
         code, out = pk("dep", *args, cwd=project)
-        assert code == 0 and "no package is on Conan" in out, (args, out)
+        assert code == 0 and "no package is on Conan" in out, f"{args}\n{out}"
     code, out = pk("dep", "why", "fmt", cwd=project)
     assert code == 1 and "read Conan's graph" in out, out
     code, out = pk("dep", "rm", "fmt", cwd=project)
@@ -475,7 +475,7 @@ def test_manifest_validation(pk, tmp_path):
     assert code == 1, out
     for text in ("'vcpkg.baseline' is a commit", "'conda.channels' must be a list", "unknown cpm key 'nope'",
                  "'cpm.source' must be a string", "'manager' must be one of", "tool packages run from Conan"):
-        assert text in out, (text, out)
+        assert text in out, f"{text}\n{out}"
 
 
 # verify, package and release build inside Conan: packages from vcpkg/conda/spack/xrepo can't go

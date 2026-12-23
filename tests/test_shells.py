@@ -70,8 +70,8 @@ def test_scripts(name, monkeypatch):
 
 
 # --install saves the script and adds one line to the shell's file, once
-@pytest.mark.parametrize("name, rc", [("bash", ".bashrc"), ("zsh", ".zshrc"), ("fish", ".config/fish/config.fish"),
-                                      ("sh", ".profile")])
+@pytest.mark.parametrize("name, rc", [("bash", ".bash_profile" if sys.platform == "darwin" else ".bashrc"),
+                                      ("zsh", ".zshrc"), ("fish", ".config/fish/config.fish"), ("sh", ".profile")])
 def test_install(home, capsys, name, rc):
     path = home / rc
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -239,7 +239,9 @@ def words(home, monkeypatch):
     folder = home / "bin"
     folder.mkdir()
     show = folder / "show.py"
-    show.write_text("import sys\nwords = sys.argv[1:] + (sys.stdin.read().split() if '-' in sys.argv else [])\n"
+    # Windows PowerShell 5.1 pipes a byte order mark ahead of the text when its console is on UTF-8
+    show.write_text("import sys\nread = lambda: sys.stdin.buffer.read().decode('utf-8-sig').split()\n"
+                    "words = sys.argv[1:] + (read() if '-' in sys.argv else [])\n"
                     "print(' '.join(f'<{word}>' for word in words))\n", encoding="utf-8")
     if os.name == "nt":
         (folder / "pk.cmd").write_text(f'@"{sys.executable}" "{show}" %*\n', encoding="utf-8")

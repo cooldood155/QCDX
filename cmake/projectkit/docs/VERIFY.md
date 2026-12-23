@@ -64,7 +64,7 @@ to `deps`).
 | `--cross` | Only cross targets. |
 | `--all` | Both. This is the default. |
 | `--keep` | Leave generated output in place instead of running the reset stage. |
-| `--build_type=T[,T]` | Build types to verify, separated by `,` or `;`. Default `Debug,Release`. Valid values: `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`. |
+| `--build_type=T[,T]` | Build types to verify, separated by `,` or `;`. Default `Debug,Release`, or what `PK_BUILD_TYPES` names. Valid values: `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`. |
 
 Only one of `--native`, `--cross` and `--all` may be given.
 
@@ -196,22 +196,26 @@ PK_BUILD_TYPES="Debug" ./scripts/verify.py run linux-x86_64
 | `PK_CONSUMER_DIR` | `$TMPDIR/$PK_PROJECT-consumer-<8 hex digits of the project folder>` | Throwaway consumer project location; one per project folder, so two projects of the same name never share one. |
 | `PK_CONSUMER_SOURCE` | empty (a new project's `verify.conf` names `consumer.cpp`) | Path to a real smoke test. Empty means the consumer is `int main() { return 0; }`, which still proves the package resolves and links. |
 | `PK_BUILD_PROFILE` | `$PK_REPO_ROOT/profiles/native` | Conan build profile. |
-| `PK_HOST_PROFILE` | empty, set per cross target | Conan host profile. |
+| `PK_HOST_PROFILE` | empty, or the triple's profile for cross targets | Conan host profile. Each target's own, do not set. |
 
 ### 6.3 Pipeline
+
+What you set here counts for every target. Only a cross target can't take all of
+it: it keeps stages (`PK_TYPE_STAGES`) and preset names of its own, and leaves
+`STATIC+SHARED` out.
 
 | variable | default | purpose |
 | --------------------- | -------------------------------------------- | ------- |
 | `PK_BUILD_TYPES` | `Debug Release` | Space separated. `--build_type` overwrites it. |
 | `PK_PRESET_PREFIX` | `native`, or the triple for cross targets | Preset names are `<prefix>-<lowercase type>`. |
 | `PK_HOST_TOOLS_PRESET` | `host-tools` | Preset used by the host tools stages. |
-| `PK_LIBRARY_TYPES` | `STATIC SHARED STATIC+SHARED` | Matrix entries. Cross targets drop `STATIC+SHARED`. |
-| `PK_REQUIRED_TOOLS` | `conan cmake ctest ninja git` | Checked in the environment stage. |
+| `PK_LIBRARY_TYPES` | `STATIC SHARED STATIC+SHARED` | Matrix entries. |
+| `PK_REQUIRED_TOOLS` | `conan cmake ctest ninja`, and `git` in a repository | Checked in the environment stage. |
 | `PK_SETUP_STAGES` | see section 4 | Stage list, whitespace separated. |
 | `PK_TYPE_STAGES` | see section 4 | Stage list run once per build type. |
 | `PK_FINAL_STAGES` | `reset` | Stage list run once at the end. |
 | `PK_SKIP_STAGES` | empty | Stages left out of every list, for every target. `library_matrix` when every library is locked to one type: each entry would build the same thing again. |
-| `PK_KEEP` | `0` | `--keep` sets this to `1`. |
+| `PK_KEEP` | `0` | `1` is the same as `--keep`. |
 
 A minimal project config:
 
@@ -219,8 +223,8 @@ A minimal project config:
 PK_CONSUMER_SOURCE="${PK_REPO_ROOT}/scripts/helpers/verify/consumer.cpp"
 ```
 
-A config that verifies one build type, skips packaging and adds a header-only
-library type:
+A config that verifies one build type, without the packaging, the host tools and
+a library that is both static and shared:
 
 ```bash
 PK_BUILD_TYPES="Release"
@@ -279,6 +283,7 @@ would otherwise delete the build tree you want to inspect.
 | symptom | cause |
 | --------------------------------------------------------- | ----- |
 | `no targets selected` | No target matched the filters in this shell. Run `list` to see why each one was rejected, or `run-possible`. |
+| `missing conan` in a project without packages | Verify builds inside Conan, whoever has the packages (`PK_DEP.md`, "What still needs Conan"). The line below it installs Conan. |
 | `needs CLANG64's clang first on PATH, this shell is UCRT64` | Expected. Open the CLANG64 shell; `MSYSTEM` cannot be reassigned, because PATH was set by the launcher. |
 | `Conan has not generated dependencies for X yet` | The build type was never installed. Run `./scripts/package.py install --build_type=X`. |
 | `<PREFIX>_BUILD_TESTS=OFF` | `tools.build:skip_test` is set in your Conan profile, so the test stage would silently do nothing. |

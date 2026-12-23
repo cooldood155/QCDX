@@ -2347,7 +2347,7 @@ class Pk:
             first = v.failures[0] if v.failures else ""
             program = self.relative(os.path.normpath(v.consumer_source)) if v.consumer_source else ""
             fixes = []
-            if program and re.search(r"(?:build|run) consumer", first):
+            if program and any(re.search(r"(?:build|run) consumer", each) for each in v.failures):
                 fixes = [fix_hint(f"make {program} use what your library has now    (the program pk builds against "
                                   "the installed library)")]
             self.die(f"{failed} of {checks} checks of the installed package failed", "PK702",

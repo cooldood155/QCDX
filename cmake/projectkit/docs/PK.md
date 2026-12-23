@@ -197,7 +197,10 @@ with the rest being different from one machine to the next:
   can start a file with a byte order mark, git's autocrlf changes line ends. pk
   reads its settings, trees and config in any of them, and saves those CMake
   and Conan read too (`deps.json`, `CMakePresets.json`, `conan.lock`, the
-  profiles) as UTF-8 again, with a note.
+  profiles) as UTF-8 again, with a note. PowerShell 5.1 also pipes that mark
+  ahead of a text when its console is on UTF-8 (`chcp 65001`): pk leaves it out
+  of an answer (`'y' | pk ...`), and your program gets it (`'text' | pk run`),
+  as every program does there.
 - **Another language.** The tools pk runs speak English (`LANGUAGE=en`), so a
   German GCC's errors are explained too; your own program (`pk run`) keeps
   your settings.

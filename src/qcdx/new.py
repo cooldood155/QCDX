@@ -560,7 +560,7 @@ def answered(prompt: str) -> Optional[str]:
     """What is typed at the prompt, None at the end of a piped input. On a
     terminal Ctrl-D stops the questions, as Ctrl-C does."""
     try:
-        return input(prompt).strip()
+        return system.typed(prompt)
     except EOFError:
         if sys.stdin.isatty():
             raise KeyboardInterrupt from None

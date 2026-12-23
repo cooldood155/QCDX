@@ -25,12 +25,17 @@ import tempfile
 import zlib
 from typing import Callable, List, Optional, Tuple, Union
 
-from . import generators, targets
+from . import generators, systems, targets
 from . import tree as pktree
 from .common import (C, Config, capture, detect_project, err, exe_suffix, have, load_conf, native_path, out,
                      remove, run, tee, child_env, walk_files)
 
 CRITICAL_STAGES = ("environment", "workflow", "host_tools_for_cross", "cross_build")
+# The settings verify.conf (or the environment) changes for every target, and those only for native ones:
+# a cross target can't run what it builds, and its presets and profile are the triple's
+SETTINGS = {"library_types": "PK_LIBRARY_TYPES", "required_tools": "PK_REQUIRED_TOOLS",
+            "build_profile": "PK_BUILD_PROFILE", "setup_stages": "PK_SETUP_STAGES", "final_stages": "PK_FINAL_STAGES"}
+NATIVE_SETTINGS = {"type_stages": "PK_TYPE_STAGES", "preset_prefix": "PK_PRESET_PREFIX"}
 Action = Union[List[str], Callable[[], bool]]
 
 
@@ -57,6 +62,7 @@ class Verify:
         layout = pktree.load_or_exit(root)
         conf = conf or load_conf(root, layout.rel("helpers", "verify/verify.conf"))
         self.root = root
+        self.conf = conf
         self.project = conf.get("PK_PROJECT") or detect_project(root)
         if not self.project:
             from .problems import Problem, fix_hint, report
@@ -88,8 +94,8 @@ class Verify:
         self.preset_prefix = conf.get("PK_PRESET_PREFIX", "native")
         self.host_tools_preset = conf.get("PK_HOST_TOOLS_PRESET", "host-tools")
         self.library_types = conf.get("PK_LIBRARY_TYPES", "STATIC SHARED STATIC+SHARED").split()
-        in_git = capture(["git", "-C", root, "rev-parse", "--is-inside-work-tree"])[1].strip() == "true"
-        self.required_tools = conf.get("PK_REQUIRED_TOOLS", "conan cmake ctest ninja" + (" git" if in_git else "")
+        self.in_git = capture(["git", "-C", root, "rev-parse", "--is-inside-work-tree"])[1].strip() == "true"
+        self.required_tools = conf.get("PK_REQUIRED_TOOLS", "conan cmake ctest ninja" + (" git" if self.in_git else "")
                                        ).split()
         self.setup_stages = conf.get("PK_SETUP_STAGES", "environment clean_slate").split()
         self.type_stages = conf.get("PK_TYPE_STAGES", " ".join(targets.DEFAULT_TYPE_STAGES)).split()
@@ -121,8 +127,16 @@ class Verify:
             err(f"unknown target: {name}")
             return False
         self.target_name = name
+        cross = bool(settings["host_profile"])
+        given = {key for key, setting in (SETTINGS if cross else {**SETTINGS, **NATIVE_SETTINGS}).items()
+                 if self.conf.get(setting)}
         for key, value in settings.items():
-            setattr(self, key, value)
+            if key not in given:
+                setattr(self, key, value)
+        if cross:
+            self.library_types = [each for each in self.library_types if each != "STATIC+SHARED"]
+        if "required_tools" not in given and not self.in_git:
+            self.required_tools = [tool for tool in self.required_tools if tool != "git"]
 
         def check() -> bool:
             result = targets.availability(name, self.root, "strict") or (False, "unknown target")
@@ -251,8 +265,12 @@ class Verify:
         for tool in self.required_tools:
             if have(tool):
                 self.ok(f"found {tool}")
-            else:
-                return self.fail(f"missing {tool}")
+                continue
+            self.fail(f"missing {tool}")
+            out(f"      get it: {systems.get(tool)}")
+            if tool == "conan":
+                out("      verify builds inside Conan, also when the packages come from somewhere else or there are none")
+            return False
         return self.platform_check()
 
     def stage_clean_slate(self) -> bool:
@@ -387,9 +405,11 @@ class Verify:
         return True
 
     def pkg_config_reads(self, folder: str) -> bool:
-        # The file itself, from its folder: a ':' in the path can't be in PKG_CONFIG_PATH, a space not in the argument.
-        env = dict(child_env(), PKG_CONFIG_PATH=native_path(folder))
-        return run(["pkg-config", "--cflags", "--libs", f"{self.package}.pc"], cwd=folder, env=env) == 0
+        # By its name (Strawberry Perl's, first on many a Windows PATH, takes no file) and from its folder:
+        # a ':' in the path can't be in PKG_CONFIG_PATH.
+        env = child_env()
+        env["PKG_CONFIG_PATH"] = os.pathsep.join(filter(None, (".", env.get("PKG_CONFIG_PATH"))))
+        return run(["pkg-config", "--cflags", "--libs", self.package], cwd=folder, env=env) == 0
 
     # The consumer project only ever sees installed files.
     def stage_consumer(self) -> bool:

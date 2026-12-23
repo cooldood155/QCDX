@@ -86,6 +86,19 @@ def test_closed_streams(tmp_path, closed):
     assert done.returncode == 0 and "Traceback" not in done.stdout + done.stderr, done.stderr
 
 
+# 'y' | pk ... from Windows PowerShell 5.1 with a UTF-8 console: a byte order mark comes first, and Python
+# reads it in its own code page
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1252", "cp437"])
+def test_a_piped_answer(encoding):
+    env = dict(os.environ, PYTHONIOENCODING=encoding, PYTHONPATH=os.pathsep.join(
+        [str(ROOT / "src"), str(ROOT / "cmake" / "projectkit" / "scripts")]))
+    for module in ("qcdx import kit", "pklib import common"):
+        code = f"from {module} as module\nprint(module.confirm('sure?'), module.confirm('sure?'))"
+        ran = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
+                             input=b"\xef\xbb\xbfy\r\nno\r\n")
+        assert ran.stdout.split()[-2:] == [b"True", b"False"], (module, ran)
+
+
 # Half a file is never seen: the old one stays when writing fails
 def test_write_atomic(tmp_path, monkeypatch):
     path = tmp_path / "folder" / "file"

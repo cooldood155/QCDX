@@ -251,7 +251,7 @@ stops rather than producing the wrong binaries.
 | ---------------------------------------------------------- | ----- |
 | `the recipe reports no name` | `conan inspect` failed. Run it directly to see the Python error in the recipe. |
 | `ERROR: Package 'x' not resolved` | The dependency is not in the cache and the remote is unreachable. Try `-- -nr` for a fully offline run. |
-| `conan is not on PATH` | The script refuses to guess. Activate the environment that has Conan. |
+| `conan is not on PATH` | It names the command that installs Conan here. When an environment of yours has it, activate that one. |
 | Editable changes are ignored | Consumers must re-run `install`. An editable is resolved at graph time, not at build time. |
 | `create` rebuilds everything every time | Usually `exports_sources` pulling in a build directory, or a recipe field that changes each run. Check `conan list <ref>` for a new revision each build. |
 | Test package cannot find the package | `cmake_file_name` or `cmake_target_name` in `package_info` does not match what the test package looks for. |

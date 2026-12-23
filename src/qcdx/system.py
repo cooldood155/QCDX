@@ -51,6 +51,16 @@ def open_streams() -> None:
             setattr(sys, name, open(os.devnull, mode, encoding="utf-8"))
 
 
+def typed(prompt: str) -> str:
+    """input() without the byte order mark: Windows PowerShell 5.1 pipes one
+    ahead of the answer ('y' | pk ...) when its console is on UTF-8, and Python
+    reads it in its own code page."""
+    answer = input(prompt).strip()
+    encoding = sys.stdin.encoding or "utf-8"
+    data = answer.encode(encoding, "replace")
+    return data[3:].decode(encoding, "replace") if data[:3] == MARKS[0][0] else answer
+
+
 def finish_unread() -> None:
     """For what changes files: 'pk new app | head -1' closes the pipe after a
     line, and half a project helps nobody. What nobody reads is dropped."""

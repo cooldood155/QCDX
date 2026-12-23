@@ -315,10 +315,18 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   one on the status line and the one Ctrl-C names.
 - `pk stage` and `pk verify` failed where libraries go to `lib64/` (Fedora, RHEL,
   openSUSE) in a project without Conan, with a temporary folder nothing runs
-  from, on Windows with a shared library (its DLL wasn't found), and for a
-  project called like one of CMake's own modules (`threads`).
+  from, on Windows with a shared library (its DLL wasn't found) or with
+  Strawberry Perl's `pkg-config` first on `PATH` (it takes a package's name, not
+  a file), and for a project called like one of CMake's own modules (`threads`).
   When the library no longer has what the sample program uses, they name that
   program: `scripts/helpers/verify/consumer.cpp`.
+- `pk verify` and `pk package` only named a tool that isn't there (`missing
+  conan`). They say how to get it on this machine now.
+- `PK_BUILD_TYPES`, `PK_LIBRARY_TYPES`, `PK_REQUIRED_TOOLS`, `PK_KEEP` and the
+  stage lists did nothing in `verify.conf` or the environment, though `VERIFY.md`
+  explains them: every target went back to its defaults. They work now.
+- A `y` piped into pk (`'y' | pk kit remove NAME`) counted as a no in Windows
+  PowerShell 5.1 with a console on UTF-8, which puts a byte order mark first.
 - With CMake 3.25 to 3.27 the fetch manager built all of a package, and
   `pk install` installed it with the project. CMake before 3.29 listed the
   preset's variables in every configure.

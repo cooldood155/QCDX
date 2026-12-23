@@ -5,14 +5,13 @@ each manager. tests/test_managers_real.py runs the real tools in CI."""
 
 import json
 import os
-import stat
 import subprocess
 import sys
 import textwrap
 
 import pytest
 
-from conftest import requires_cmake, requires_git
+from conftest import program, requires_cmake, requires_git
 from test_managers import deps, read, requires_ninja
 
 pytestmark = [pytest.mark.slow, requires_cmake, requires_ninja]
@@ -47,21 +46,6 @@ def hello_source(folder, name="hello", answer=42):
         target_include_directories({name} INTERFACE ${{CMAKE_CURRENT_SOURCE_DIR}}/include)
         """), encoding="utf-8")
     return folder
-
-
-def program(folder, name, code):
-    """A Python program named `name` (name.cmd on Windows) running `code`."""
-    folder.mkdir(parents=True, exist_ok=True)
-    script = folder / f"{name}.py"
-    script.write_text(code, encoding="utf-8")
-    if os.name == "nt":
-        launcher = folder / f"{name}.cmd"
-        launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
-    else:
-        launcher = folder / name
-        launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
-        launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return launcher
 
 
 def project_with(pk, tmp_path, packages, manager="system"):

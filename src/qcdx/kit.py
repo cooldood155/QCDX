@@ -106,7 +106,7 @@ def interactive() -> bool:
 
 def confirm(prompt: str) -> bool:
     try:
-        return input(f"{prompt} [y/N] ").strip().lower() in ("y", "yes")
+        return system.typed(f"{prompt} [y/N] ").lower() in ("y", "yes")
     except EOFError:
         return False
 
@@ -118,7 +118,7 @@ def choose(question: str, choices: Sequence[Tuple[str, str]]) -> str:
         say(f"  {index}. {meaning}")
     while True:
         try:
-            answer = input(f"choose 1-{len(choices)}: ").strip()
+            answer = system.typed(f"choose 1-{len(choices)}: ")
         except EOFError:
             return ""
         if not answer:
@@ -130,7 +130,7 @@ def choose(question: str, choices: Sequence[Tuple[str, str]]) -> str:
 
 def ask_name(prompt: str) -> str:
     try:
-        return input(prompt).strip()
+        return system.typed(prompt)
     except EOFError:
         return ""
 

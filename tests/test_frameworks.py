@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import sys
 
@@ -84,4 +85,4 @@ def test_a_second_test_takes_the_same_framework(pk, tmp_path):
         with open(project / lists / "CMakeLists.txt", "a", encoding="utf-8") as file:
             file.write(f"\n{call}\n")
     code, out = pk("test", cwd=project)
-    assert code == 0 and "100% tests passed out of 2" in out, out
+    assert code == 0 and re.search(r"100% tests passed\b.* out of 2", out), out  # CMake 3's CTest: ', 0 tests failed'

@@ -54,7 +54,7 @@ pk() {
     *) __pk_found=$(whence -p pk 2>/dev/null) ;;  # macOS' ksh unsets nothing in there
   esac
   if [ -n "$__pk_found" ]; then
-    command pk "$@"
+    command "pk" "$@"  # quoted: that ksh takes an alias here too
   elif __pk_found=$(__pk_script); then
     PK_SELF_NAME=pk "${PK_PYTHON:-@PYTHON@}" "$__pk_found" "$@"
   else

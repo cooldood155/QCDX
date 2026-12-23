@@ -1,5 +1,6 @@
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +8,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+# pk folds its messages at the terminal's width, which some machines' shells and CI export
+@pytest.fixture(autouse=True)
+def wide(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "100")
 
 
 @pytest.fixture
@@ -28,6 +35,21 @@ def pk(tmp_path, monkeypatch):
                                         # packing in the background gets in the next commit's way on Windows
                                         "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
     return run
+
+
+def program(folder, name, code):
+    """A Python program named `name` (name.cmd on Windows) running `code`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    script = folder / f"{name}.py"
+    script.write_text(code, encoding="utf-8")
+    if os.name == "nt":
+        launcher = folder / f"{name}.cmd"
+        launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    else:
+        launcher = folder / name
+        launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{script}' \"$@\"\n", encoding="utf-8")
+        launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return launcher
 
 
 requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")

@@ -683,14 +683,24 @@ def detect_project(root: str) -> str:
     return match.group(1) if match else ""
 
 
+def typed(prompt: str) -> str:
+    """input() without the byte order mark: Windows PowerShell 5.1 pipes one
+    ahead of the answer ('y' | pk ...) when its console is on UTF-8, and Python
+    reads it in its own code page."""
+    answer = input(prompt).strip()
+    encoding = sys.stdin.encoding or "utf-8"
+    data = answer.encode(encoding, "replace")
+    return data[3:].decode(encoding, "replace") if data[:3] == b"\xef\xbb\xbf" else answer
+
+
 def confirm(prompt: str, accept: Tuple[str, ...] = ("y", "yes")) -> bool:
     """Print an interactive cmd prompt and check if the user response matches
     any value in the allowed `accept` tuple. """
     try:
-        answer = input(f"{prompt} [y/N] " if "y" in accept else f"{prompt} ")
+        answer = typed(f"{prompt} [y/N] " if "y" in accept else f"{prompt} ")
     except EOFError:
         return False
-    return answer.strip().lower() in accept
+    return answer.lower() in accept
 
 
 def script_env(script: str) -> Optional[Dict[str, str]]:

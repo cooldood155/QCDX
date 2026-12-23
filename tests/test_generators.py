@@ -116,7 +116,8 @@ def test_multi_config_without_pk(pk, tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
     assert "rocket_app.dir/Release" in "".join(
         path.as_posix() for path in (project / "build" / "native-release").rglob("*rocket_app.dir/*"))
-    if re.search(r" native +yes ", pk("verify", "list", cwd=project)[1]):  # not on a Windows without MSYS2's compiler
+    native = re.search(r" native +yes ", pk("verify", "list", cwd=project)[1])  # none on Windows without MSYS2's gcc
+    if native and shutil.which("conan"):
         code, out = pk("verify", "run", "--native", "--build_type=Release", cwd=project)
         assert code == 0 and "FAIL " not in out, out
 
@@ -138,7 +139,7 @@ def test_generators_build_run_stage(pk, tmp_path):
         if previous:
             assert f"generator {previous} -> {name}" in out, out
         code, out = pk("run", cwd=project)
-        assert code == 0 and "rocket 0.0.0" in out, (name, out)
+        assert code == 0 and "rocket 0.0.0" in out, f"{name}\n{out}"
         code, out = pk("stage", cwd=project)
-        assert code == 0 and "failed: 0" in out, (name, out)
+        assert code == 0 and "failed: 0" in out, f"{name}\n{out}"
         previous = name
