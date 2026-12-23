@@ -183,6 +183,37 @@ def test_pack_makes_a_deb(pk, tmp_path):
     assert "CPACK_WIX_UPGRADE_GUID" in cache and "pk-cpack/LICENSE.txt" in cache
 
 
+# While macOS scans the files hdiutil packs, that fails with 'Resource busy'
+@pytest.mark.parametrize("failures", [0, 2, 3])
+def test_a_dmg_gets_three_tries(pk, tmp_path, monkeypatch, failures):
+    assert pk("new", "rocket", "--no-git", "--deps=none")[0] == 0
+    conf = tmp_path / "rocket" / "scripts" / "helpers" / "release" / "release.conf"
+    conf.write_text(read(conf) + 'PK_RELEASE_INSTALLERS="DragNDrop"\n', encoding="utf-8")
+    tree, dist = tmp_path / "tree", tmp_path / "dist"
+    tree.mkdir()
+    dist.mkdir()
+    (tree / "CPackConfig.cmake").touch()
+    runs = []
+
+    def cpack(argv, cwd):
+        runs.append(argv)
+        if len(runs) <= failures:
+            return 1
+        open(os.path.join(argv[-1], "rocket.dmg"), "wb").close()
+        return 0
+
+    monkeypatch.setattr(release, "run", cpack)
+    monkeypatch.setattr(release, "have", lambda program: True)
+    monkeypatch.setattr(release.Release, "build_tree", lambda self, target, build_type: str(tree))
+    kit = release.Release(str(tmp_path / "rocket"))
+    if failures == 3:
+        with pytest.raises(release.Failure):
+            kit.installers("macos-armv8", str(dist))
+    else:
+        assert kit.installers("macos-armv8", str(dist)) == [str(dist / "rocket-0.0.0-macos-armv8.dmg")]
+    assert len(runs) == min(failures + 1, 3)
+
+
 # ConanCenter's cmake recipe downloads Kitware's builds, which FreeBSD has none of:
 # the template's recipe leaves it out there, the CMake on PATH builds the packages
 def test_template_recipe_skips_cmake_tool_on_freebsd(monkeypatch):

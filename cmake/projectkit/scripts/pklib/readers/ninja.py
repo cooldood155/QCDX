@@ -71,6 +71,17 @@ def failed_step(text: str, context: Context, limit: int = 30) -> List[str]:
     return block
 
 
+# Ninja's own, pip's and MSYS2's work in UTF-8. WinLibs' gets ??? for a letter Windows' code page doesn't have
+@reader(("configure", "build"), order=15)
+def code_page(text: str, context: Context) -> Optional[Diagnosis]:
+    if not re.search(r"ninja: (?:fatal|error): chdir to '[^'\n]*\?[^'\n]*' - ", text):
+        return None
+    return Diagnosis("PK214", "this ninja only knows the letters of Windows' code page, and the path of the project "
+                              "has others", [
+        fix_hint("pip install ninja    (one that knows them all, if it is the first on PATH)"),
+        fix_hint("or move the project to a folder with a plain name")])
+
+
 @reader("build", "ninja", order=20)
 def build_files(text: str, context: Context) -> Optional[Diagnosis]:
     if BROKEN.search(text) or "ninja: error: rebuilding 'build.ninja'" in text:

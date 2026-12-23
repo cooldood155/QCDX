@@ -43,9 +43,11 @@ without them; none of them need the network. Every test has its own
 `PK_HOME`, so they run in parallel safely.
 
 On GitHub `ci.yml` runs the tests and builds real projects on every system, and
-a pull request needs its `ci-gate`. GitHub often has no Mac free for hours, and
-every job waits for one of its own. So whatever needs a Mac goes into `smoke`'s
-`macos`, never into another job. `retry.yml` runs the jobs again that GitHub had
+a pull request needs its `ci-gate`. GitHub is short of Macs, and every job waits
+for one of its own. So whatever needs a Mac goes into `smoke`'s `macos`, never
+into another job. That one runs on an Intel Mac, or on an arm64 one when GitHub
+has none: its steps work on both (`$TARGET`) and leave Homebrew alone, which has
+no packages for Intel any more. `retry.yml` runs the jobs again that GitHub had
 no machine for.
 
 ## Docs

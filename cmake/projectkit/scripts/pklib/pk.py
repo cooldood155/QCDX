@@ -2309,10 +2309,8 @@ class Pk:
             pc_dir = os.path.join(stage_abs, v.libdir, "pkgconfig")
             if not os.path.isfile(os.path.join(pc_dir, f"{v.package}.pc")):
                 v.skip(f"pkg-config (no {v.package}.pc)")
-            elif have("pkg-config"):
-                v.attempt(f"pkg-config reads {v.package}.pc", lambda: v.pkg_config_reads(pc_dir))
             else:
-                v.skip("pkg-config not installed")
+                v.check_pkg_config(pc_dir)
 
         if self.no_consumer or self.cross or stage != "stage":
             v.stage("Consumer project")

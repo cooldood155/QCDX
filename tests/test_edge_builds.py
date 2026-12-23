@@ -102,9 +102,13 @@ def test_a_compiler_with_a_fortify_source(pk, project, tmp_path, monkeypatch):
     assert code == 0, out
 
 
-# pk stage checks the package it installed from any folder: with a space, a bracket
-def test_stage_in_an_odd_folder(pk, tmp_path):
-    folder = tmp_path / "my [first] project"
+# pk stage checks the package it installed from any folder: with a space, a bracket, or an accent. MSYS2's shells
+# set a UTF-8 locale, and MinGW's ld then found nothing in that last one
+@pytest.mark.parametrize("name", ["my [first] project", "\u00fcn\u00efc\u00f6d\u00e9"])
+def test_stage_in_an_odd_folder(pk, tmp_path, monkeypatch, name):
+    for variable in ("LANG", "LC_ALL"):
+        monkeypatch.setenv(variable, "en_US.UTF-8")
+    folder = tmp_path / name
     folder.mkdir()
     assert pk("new", "rocket", "--vcs=none", "--deps=none", "--tests=none", cwd=folder)[0] == 0
     code, out = pk("stage", cwd=folder / "rocket")
@@ -201,7 +205,7 @@ def test_stage_after_the_library_changed(pk, tmp_path, monkeypatch):
     (project / "include" / "rocket" / "core.hpp").rename(project / "include" / "rocket" / "engine.hpp")
     core = project / "src" / "rocket" / "core.cpp"
     core.write_text(core.read_text().replace("core.hpp", "engine.hpp"))
-    program(tmp_path / "bin", "pkg-config", "raise SystemExit(1)")
+    program(tmp_path / "bin", "pkg-config", "import sys\nprint('2.3.0')\nsys.exit('--version' not in sys.argv)\n")
     with monkeypatch.context() as patch:
         patch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
         code, out = pk("stage", cwd=project)

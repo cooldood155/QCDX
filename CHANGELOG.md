@@ -302,6 +302,10 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
 - Folders with `[`, `?` or `*` in their path (no sources were found), with a
   space (`pk stage`'s pkg-config check) or a `:` in it, and on Windows with a `%`
   or with letters its code page doesn't have (`pk stage`'s consumer didn't link).
+- In MSYS2's shells a build failed when a library's path had an accent in it, such
+  as Conan's packages in the home folder of a user with one: `ld.exe: cannot find
+  C:/Users/...`. Those shells set a UTF-8 locale, which MinGW's linker can't read
+  Windows' paths in.
 - A library the linker can't find (`cannot find -lssl`, `LNK1104`) was reported
   with the linker's line alone (PK604). It is PK601 now, with what to do, and so
   is a function or `main()` defined twice, with both files; lld's and mold's
@@ -315,6 +319,10 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
 - `pk fix` could act on an older error: many commands didn't record theirs. Every
   one does now. A mistyped word is only corrected to one that is close (`pk build
   --release` offered `--reset`, and is `pk build release` now).
+- Ctrl+Break on Windows ended pk before the CMake it had started. A build right
+  after it met that one in the build tree and failed: `This should not have
+  happened`. pk waits for it now, as it does with Ctrl-C, and says what CMake
+  means when it is an IDE that configures the same tree at that moment.
 - `pk test -R nosuch` ended with 0 without running a test (PK701 now), and
   `pk clean` of a tree that isn't there said "removed". A test that hangs is the
   one on the status line and the one Ctrl-C names.
@@ -418,6 +426,8 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   build on ConanCenter: there `profiles/native` gives Conan the CMake pk uses as
   a `[platform_tool_requires]`, for the template's pin and recipes' own (Catch2's),
   and the template's `conanfile.py` leaves its pin out.
+- `release.py pack` failed now and then for a DMG (`hdiutil: create failed -
+  Resource busy`, when macOS scans the files). It gets three tries now.
 - iOS builds failed to configure: an app's bundle (CMake makes every iOS program
   one) installs to `bin/` too.
 - MSYS2 builds failed with `'settings.compiler.runtime' doesn't exist for 'gcc'`

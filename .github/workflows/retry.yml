@@ -1,11 +1,11 @@
 name: retry
 
 # Asks GitHub again for a machine it didn't have. GitHub gives a job up that
-# found none in 15 minutes, and at times it has no Mac free for hours: the run
-# is red with nothing wrong in it. ci-gate and stress start this then. It waits
-# for their run to end and runs the jobs in it again that never started, and if
-# there still is no machine they start this once more. GitHub allows 50 tries,
-# about 12 hours.
+# found none in 15 minutes, and at times it has no arm64 Mac free for hours: the
+# run is red with nothing wrong in it. ci-gate and stress start this then. It
+# waits for their run to end and runs the jobs in it again that never started, a
+# Mac's on the other kind of Mac (Intel, arm64), and if there still is no machine
+# they start this once more. GitHub allows 50 tries, about 12 hours.
 on:
   workflow_dispatch:
     inputs:

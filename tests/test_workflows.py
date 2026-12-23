@@ -1,7 +1,6 @@
 """The workflows in .github: what they need from each other, and what pk-setup makes of .pk/kit.conf."""
 
 import os
-import re
 import shutil
 import subprocess
 
@@ -36,9 +35,25 @@ def test_ci_gate_waits_for_every_job():
     assert set(jobs["ci-gate"]["needs"]) == set(jobs) - {"ci-gate"}
 
 
-# GitHub often has no Mac free for hours, and every job waits for one of its own
+def machines(name):
+    """The rows of every job's matrix, and what the job runs on."""
+    for job in workflow(name)["jobs"].values():
+        for row in job.get("strategy", {}).get("matrix", {}).get("include", [{"os": job["runs-on"]}]):
+            yield row, job["runs-on"]
+
+
+# GitHub often has no arm64 Mac free for hours, and every job waits for one of its own
 def test_a_ci_run_needs_one_mac():
-    assert len(re.findall(r"\bmacos-\d+", (WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))) == 1
+    macs = [row["os"] for row, _ in machines("ci.yml") if "macos" in row.get("os", "")]
+    assert len(macs) == 1 and macs[0].endswith("-intel")
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "stress.yml"])
+def test_the_next_try_takes_the_other_kind_of_mac(name):
+    for row, runs_on in machines(name):
+        if "macos" in row.get("os", ""):
+            assert row["os"].endswith("-intel") != row["again"].endswith("-intel")
+            assert runs_on == "${{ contains('2468', github.run_attempt) && matrix.again || matrix.os }}"
 
 
 # What ci doesn't test is listed twice, for a push and for a pull request. The other workflows are in it:

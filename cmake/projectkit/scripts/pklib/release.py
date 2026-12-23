@@ -639,8 +639,11 @@ class Release:
             folder = os.path.join(work, generator)
             remove(folder)
             os.makedirs(folder, exist_ok=True)
-            if run(["cpack", "-G", generator, "-C", build_type, "--config", config, "-B", folder], cwd=tree) != 0:
-                fail(f"cpack -G {generator} failed for {target}")
+            tries = 3 if generator == "DragNDrop" else 1  # hdiutil: 'Resource busy' while macOS scans the files
+            while run(["cpack", "-G", generator, "-C", build_type, "--config", config, "-B", folder], cwd=tree) != 0:
+                tries -= 1
+                if not tries:
+                    fail(f"cpack -G {generator} failed for {target}")
             outputs = [entry_ for entry_ in sorted(os.listdir(folder))
                        if entry_.lower().endswith(INSTALLER_EXTS) and os.path.isfile(os.path.join(folder, entry_))]
             if not outputs:

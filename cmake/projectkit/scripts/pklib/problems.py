@@ -179,7 +179,9 @@ A folder on the way to the project has a character in its name that CMake or
 Ninja reads as something else: ';' separates CMake's lists, '<' and '>' are its
 generator expressions, '"' and '\\' its quoting, '|' is Ninja's. Rename that
 folder or move the project. Spaces, accents, other alphabets, brackets and
-every other sign are fine.
+every other sign are fine. (Other alphabets need a Ninja that works in UTF-8 on
+Windows: pip's, MSYS2's and Ninja's own do, the one that comes with WinLibs'
+GCC doesn't.)
 On Windows a network folder (\\\\server\\share, and WSL's disks: \\\\wsl.localhost)
 needs a drive letter: cmd, which every build tool starts, can't work in one
 without.""",

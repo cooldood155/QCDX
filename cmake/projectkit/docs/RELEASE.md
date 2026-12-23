@@ -161,7 +161,8 @@ install upgrades the one before), the project's `LICENSE` as a `.txt` WiX and
 the DMG can show, the DMG's volume name. Set any of them before
 `pk_enable_cpack()` to have your own. `pack` checks each installer's tool
 first: `rpmbuild` for RPM, WiX (`wix`, v4+, with CMake 3.30 or newer, or v3's
-`candle`) for WIX, `makensis` for NSIS.
+`candle`) for WIX, `makensis` for NSIS. A DMG gets three tries: `hdiutil` fails
+with `Resource busy` when macOS scans the files just then.
 
 ### Targets and runners
 

@@ -124,12 +124,14 @@ there.
 | `github` | PyPI has the release already: re-run the job; it only creates the GitHub release |
 | `template-sync` | re-run it, or run it by hand with the tag as `ref`. Its token (`TEMPLATE_REPO_TOKEN`) may have expired |
 
-GitHub gives a job up when it finds no machine for it in 15 minutes. That
-happens to the one macOS job of `ci`, at times for hours: `The job was not
-acquired by Runner of type hosted`. Nothing is wrong then and there is nothing
-to do. `ci-gate` starts `retry.yml`, which runs the job again until it gets its
-Mac (GitHub allows 50 tries, about 12 hours), and the release goes on from
-there. It is the same on a pull request, and for the stress test.
+GitHub gives a job up when it finds no machine for it in 15 minutes: `The job
+was not acquired by Runner of type hosted`. It is short of arm64 Macs, at times
+for hours, so the one macOS job of `ci` asks for an Intel one. When there is none
+of those either, nothing is wrong and there is nothing to do. `ci-gate` starts
+`retry.yml`, which runs the job again until it gets its Mac, every second time
+an arm64 one (GitHub allows 50 tries, about 12 hours), and the release goes on
+from there. It is the same on a pull request, and for the stress test, which has
+one job on each kind.
 
 ## One-time setup
 

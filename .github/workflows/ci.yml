@@ -14,8 +14,9 @@ name: ci
 # the other workflows instead. A run from release.yml (workflow_call) or by
 # hand (workflow_dispatch) always runs everything.
 #
-# One job of a run needs a Mac, smoke's 'macos', because GitHub often has none
-# free for hours. When it finds no machine for a job, retry.yml asks again.
+# One job of a run needs a Mac, smoke's 'macos', because GitHub is short of
+# them: an Intel one, which it nearly always has. When it finds no machine for a
+# job, retry.yml asks again, and then for an arm64 Mac.
 on:
   push:
     branches: [main]
@@ -399,14 +400,15 @@ jobs:
   smoke:
     needs: dist
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    # Every second try (8 is enough) asks for the other kind of Mac
+    runs-on: ${{ contains('2468', github.run_attempt) && matrix.again || matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: smoke linux,   target: linux-x86_64,   os: ubuntu-24.04 }
-          - { name: macos,         target: macos-armv8,    os: macos-15 }
+          - { name: macos,         os: macos-15-intel,     again: macos-15 }
           - { name: smoke windows, target: windows-ucrt64, os: windows-2022, msystem: UCRT64 }
     defaults:
       run:
@@ -415,6 +417,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Which Mac this is
+        if: runner.os == 'macOS'
+        run: echo "TARGET=macos-$([ "$(uname -m)" = arm64 ] && echo armv8 || echo x86_64)" >> "$GITHUB_ENV"
 
       # Before pk-setup, which brings Conan: the pytest jobs have none either
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -431,7 +437,7 @@ jobs:
         id: setup
         if: ${{ !cancelled() }}
         with:
-          target: ${{ matrix.target }}
+          target: ${{ matrix.target || env.TARGET }}
           msystem: ${{ matrix.msystem }}
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -544,9 +550,9 @@ jobs:
           cd "$RUNNER_TEMP/dmg"
           echo "MIT License" > LICENSE
           echo 'PK_RELEASE_INSTALLERS="DragNDrop"' >> scripts/helpers/release/release.conf
-          python scripts/release.py stage macos-armv8
-          python scripts/release.py pack macos-armv8
-          hdiutil imageinfo build/release/dist/rocket-0.0.0-macos-armv8.dmg
+          python scripts/release.py stage "$TARGET"
+          python scripts/release.py pack "$TARGET"
+          hdiutil imageinfo "build/release/dist/rocket-0.0.0-$TARGET.dmg"
 
   # The kit as a CMake package (install + find_package, FetchContent from the
   # sdist) and as a Conan package (conan create runs conan/test_package).

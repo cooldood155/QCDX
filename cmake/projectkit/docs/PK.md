@@ -118,7 +118,9 @@ compiler, the generator and whether the tests are on. Tests start off; `test`,
 **One pk per tree.** A second pk in the same build tree (an IDE's build task
 while a test runs in a terminal) waits for the first and says so. In another
 tree it only waits while the dependencies are installed, which all trees share;
-the program `pk run` started holds nothing up.
+the program `pk run` started holds nothing up. An IDE that runs CMake itself
+doesn't wait: when both configure a new tree at the same moment, one of them
+fails, and pk says that this was it.
 
 **Cross builds.** `-x NAME` uses `profiles/NAME` and the `NAME-<type>` preset.
 pk first builds the host tools natively in the same build type (the
@@ -236,11 +238,16 @@ with the rest being different from one machine to the next:
 
 CMake itself can't build in a folder whose path has a `;`, `"`, `<`, `>`, `|`,
 a line break or, off Windows, a `\`. pk says so before anything is made (PK904
-from `pk new`, PK214 in a project that is there already). Spaces, accents, brackets, quotes and every other sign are fine. One limit
+from `pk new`, PK214 in a project that is there already). Spaces, accents, brackets, quotes and every other sign are fine. Other
+alphabets need a Ninja that works in UTF-8 on Windows, which the one that comes
+with WinLibs' GCC doesn't (PK214 says so; `pip install ninja` has one). One limit
 is MinGW's: its linker opens no library in a folder with letters that Windows'
 code page doesn't have, such as Conan's packages in the home of a user with a
 Japanese name on an English Windows. The project's own folder may have such a
-name; `CONAN_HOME` moves the packages.
+name; `CONAN_HOME` moves the packages. In MSYS2's shells it opens none with an
+accent either (`cannot find C:/Users/...`), because they set a UTF-8 locale. pk
+takes care of that. For a `cmake --build` of your own there, `export LC_CTYPE=C`
+and leave `LC_ALL` unset.
 
 `python dev/stress.py` in a QCDX clone tries all of this on your machine
 ([how](https://github.com/cooldood155/QCDX/blob/main/docs/STRESS.md)).
@@ -502,9 +509,9 @@ Without a code it explains the last error; `pk explain --list` lists them.
 The global `pk` explains codes outside a project too.
 
 **Exit status.** 0 when it worked, 1 when a step failed, 2 when the command
-line was wrong or there is no project, 130 after Ctrl-C and 141 when nobody
-reads the output any more (`pk ... | head`). `pk run` ends with your program's
-own, `pk format --check` with 1 when a file isn't formatted.
+line was wrong or there is no project, 130 after Ctrl-C (or Ctrl+Break) and 141
+when nobody reads the output any more (`pk ... | head`). `pk run` ends with your
+program's own, `pk format --check` with 1 when a file isn't formatted.
 
 **Readers.** pk's core knows steps (deps, configure, build, test, install),
 not tools. What a tool prints is read by one module per tool in

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from conftest import ROOT, program, requires_git
+from conftest import ROOT, program, requires_cmake, requires_git
 
 sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 
@@ -96,9 +96,20 @@ def test_pkg_config_takes_a_name(project, tmp_path, pkg_config, folder):
 
 
 # It is a Perl script there, and Git Bash's own perl can't run it: that says nothing about the package
-@pytest.mark.parametrize("code, said", [("sys.exit(2)", "SKIP  pkg-config doesn't run here"),
-                                        ("sys.exit('--version' not in sys.argv)", "FAIL  pkg-config reads rocket.pc")])
+NOT_FOUND = "import sys\nprint(\"Can't find pkg-config.BAT on PATH\", file=sys.stderr)\nsys.exit(%s)\n"
+
+
+@pytest.mark.parametrize("code, said", [
+    (NOT_FOUND % 0, "SKIP  pkg-config doesn't run here"), (NOT_FOUND % 2, "SKIP  pkg-config doesn't run here"),
+    ("import sys\nprint('2.3.0')\nsys.exit('--version' not in sys.argv)\n", "FAIL  pkg-config reads rocket.pc")])
 def test_pkg_config_that_does_not_run(project, tmp_path, pkg_config, capsys, code, said):
-    pkg_config(f"import sys\n{code}\n")
+    pkg_config(code)
     verify_base.Verify(str(project)).check_pkg_config(str(tmp_path))
     assert said in capsys.readouterr().out
+
+
+@requires_cmake
+def test_stage_with_a_pkg_config_that_does_not_run(pk, project, pkg_config):
+    pkg_config(NOT_FOUND % 0)
+    status, out = pk("stage", "--no-consumer", cwd=project)
+    assert status == 0 and "SKIP  pkg-config doesn't run here" in out, out

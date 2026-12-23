@@ -25,7 +25,8 @@ jobs:
   # The runners' own systems, from each shell a person would start pk in
   systems:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    # GitHub often has no arm64 Mac: every second try (8 is enough) asks for the other kind
+    runs-on: ${{ contains('2468', github.run_attempt) && matrix.again || matrix.os }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -33,7 +34,8 @@ jobs:
         include:
           - { name: ubuntu,                 os: ubuntu-24.04,     shell: 'bash {0}' }
           - { name: ubuntu arm64,           os: ubuntu-24.04-arm, shell: 'bash {0}' }
-          - { name: macos zsh,              os: macos-15,         shell: 'zsh {0}' }
+          - { name: macos zsh,              os: macos-15,         shell: 'zsh {0}',  again: macos-15-intel }
+          - { name: macos 26,               os: macos-26-intel,   shell: 'bash {0}', again: macos-26 }
           - { name: windows powershell 7,   os: windows-2022,     shell: pwsh }
           - { name: windows powershell 5.1, os: windows-2022,     shell: powershell, cases: '--quick' }
           - { name: windows cmd,            os: windows-2022,     shell: cmd,        cases: '--quick' }
@@ -80,8 +82,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq zsh fish ksh mksh busybox ccache mold lld g++-14 clang valgrind pkg-config locales
           sudo locale-gen de_DE.UTF-8 tr_TR.UTF-8 ja_JP.EUC-JP en_US
+      # Homebrew has no packages for an Intel Mac any more, and would build them for an hour
       - name: Shells and ccache
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
         run: brew install fish nushell ccache
 
       - name: Stress

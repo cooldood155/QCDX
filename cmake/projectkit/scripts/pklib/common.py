@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import errno
 import json
 import os
@@ -9,6 +10,7 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -146,6 +148,12 @@ def child_env() -> Dict[str, str]:
     """The environment of the tools pk runs (not of your program: pk run)."""
     env = {name: value for name, value in os.environ.items() if name not in GIT_LOCAL}
     env["LANGUAGE"] = "en"  # the readers know GCC's and binutils' own messages, not their translations
+    if os.name == "nt":
+        # MinGW's ld gets a path in Windows' code page and reads it in the locale's encoding, which MSYS2's
+        # shells set to UTF-8: "cannot find C:/Users/J?rgen/.conan2/..."
+        if env.get("LC_ALL"):
+            env["LANG"] = env.pop("LC_ALL")
+        env["LC_CTYPE"] = "C"
     if spare_home():
         home = os.path.expanduser("~")
         for name, path in (("GIT_CONFIG_GLOBAL", ".gitconfig"), ("PYTHONUSERBASE", ".local")):  # still the real one's
@@ -230,6 +238,20 @@ def exit_code(stop: SystemExit) -> int:
     if stop.code is None:
         return 0
     return stop.code if isinstance(stop.code, int) else 1
+
+
+@contextlib.contextmanager
+def ctrl_break() -> Iterator[None]:
+    """Makes Windows' Ctrl+Break a Ctrl+C: pk waits for what it started, which
+    can work in the build tree a moment longer than pk itself."""
+    if not hasattr(signal, "SIGBREAK"):
+        yield
+        return
+    before = signal.signal(signal.SIGBREAK, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGBREAK, before)
 
 
 _PLAIN = re.compile(r"[A-Za-z0-9_./:=,+@%\\ -]+")
