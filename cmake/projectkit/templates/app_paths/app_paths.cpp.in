@@ -28,7 +28,9 @@
 #  include <unistd.h>
 #  if defined(__APPLE__)
 #    include <cstdint>
-#    include <mach-o/dyld.h>
+/* Not from <mach-o/dyld.h>: it brings in kernel headers, which a GCC made for
+ * an older macOS can't compile. */
+extern "C" int _NSGetExecutablePath(char* buf, std::uint32_t* bufsize);
 #  endif
 #endif
 

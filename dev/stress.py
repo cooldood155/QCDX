@@ -1758,6 +1758,8 @@ MISTAKES = (
     ("a syntax error", "src/rocket/core.cpp", "int broken( { return 1; }", "PK600", ("core.cpp",)),
     ("a header that isn't there", "src/rocket/core.cpp", "#include <no/such/header.hpp>", "PK602",
      ("no/such/header.hpp",)),
+    ("std::sort on a list", "src/rocket/core.cpp", "#include <algorithm>\n#include <list>\n"
+     "void sorted(std::list<int>& all) { std::sort(all.begin(), all.end()); }", "PK600", ("core.cpp line",)),
     ("a function nobody defines", "apps/rocket/main.cpp", "int nobody();\nint used = nobody();", "PK601", ("nobody",)),
     ("a function defined twice", "apps/rocket/more.cpp", "int twice() { return 1; }", "PK601", ("twice", "more.cpp")),
     ("two main()", "apps/rocket/more.cpp", "int main() { return 0; }", "PK601", ("main", "more.cpp")),
@@ -1833,6 +1835,28 @@ add("mistakes", "with Ninja Multi-Config", mistakes_case({}, "ninja", new=["--ge
 def msvc_mistakes(box: Box) -> None:
     make_mistakes(box, visual_studio(box, "--toolchain=msvc"), ["--toolchain=msvc"],
                   fine=("an option no compiler has",))  # cl only warns
+
+
+@case("mistakes", "with clang-cl")
+def clang_cl_mistakes(box: Box) -> None:
+    make_mistakes(box, visual_studio(box, "--toolchain=clang-cl"), ["--toolchain=clang-cl"],
+                  fine=("an option no compiler has",))
+
+
+@case("mistakes", "GCC and a header of Apple's")
+def gcc_and_apple(box: Box) -> None:
+    """A GCC made for an older macOS can't compile some of them: pk names the line that includes one."""
+    found = [f"gcc-{version}" for version in range(20, 8, -1) if MACOS and shutil.which(f"gcc-{version}")]
+    if not found:
+        raise Skip("needs a GCC on macOS")
+    project = box.new("rocket", "--omit=tests,tools")
+    source = project / "src" / "rocket" / "core.cpp"
+    write(source, read(source) + "\n#include <mach/mach.h>\n")
+    for name in found:
+        done = box.pk("build", f"--toolchain={name}", cwd=project, ok=None)
+        said = done.out[done.out.rfind("error[PK"):]
+        if done.code and not ("error[PK600]" in said and "core.cpp" in said and "--toolchain=clang" in said):
+            raise Fail(f"{name}: {' '.join(said.split())[:220]}")
 
 
 # -- shells ----------------------------------------------------------------------------

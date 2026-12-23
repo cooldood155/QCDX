@@ -79,7 +79,7 @@ jobs:
       - name: Shells, compilers and locales
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -qq
+          sudo apt-get update -qq || true  # the runner's extra sources fail at times
           sudo apt-get install -y -qq zsh fish ksh mksh busybox ccache mold lld g++-14 clang valgrind pkg-config locales
           sudo locale-gen de_DE.UTF-8 tr_TR.UTF-8 ja_JP.EUC-JP en_US
       # Homebrew has no packages for an Intel Mac any more, and would build them for an hour
@@ -96,6 +96,7 @@ jobs:
         with:
           name: logs ${{ matrix.name }}
           path: ${{ runner.temp }}/stress/**/stress.log
+          if-no-files-found: ignore
 
   # Other distributions: musl, the newest tools (Arch, Fedora, Tumbleweed) and
   # the oldest pk takes (Debian 12's CMake 3.25, Rocky 9's Python 3.9, Ubuntu
@@ -103,7 +104,7 @@ jobs:
   distributions:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
@@ -119,7 +120,9 @@ jobs:
             install: dnf install -y -q python3 cmake ninja-build make gcc-c++ clang git zsh fish ccache pkgconf util-linux
           - name: opensuse
             image: opensuse/tumbleweed:latest
-            install: zypper -n -q install python3 cmake ninja make gcc-c++ clang git zsh fish ccache pkgconf util-linux
+            install: zypper -n install python3 cmake ninja make gcc-c++ clang git zsh fish ccache pkgconf util-linux
+            # Its mirrors can lack a new snapshot's files for hours, the server they copy has them
+            again: sed -i -E 's,https?://(cdn|download)\.opensuse\.org,https://downloadcontent.opensuse.org,' /etc/zypp/repos.d/*.repo
           - name: debian 12
             image: debian:12
             install: apt-get update -qq && apt-get install -y -qq python3 cmake ninja-build make g++ clang git zsh fish ccache pkg-config
@@ -137,12 +140,31 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
           INSTALL: ${{ matrix.install }}
+          AGAIN: ${{ matrix.again }}
           CASES: ${{ inputs.cases }}
         run: |
           mkdir -p "$RUNNER_TEMP/stress"
-          status=0
-          docker run --rm -e INSTALL -e CASES -e PK_STRESS_DIR=/stress/run -v "$PWD:/src:ro" -v "$RUNNER_TEMP/stress:/stress" \
-            "$IMAGE" sh -euc 'eval "$INSTALL" >/dev/null; cd /; eval "python3 /src/dev/stress.py --minutes=130 --report=/stress/report.md $CASES"' || status=$?
+          # 99: a package server failed, 125: Docker Hub did. A new container a little
+          # later often gets everything
+          for wait in 0 30 120 600; do
+            if [ "$wait" != 0 ]; then
+              echo "$IMAGE didn't get its packages, pk hasn't run yet: again in $wait seconds"
+              INSTALL="${AGAIN:+$AGAIN; }$INSTALL" AGAIN=''
+              sleep "$wait"
+            fi
+            status=0
+            docker run --rm -e INSTALL -e CASES -e PK_STRESS_DIR=/stress/run -v "$PWD:/src:ro" -v "$RUNNER_TEMP/stress:/stress" \
+              "$IMAGE" sh -euc 'eval "$INSTALL" >/stress/install.log 2>&1 || exit 99; cd /; eval "python3 /src/dev/stress.py --minutes=130 --report=/stress/report.md $CASES"' || status=$?
+            case "$status" in 99 | 125) ;; *) break ;; esac
+            if [ "$status" = 99 ]; then
+              echo "::group::What the install said"
+              cat "$RUNNER_TEMP/stress/install.log"
+              echo "::endgroup::"
+            fi
+          done
+          case "$status" in 99 | 125)
+            echo "::error::$IMAGE didn't get its packages in 4 tries, so pk wasn't tested in it. Run this job again later." ;;
+          esac
           if [ -f "$RUNNER_TEMP/stress/report.md" ]; then cat "$RUNNER_TEMP/stress/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
           sudo chown -R "$(id -u)" "$RUNNER_TEMP/stress"
           exit "$status"
@@ -151,6 +173,7 @@ jobs:
         with:
           name: logs ${{ matrix.name }}
           path: ${{ runner.temp }}/stress/run/**/stress.log
+          if-no-files-found: ignore
 
   # A job GitHub had no machine for is 'abandoned': retry.yml asks for it again
   retry:

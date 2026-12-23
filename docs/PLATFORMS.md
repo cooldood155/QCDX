@@ -139,6 +139,11 @@ features can need a newer macOS than the deployment target; the compiler
 reports those as availability errors. `release.py stage` reads the `minos` of
 every binary and reports the highest.
 
+Apple's clang is the compiler to build with. GCC works too, but one made for an
+older macOS can't compile all of Apple's own headers: Homebrew's GCC 13 and 14
+on an Intel Mac with macOS 26, for example. QCDX's code does without those
+headers. When yours includes one, pk says so (PK600).
+
 ### Windows
 
 `PK_RELEASE_RUNTIME=bundle` (the default) copies the toolchain DLLs in the

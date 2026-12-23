@@ -22,7 +22,7 @@ from . import ide
 from . import tree as pktree
 from .problems import Problem, closest, fix_hint, fix_run
 from .problems import report as report_problem
-from .common import GIT, C, capture, confirm, err, lines, out, run, setup_output
+from .common import GIT, C, capture, confirm, err, is_relative, lines, out, run, setup_output
 from .tree import BY_KEY, PARTS, Tree, TreeError
 
 USAGE = """\
@@ -720,7 +720,7 @@ def cmd_reset(root: str, self_name: str, args: List[str]) -> int:
             with open(conf, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
                 file.write(tree.to_conf())
         out(f"restored {label}" + (f" to {pktree.TREE_FILE}" if not tree.is_classic() else ""))
-    path = target if os.path.isabs(target) else os.path.join(root, *target.replace("\\", "/").split("/"))
+    path = os.path.join(root, *target.replace("\\", "/").split("/")) if is_relative(target) else target
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(tree.draw(project_name(root)))
@@ -739,7 +739,7 @@ def cmd_draw(root: str, self_name: str, args: List[str]) -> int:
             return 2
     tree = pktree.load_or_exit(root)
     target = target or pktree.DRAWING_FILE
-    path = target if os.path.isabs(target) else os.path.join(root, *target.replace("\\", "/").split("/"))
+    path = os.path.join(root, *target.replace("\\", "/").split("/")) if is_relative(target) else target
     if target == "-":
         out(tree.draw(project_name(root)).rstrip())
         return 0

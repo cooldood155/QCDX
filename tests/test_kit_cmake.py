@@ -1,6 +1,7 @@
 """The kit's creators, called directly from a small C-only project."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -124,6 +125,75 @@ def test_app_paths(build):
     assert (build / "generated" / "demo" / "app_paths.h").is_file()
     assert (build / "generated" / "demo" / "app_paths.c").is_file()
     assert not (build / "generated" / "plain").exists()
+
+
+# macOS' part of app_paths, built and run here with the one function it takes from the system. Apple's own
+# header for it is an error here: GCC 13 and 14 can't compile what it brings in on macOS 26
+MACOS_MAIN = {
+    "c": """#include "app_paths.h"
+#include <stdio.h>
+int main(void) {
+    const demo_paths* p = demo_app_paths();
+    if (p == NULL) { puts(demo_app_paths_error()); return 1; }
+    printf("%s\\n%s\\n%s\\n", p->executable, p->resources, p->logs);
+    return 0;
+}
+""",
+    "cpp": """#include "app_paths.hpp"
+#include <cstdio>
+int main() {
+    const auto& p = demo::app_paths();
+    std::printf("%s\\n%s\\n%s\\n", p.executable.c_str(), p.resources.c_str(), p.logs.c_str());
+}
+"""}
+
+MACOS_SYSTEM = """#define _GNU_SOURCE
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+int _NSGetExecutablePath(char* buf, uint32_t* bufsize) {
+    char path[4096];
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (n < 0) { return -1; }
+    path[n++] = 0;
+    if (*bufsize < (uint32_t)n) { *bufsize = (uint32_t)n; return -1; }
+    memcpy(buf, path, (size_t)n);
+    return 0;
+}
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs /proc/self/exe")
+@pytest.mark.parametrize("language, header, standard", [("c", "h", "-std=gnu99"), ("cpp", "hpp", "-std=c++17")])
+def test_app_paths_of_macos(tmp_path, language, header, standard):
+    compilers = {"c": shutil.which("cc"), "cpp": shutil.which("c++")}
+    if None in compilers.values():
+        pytest.skip("no compiler")
+    values = {"PK_APP_NAMESPACE": "demo", "PK_APP_C_PREFIX": "demo", "PK_APP_C_MACRO_PREFIX": "DEMO",
+              "PK_APP_NAME": "my demo", "PK_APP_VERSION": "1.0", "PK_APP_BIN_TO_ROOT": "..", "PK_APP_DATADIR": "share"}
+    for name in (f"app_paths.{language}", f"app_paths.{header}"):
+        text = (ROOT / "cmake" / "projectkit" / "templates" / "app_paths" / f"{name}.in").read_text(encoding="utf-8")
+        (tmp_path / name).write_text(re.sub("@(\\w+)@", lambda found: values[found.group(1)], text), encoding="utf-8")
+    (tmp_path / f"main.{language}").write_text(MACOS_MAIN[language])
+    (tmp_path / "system.c").write_text(MACOS_SYSTEM)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "mach-o").mkdir()
+    (tmp_path / "mach-o" / "dyld.h").write_text("#error not this one\n")
+
+    def run(*argv):
+        done = subprocess.run(argv, cwd=tmp_path, env=dict(os.environ, HOME=str(tmp_path / "home")),
+                              capture_output=True, text=True)
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout.splitlines()
+
+    compiler = [compilers[language], standard, "-I.", "-Wall", "-Wextra", "-Werror"]
+    run(compilers["c"], "-c", "system.c")
+    run(*compiler, "-D__APPLE__", "-c", f"app_paths.{language}")
+    run(*compiler, f"main.{language}", "app_paths.o", "system.o", "-pthread", "-o", "bin/demo")
+    here = tmp_path.resolve()
+    assert run(str(here / "bin" / "demo")) == [
+        str(here / "bin" / "demo"), str(here / "share" / "my demo"),
+        str(tmp_path / "home" / "Library" / "Logs" / "my demo")]
 
 
 # A missing RC_FILE stops the configuration with a CLEAR error

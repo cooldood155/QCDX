@@ -404,6 +404,20 @@ def _retry_writable(function: Callable[[str], object], path: str, _info: object)
     function(path)
 
 
+def below(path: str, folder: str) -> bool:
+    """Whether `path` is `folder` or in it, as text. Big and small letters are the same, as on Windows and macOS."""
+    path, folder = (os.path.abspath(each).lower() for each in (path, folder))
+    if os.name == "nt":  # os.sep is / in MSYS2's Python
+        path, folder = path.replace("\\", "/"), folder.replace("\\", "/")
+    return (path + "/").startswith(folder.rstrip("/") + "/")
+
+
+def is_relative(path: str) -> bool:
+    """Whether `path` stays below the folder it is joined to, '..' aside. os.path.isabs() doesn't say that on Windows:
+    D:file isn't absolute, and since Python 3.13 /usr isn't either."""
+    return path[:1] not in ("/", "\\" if os.name == "nt" else "/") and not os.path.splitdrive(path)[0]
+
+
 def remove(path: str, failed: Optional[List[OSError]] = None) -> bool:
     """Safely removes a file, symlink, or directory tree, overriding read-only
     permissions on failure, returning True if successful. What went wrong is

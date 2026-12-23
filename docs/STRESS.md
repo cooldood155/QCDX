@@ -39,7 +39,7 @@ profile is yours wherever `HOME` points.
 | `machine` | little memory, a full disk, a wrong clock, files dated tomorrow, a program that still runs or crashes, root's files |
 | `tools` | every GCC and Clang, Visual Studio (also alone), generator, linker and launcher here, an old CMake, tools that are there and can't run |
 | `plain` | no pk: a project's own presets with CMake and CTest alone, with three generators, a shared kit that isn't installed, and after `pk eject` |
-| `mistakes` | a dozen errors in code and CMake files (a missing `)`, a function defined twice, no `main()`), with each compiler, linker and build tool: pk has to name each one |
+| `mistakes` | a dozen errors in code and CMake files (a missing `)`, `std::sort` on a list, no `main()`), with each compiler, linker and build tool: pk has to name each one |
 | `shells` | `pk shell-init`, its completion and `--install` in every shell here |
 | `terminal` | a real terminal (not on Windows): the wizard, questions, any window size, Ctrl-C and Ctrl-D, closed streams |
 | `python` | every Python here, with its warnings as errors |
@@ -92,7 +92,10 @@ distributions. It starts by hand (Actions, stress, Run workflow) and once a
 week, never on a pull request: it is there to notice what a new CMake, compiler,
 shell or Python changes. When GitHub has no machine for one of its jobs (an
 arm64 Mac, mostly), `retry.yml` runs that job again until there is one, every
-second time on the other kind of Mac.
+second time on the other kind of Mac. A distribution whose packages don't
+install gets a new container up to three times, and openSUSE takes them from the
+server its mirrors copy then. When a job is red because of its packages, its
+error says that pk wasn't tested; run it again later (Re-run failed jobs).
 
 ## Adding a case
 

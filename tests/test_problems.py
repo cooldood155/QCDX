@@ -594,6 +594,121 @@ def test_defined_twice(said, name, one, two):
     assert ("one main()" in str(fixes[0])) is ("main" in name)
 
 
+# std::sort on a list, or a header that fails when it is included: the error is in the library's file, and the line to
+# correct is the project's. What GCC, Clang, clang-cl and MSVC print for it
+IN_A_HEADER = {
+    "gcc": """\
+In file included from /usr/include/c++/13/algorithm:61,
+                 from ROOT/src/demo/core.cpp:3:
+/usr/include/c++/13/bits/stl_algo.h: In instantiation of 'constexpr void std::__sort(_Iter, _Iter, _Compare)':
+/usr/include/c++/13/bits/stl_algo.h:4861:18:   required from 'constexpr void std::sort(_RAIter, _RAIter)'
+ROOT/src/demo/core.cpp:12:14:   required from here
+/usr/include/c++/13/bits/stl_algo.h:1948:50: error: no match for 'operator-'
+ 1948 |                                 std::__lg(__last - __first) * 2,
+In file included from /usr/include/c++/13/bits/stl_algobase.h:67,
+                 from ROOT/src/demo/other.cpp:1:
+/usr/include/c++/13/bits/stl_iterator.h:625:5: note: candidate: 'operator-(const reverse_iterator&)'
+""",
+    "clang": """\
+In file included from ROOT/src/demo/core.cpp:3:
+In file included from /usr/include/c++/14/algorithm:61:
+/usr/include/c++/14/bits/stl_algo.h:1948:22: error: no match for 'operator-'
+ 1948 |                                 std::__lg(__last - __first) * 2,
+/usr/include/c++/14/bits/stl_algo.h:4771:12: note: in instantiation of function template 'std::__sort' requested here
+ROOT/src/demo/core.cpp:12:10: note: in instantiation of function template specialization 'std::sort' requested here
+   12 |     std::sort(all.begin(), all.end());
+/usr/include/c++/14/bits/stl_algo.h:1815:18: error: another one
+ROOT/src/demo/other.cpp:9:10: note: in instantiation of function template specialization 'std::sort' requested here
+""",
+    "clang-cl": """\
+In file included from ROOT/src/demo/core.cpp:3:
+C:\\VS\\include\\algorithm(1948,22): error: no match for 'operator-'
+C:\\VS\\include\\algorithm(4771,12): note: in instantiation of function template 'std::_Sort' requested here
+ROOT/src/demo/core.cpp(12,10): note: in instantiation of function template specialization 'std::sort' requested here
+""",
+    "msvc": """\
+C:\\VS\\include\\algorithm(1948): error C2676: no match for 'operator-'
+C:\\VS\\include\\algorithm(1948): note: the template instantiation context (the oldest one first) is
+ROOT/src/demo/core.cpp(12): note: see reference to function template instantiation 'void std::sort<I>' being compiled
+C:\\VS\\include\\algorithm(8634): note: see reference to function template instantiation 'std::sort' being compiled
+C:\\VS\\include\\algorithm(1948): error C2672: another one
+""",
+    "msbuild": """\
+  core.cpp
+C:\\VS\\include\\algorithm(1948,28): error C2676: no match for 'operator-' [D:\\demo\\build\\demo.vcxproj]
+  (compiling source file '../../src/demo/core.cpp')
+      C:\\VS\\include\\algorithm(1948,28):
+      the template instantiation context (the oldest one first) is
+          ROOT/src/demo/core.cpp(12,10):
+          see reference to function template instantiation 'void std::sort<I>(I,I)' being compiled
+""",
+}
+
+
+@pytest.mark.parametrize("compiler", IN_A_HEADER)
+def test_an_error_in_a_header_names_the_projects_line(compiler, tmp_path):
+    said = "FAILED: [code=1] x.o\nc++ -c x.cpp\n" + IN_A_HEADER[compiler].replace("ROOT", tmp_path.as_posix())
+    code, why, fixes, *_ = P.diagnose("build", "ninja", said, {"root": str(tmp_path), "tree": "build/native-debug"})
+    assert code == "PK600" and why.startswith("src/demo/core.cpp:12: "), why
+    assert "no match for 'operator-', in " in why and why.endswith(":1948") and "core.cpp line 12;" in str(fixes[0])
+
+
+# No template: the line that includes it. Its own header is nearer than the source, a file the build made isn't its own
+@pytest.mark.parametrize("compiler, chain", [
+    ("gcc", "In file included from /usr/include/a.h:1,\n                 from {root}/include/demo/demo.hpp:7,\n"
+            "                 from {root}/src/demo/core.cpp:3:\n"),
+    ("clang", "In file included from {root}/src/demo/core.cpp:3:\n"
+              "In file included from {root}/include/demo/demo.hpp:7:\nIn file included from /usr/include/a.h:1:\n"),
+])
+def test_an_error_in_an_included_header(compiler, chain, tmp_path):
+    error = "/usr/include/b.h:5:1: error: unknown type name 'size_t'\n"
+    context = {"root": str(tmp_path), "tree": "build/native-debug"}
+    why = P.diagnose("build", "ninja", chain.format(root=tmp_path) + error, context)[1]
+    assert why == "include/demo/demo.hpp:7: unknown type name 'size_t', in /usr/include/b.h:5"
+    made = "In file included from {root}/build/native-debug/generated/x.cpp:3:\n".format(root=tmp_path)
+    assert P.diagnose("build", "ninja", made + error, context)[1] == "/usr/include/b.h:5: unknown type name 'size_t'"
+    assert P.diagnose("build", "ninja", error, context)[1] == "/usr/include/b.h:5: unknown type name 'size_t'"
+
+
+# The line that includes it, not the one of an error before it
+def test_a_missing_header_after_another_error():
+    said = "src/a.cpp:1:5: error: expected ')'\nsrc/a.cpp:7:10: fatal error: 'no/such.hpp' file not found\n"
+    code, why, *_ = P.diagnose("build", "ninja", said)
+    assert code == "PK602" and why == "no header no/such.hpp on the include path (src/a.cpp:7)"
+
+
+# clang-cl's errors have MSVC's form and no number
+def test_clang_cl():
+    code, why, fixes, *_ = P.diagnose("build", "ninja", "src/core.cpp(15,14): error: expected ')'\n")
+    assert code == "PK600" and why == "src/core.cpp:15: expected ')'" and "core.cpp line 15" in str(fixes[0])
+    assert P.diagnose("build", "msbuild", "src/core.cpp(15,14): error : expected ')' [D:\\x\\demo.vcxproj]\n")[1] == why
+    assert P.diagnose("build", "ninja", "src/core.cpp(15): error C2143: syntax error\n")[1] == \
+        "src/core.cpp:15: C2143: syntax error"
+
+
+# Homebrew's GCC 13 on an Intel Mac with macOS 26
+def test_gcc_and_a_header_of_apples(tmp_path):
+    sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk/usr/include"
+    said = (f"In file included from {sdk}/mach/message.h:78,\n                 from {sdk}/mach/mach.h:3,\n"
+            f"                 from {tmp_path}/src/demo/core.cpp:9:\n"
+            f"{sdk}/mach/message.h:299:1: error: expected constructor, destructor, or type conversion before '('\n")
+    context = {"root": str(tmp_path), "tree": "build/native-debug", "compiler": "/usr/local/bin/g++-13"}
+    code, why, fixes, *_ = P.diagnose("build", "ninja", said, context)
+    assert code == "PK600" and why.startswith("GCC 13 can't compile macOS' own mach/message.h, which "
+                                              "src/demo/core.cpp:9 includes: line 299, expected constructor"), why
+    assert fixes[0]["run"] == ["pk", "build", "--toolchain=clang"]
+    context["compiler"] = "/usr/bin/c++"
+    assert P.diagnose("build", "ninja", said, context)[1].startswith("src/demo/core.cpp:9: expected constructor")
+
+
+# Visual Studio's library refuses an older Clang
+def test_a_clang_older_than_visual_studio():
+    said = ("C:\\VS\\include\\yvals_core.h(931,1): error: static assertion failed: error STL1000: Unexpected "
+            "compiler version, expected Clang 19.0.0 or newer.\n")
+    code, why, fixes, *_ = P.diagnose("build", "ninja", said)
+    assert code == "PK401" and "needs Clang 19.0.0 or newer" in why and "LLVM" in str(fixes[0]), why
+
+
 # An older ld says what it can't read of a newer Clang's debug information in the middle of a message
 def test_defined_twice_with_a_dwarf_error():
     said = ("[2/2] Linking CXX executable x\n/usr/bin/ld: apps/CMakeFiles/x.dir/more.cpp.o: in function `main':\n"

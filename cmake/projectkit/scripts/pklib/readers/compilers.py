@@ -3,18 +3,20 @@ the errors they print, under any build tool."""
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional
 
+from ..common import is_relative
 from ..problems import fix_hint, fix_run, short_path
 from . import Context, Diagnosis, reader
 
 # path:line[:column]: [fatal] error: message (GCC, Clang; Windows paths too)
-# path(line[,column]): [fatal] error C1234: message (MSVC)
+# path(line[,column]): [fatal] error[ C1234]: message (MSVC; clang-cl's have no number, MSBuild makes it 'error : ')
 ERROR = re.compile(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?P<line>\d+)(?::(?P<column>\d+))?: "
                    r"(?:fatal )?error: (?P<message>.*)$|"
-                   r"^(?P<mfile>.+?)\((?P<mline>\d+)(?:,\d+)?\): (?:fatal )?error (?P<mmessage>\w+: .*)$")
+                   r"^(?P<mfile>.+?)\((?P<mline>\d+)(?:,\d+)?\): (?:fatal )?error(?: ?: | (?=\w+: ))(?P<mmessage>.*)$")
 
 NO_MAIN = re.compile(r"undefined reference to [`'](?:WinMain|wWinMain|main)'|unresolved external symbol "
                      r"_?w?(?:WinMain|main)\b|Undefined symbols for architecture \S+:\s*\"_main\""
@@ -196,7 +198,7 @@ def missing_header(text: str, context: Context) -> Optional[Diagnosis]:
              or re.search(r"C1083: Cannot open include file: '([^']+)'", text))
     if not match:
         return None
-    where = next((found for found in map(ERROR.match, text.splitlines()) if found), None)
+    where = ERROR.match(text[text.rfind("\n", 0, match.start()) + 1:].split("\n", 1)[0])
     at = f" ({short_path(where.group('file') or where.group('mfile'))}:{where.group('line') or where.group('mline')})" \
         if where else ""
     return Diagnosis("PK602", f"no header {match.group(1)} on the include path{at}", [
@@ -234,14 +236,118 @@ def library_too_new(text: str, context: Context) -> Optional[Diagnosis]:
                               f"C++{wanted.cxx}", fixes)
 
 
+class First(NamedTuple):
+    """The first error of a build. `mine` is the project's own FILE:LINE it comes from, when it is in a header of
+    the system's or a package's: the line that uses a template of it wrongly, or that includes it."""
+    file: str
+    line: str
+    message: str
+    mine: str
+
+
+FILE = r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:]*?)(?::(?P<line>\d+)(?::\d+)?|\((?P<mline>\d+)(?:,\d+)?\)): +"
+# GCC says where a template is used before the error, Clang, clang-cl and MSVC in notes after it
+REQUIRED = re.compile(FILE + r"(?:recursively )?required (?:from|by)\b")
+NOTED = re.compile(FILE + r"note: (?:in .* (?:requested|required) here$|see (?:the first )?reference to )")
+# GCC's list of includes goes from the header to the source, Clang's from the source to the header
+INCLUDED = re.compile(r"^(?P<by> +from|In file included from) (?P<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?P<line>\d+)"
+                      r"(?::\d+)?[,:]$")
+ANOTHER = re.compile(r"\b(?:error|warning)(?: \w+)?: ")
+
+
+def own(path: str, context: Context) -> str:
+    """`path` as the project calls it, "" when it isn't its own: outside it, or in the build folder."""
+    if is_relative(path) and not re.match("[A-Za-z]:", path):
+        return path
+    build = str(context.get("tree") or "build").replace("\\", "/").split("/")[0]
+    for real in (os.path.abspath, os.path.realpath):
+        try:
+            name = os.path.relpath(real(path), real(str(context.get("root") or "."))).replace(os.sep, "/")
+        except (OSError, ValueError):  # another drive
+            continue
+        if name.split("/")[0] not in ("..", build) and not re.match("[A-Za-z]:", name):
+            return name
+    return ""
+
+
+def first_error(text: str, context: Context) -> Optional[First]:
+    # MSBuild has the place of a note on a line of its own, and the project's file behind every message
+    text = re.sub(r"^ +(\S.*\(\d+(?:,\d+)?\)):\n +", r"\1: note: ", text, flags=re.MULTILINE)
+    lines = re.sub(r" \[[^\[\]\n]+\.vcxproj\]$", "", text, flags=re.MULTILINE).splitlines()
+    index, found = next(((index, found) for index, found in enumerate(map(ERROR.match, lines)) if found), (0, None))
+    if found is None:
+        return None
+    file = found.group("file") or found.group("mfile")
+    if ".." in file and os.path.exists(os.path.normpath(file)):
+        file = os.path.normpath(file)
+    error = First(file, found.group("line") or found.group("mline"),
+                  found.group("message") or found.group("mmessage") or "", "")
+    if own(file, context):
+        return error
+    before, stack = [], []
+    for line in reversed(lines[:index]):
+        if ANOTHER.search(line) or ": note: " in line:
+            break
+        before.insert(0, line)
+    after = list(itertools.takewhile(lambda line: not ANOTHER.search(line), lines[index + 1:]))
+    for line in reversed(lines[:index]):  # GCC doesn't repeat it for a second message about the same header
+        include = INCLUDED.match(line)
+        if include:
+            stack.insert(0, include)
+        elif stack:
+            break
+    if not any(include.group("by").startswith(" ") for include in stack):  # Clang's
+        stack.reverse()
+    for place in (*map(REQUIRED.match, before), *map(NOTED.match, after), *stack):
+        name = own(place.group("file"), context) if place else ""
+        if name:
+            return error._replace(mine=f"{name}:{place.groupdict()['line'] or place.groupdict().get('mline')}")
+    return error
+
+
+# Apple writes its headers for its own clang. A GCC gets through most of them, with corrected copies of some that were
+# made when it was built, and those don't fit the other headers of a newer macOS
+APPLE = re.compile(r"/MacOSX[\d.]*\.sdk/(?:usr/include/|System/Library/Frameworks/)(?P<header>.+)")
+GCC = re.compile(r"(?:^|/)(?:gcc|g\+\+)(?:-mp)?-(?P<version>\d+)$")
+
+
+@reader("build", order=66)
+def gcc_and_apple(text: str, context: Context) -> Optional[Diagnosis]:
+    gcc, error = GCC.search(str(context.get("compiler") or "")), first_error(text, context)
+    header = APPLE.search(error.file) if gcc and error else None
+    if not gcc or not error or not header:
+        return None
+    return Diagnosis("PK600", f"GCC {gcc.group('version')} can't compile macOS' own {header.group('header')}"
+                              + (f", which {error.mine} includes" if error.mine else "")
+                              + f": line {error.line}, {error.message}", [
+        fix_run(["pk", "build", "--toolchain=clang"], "Apple's clang, which those headers are made for", rerun=False),
+        fix_hint("or a GCC made for this macOS    (brew install gcc)")])
+
+
+# Visual Studio's C++ library refuses a Clang (or cl.exe) older than itself
+STL = re.compile(r"error STL100[01]: Unexpected compiler version, expected (?P<wanted>[^\n\"']+?) or newer")
+
+
+@reader("build", order=64)
+def older_than_visual_studio(text: str, context: Context) -> Optional[Diagnosis]:
+    found = STL.search(text)
+    if not found:
+        return None
+    fixes = [fix_hint("a newer LLVM    (winget upgrade LLVM.LLVM), or the clang in Visual Studio's installer"),
+             fix_run(["pk", "build", "--toolchain=msvc"], "Visual Studio's own compiler", rerun=False)]
+    return Diagnosis("PK401", f"Visual Studio's C++ library needs {found.group('wanted')} or newer, and this compiler "
+                              "is older", fixes if "Clang" in found.group("wanted") else
+                     [fix_hint("update Visual Studio, so that its compiler and library are of one version")])
+
+
 @reader("build", order=70)
 def compile_error(text: str, context: Context) -> Optional[Diagnosis]:
-    for line in text.splitlines():
-        found = ERROR.match(line)
-        if found:
-            file = found.group("file") or found.group("mfile")
-            number = found.group("line") or found.group("mline")
-            message = found.group("message") or found.group("mmessage")
-            hint = f"start at {os.path.basename(file)} line {number}; later errors often follow from the first"
-            return Diagnosis("PK600", f"{short_path(file)}:{number}: {message}", [fix_hint(hint)])
-    return None
+    error = first_error(text, context)
+    if error is None:
+        return None
+    place, why = f"{short_path(error.file)}:{error.line}", error.message
+    if error.mine:
+        place, why = error.mine, f"{why}, in {place}"
+    file, _, line = place.rpartition(":")
+    return Diagnosis("PK600", f"{place}: {why}", [
+        fix_hint(f"start at {os.path.basename(file)} line {line}; later errors often follow from the first")])

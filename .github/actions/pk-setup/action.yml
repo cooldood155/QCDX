@@ -121,7 +121,9 @@ runs:
       run: python -m pip install --disable-pip-version-check "conan==${{ inputs.conan-version }}"
 
     # Linux builds with GCC 14 (Ubuntu 24.04's default is 13, which the cross
-    # targets keep testing). apt should only run when something is missing.
+    # targets keep testing). apt should only run when something is missing. Its
+    # update fails when one of the runner's extra sources does (Microsoft's), and
+    # Ubuntu's own are all it takes here.
     - name: Install Linux packages
       if: inputs.kit-only != 'true' && (runner.os == 'Linux')
       shell: bash
@@ -140,7 +142,7 @@ runs:
           cross-x86_64-linux-gnu)  command -v x86_64-linux-gnu-gcc  >/dev/null || packages+=(g++-x86-64-linux-gnu) ;;
         esac
         if [ ${#packages[@]} -gt 0 ]; then
-          sudo apt-get update -qq
+          sudo apt-get update -qq || true
           sudo apt-get install -y -qq --no-install-recommends "${packages[@]}"
         fi
         if [ "$TARGET" = cross-x86_64-mingw-w64 ]; then
