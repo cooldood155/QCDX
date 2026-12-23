@@ -86,12 +86,13 @@ with the log is welcome.
 
 ## On GitHub
 
-`.github/workflows/stress.yml` runs it on Ubuntu, macOS and Windows (from
-PowerShell, cmd, Git Bash and MSYS2) and in containers of other distributions.
-It starts by hand (Actions, stress, Run workflow) and once a week, never on a
-pull request: it is there to notice what a new CMake, compiler, shell or Python
-changes. When GitHub has no machine for one of its jobs (macOS, mostly),
-`retry.yml` runs that job again until there is one.
+`.github/workflows/stress.yml` runs it on Ubuntu, macOS 15 and 26 and Windows
+(from PowerShell, cmd, Git Bash and MSYS2) and in containers of other
+distributions. It starts by hand (Actions, stress, Run workflow) and once a
+week, never on a pull request: it is there to notice what a new CMake, compiler,
+shell or Python changes. When GitHub has no machine for one of its jobs (an
+arm64 Mac, mostly), `retry.yml` runs that job again until there is one, every
+second time on the other kind of Mac.
 
 ## Adding a case
 

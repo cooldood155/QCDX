@@ -27,7 +27,7 @@ import time
 from typing import Dict, List, NamedTuple, Optional
 
 from . import readers, tools
-from .common import C, flush, out, shown, child_env
+from .common import C, child_env, ctrl_break, flush, out, shown
 
 LOG_DIR = "build/pk-logs"
 
@@ -58,6 +58,7 @@ class Runner:
             result.setdefault("CLICOLOR_FORCE", "1")  # keep colors through the pipe
         return result
 
+    @ctrl_break()
     def run(self, argv: List[str], heading: str, tool: str, log: str, cwd: Optional[str] = None,
             env: Optional[Dict[str, str]] = None) -> Result:
         """Runs one step: `heading` is its line, `tool` picks what the quiet
@@ -118,6 +119,8 @@ class Runner:
                         self.draw(header, activity)
                         last_draw = time.monotonic()
             status = process.returncode
+            if status == 0xC000013A:  # Windows: Ctrl+C ended it, and comes to pk only now
+                raise KeyboardInterrupt
         except KeyboardInterrupt:
             self.clear()
             process.wait()

@@ -162,11 +162,17 @@ libraries and import libraries from one cannot be linked by the other!
 | `cross-x86_64-mingw-w64`          | `ubuntu-24.04`                |
 | `cross-aarch64-mingw-llvm-w64`    | `ubuntu-24.04`                |
 
-GitHub can have no Mac free for hours. A job that finds none in 15 minutes
-ends with `The job was not acquired by Runner of type hosted`. Your project has
-nothing to do with it: *Re-run failed jobs* asks for a Mac again. When you don't
-need macOS checked on every push, take the `macos-armv8` line out of
-`verify.yml`.
+GitHub often has no arm64 Mac free, at times for hours. A job that finds none in
+15 minutes ends with `The job was not acquired by Runner of type hosted`. Your
+project has nothing to do with it: *Re-run failed jobs* asks for a Mac again. An
+Intel Mac is nearly always there. To test on that one instead, put this in the
+place of the `macos-armv8` line in `verify.yml`:
+
+```yaml
+          - { target: macos-x86_64,                 os: macos-15-intel }
+```
+
+When you don't need macOS checked on every push, take the line out.
 
 ### Releases (`release.py`)
 

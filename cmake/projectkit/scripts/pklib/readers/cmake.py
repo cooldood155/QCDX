@@ -259,6 +259,17 @@ def no_network(text: str, context: Context) -> Optional[Diagnosis]:
     return Diagnosis("PK402", why, fixes, docs=("kit:PK_DEP.md#behind-a-proxy-offline-or-with-a-mirror",))
 
 
+# CMake deletes its own files in a tree that has no cache yet, also those of another CMake in there
+@reader("configure", order=45)
+def two_at_once(text: str, context: Context) -> Optional[Diagnosis]:
+    if "CMake Error: This should not have happened." not in text:
+        return None
+    return Diagnosis("PK500", "another CMake configured this build tree at the same time: that of an IDE, or of a "
+                              "build that was stopped a moment ago", [
+        fix_run(["pk", "build"], "again, once the other one is done"),
+        fix_run(["pk", "configure", "--reset"], "when that doesn't help")])
+
+
 @reader("configure", order=50)
 @reader("build", order=10)
 def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:

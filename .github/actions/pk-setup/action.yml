@@ -151,8 +151,10 @@ runs:
         echo "CXX=g++-14" >> "$GITHUB_ENV"
 
     # No auto update: it can take longer than everything else in this action.
+    # Not on an Intel Mac: Homebrew has no packages for those any more and would
+    # build ccache, CMake and the rest from source.
     - name: Install ccache
-      if: inputs.kit-only != 'true' && (runner.os == 'macOS' && inputs.compiler-cache == 'true')
+      if: inputs.kit-only != 'true' && (runner.os == 'macOS' && runner.arch == 'ARM64' && inputs.compiler-cache == 'true')
       shell: bash
       env:
         HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -330,6 +332,7 @@ runs:
       env:
         DIR_VALUE: ${{ runner.temp }}/ccache
       run: |
+        mkdir -p "$DIR_VALUE"
         echo "CCACHE_DIR=$DIR_VALUE" >> "$GITHUB_ENV"
         echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
 

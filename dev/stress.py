@@ -399,6 +399,8 @@ def path_case(folder: str) -> Callable[[Box], None]:
             box.pk("build", cwd=moved, ok=False)
             return
         project = box.new(cwd=parent)
+        if WINDOWS and "this ninja only knows" in box.pk("configure", cwd=project, ok=None).out:
+            raise Skip("this ninja only knows the letters of Windows' code page, and pk says so")
         box.cycle(project)
         box.pk("stage", cwd=project)
         box.pk("full-clean", "--yes", cwd=project)
@@ -1774,8 +1776,9 @@ MISTAKES = (
 
 
 def make_mistakes(box: Box, project: Path, flags: Sequence[str] = (), env: Optional[Dict[str, str]] = None,
-                  fine: Sequence[str] = ()) -> None:
-    """Every mistake on its own: pk names it, and builds again once it is gone. `fine`: what this linker takes."""
+                  fine: Sequence[str] = (), pause: float = 0) -> None:
+    """Every mistake on its own: pk names it, and builds again once it is gone. `fine`: what this linker takes.
+    `pause`: seconds until the next change, for a tool that doesn't see one right after a build."""
     write(project / "apps" / "rocket" / "twin.cpp", "int twice() { return 2; }\n")
     first = box.pk("build", *flags, cwd=project, env=env, ok=None)
     if "error[PK501]" in first.out and "Windows SDK" in first.out:
@@ -1784,12 +1787,14 @@ def make_mistakes(box: Box, project: Path, flags: Sequence[str] = (), env: Optio
         raise Skip("this compiler doesn't know that linker, and pk says so")
     if first.code:
         raise Fail(first_error(first.out))
+    time.sleep(pause)
     wrong = []
     for what, name, text, code, words in (one for one in MISTAKES if one[0] not in fine):
         path = project.joinpath(*name.split("/"))
         good = read(path) if path.exists() else None
         write(path, text[1:] + "\n" if text.startswith("=") else (good or "") + f"\n{text}\n")
         done = box.pk("build", *flags, cwd=project, env=env, ok=None)
+        time.sleep(pause)
         # what pk itself says, not the output of the tool above it
         said = done.out[done.out.rfind("error[PK"):].replace("\\", "/")
         said = re.sub(r"\n {8}(?=\S)", " ", said)
@@ -1806,11 +1811,11 @@ def make_mistakes(box: Box, project: Path, flags: Sequence[str] = (), env: Optio
 
 
 def mistakes_case(changes: Dict[str, str], *programs: str, new: Sequence[str] = (), flags: Sequence[str] = (),
-                  fine: Sequence[str] = ()) -> Callable[[Box], None]:
+                  fine: Sequence[str] = (), pause: float = 0) -> Callable[[Box], None]:
     def run(box: Box) -> None:
         for name in programs:
             needs(*name.split("|"))
-        make_mistakes(box, box.new("rocket", "--omit=tests,tools", *new), flags, dict(box.env, **changes), fine)
+        make_mistakes(box, box.new("rocket", "--omit=tests,tools", *new), flags, dict(box.env, **changes), fine, pause)
     return run
 
 
@@ -1819,7 +1824,8 @@ add("mistakes", "with clang", mistakes_case({}, "clang", "clang++", flags=["--to
 add("mistakes", "with the lld linker", mistakes_case({"LDFLAGS": "-fuse-ld=lld"}, "ld.lld", "g++"))
 add("mistakes", "with the mold linker", mistakes_case({"LDFLAGS": "-fuse-ld=mold"}, "mold", "g++",
                                                       fine=("a function defined twice", "two main()")))
-add("mistakes", "with make", mistakes_case({}, "make|gmake", new=["--generator=Unix Makefiles"]))
+add("mistakes", "with make", mistakes_case({}, "make|gmake", new=["--generator=Unix Makefiles"],
+                                           pause=1.1))  # macOS' and Windows' only look at whole seconds
 add("mistakes", "with Ninja Multi-Config", mistakes_case({}, "ninja", new=["--generator=Ninja Multi-Config"]))
 
 
@@ -1878,6 +1884,8 @@ def shell_case(name: str) -> Callable[[Box], None]:
         found = shutil.which(needs(name)) or ""
         if WINDOWS and name in ("bash", "sh") and "system32" in found.lower():
             raise Skip("it is WSL's")
+        if not WINDOWS and name == "powershell":
+            raise Skip("it is pwsh")
         shell = SHELLS[name]
         project = box.copy(at="it's a $folder")
         inside = project / "src" / "rocket"
@@ -1890,7 +1898,7 @@ def shell_case(name: str) -> Callable[[Box], None]:
         script = box.dir / {"powershell": "pk.ps1", "nu": "pk.nu", "fish": "pk.fish"}.get(shell.kind, "pk.sh")
         text = box.pk("shell-init", shell.kind, cwd=project).out
         script.write_bytes(encoded(text, "utf-8-sig") if name == "powershell" else text.encode("utf-8"))
-        load = f"source '{script}'; " if shell.kind == "nu" else f". '{script}'; "
+        load = f"source '{script}'; " if shell.kind == "nu" else f". '{script.as_posix()}'; "  # dash wants slashes
         if "rocket" not in said(load + "pk list", inside, shell.plain):
             raise Fail(f"pk in {name}, in a project: {last_line(box.log[-1])}")
         for outside in (box.dir, Path(box.dir.anchor)):
@@ -1913,13 +1921,14 @@ def shell_case(name: str) -> Callable[[Box], None]:
         if not WINDOWS and "\npiped words" not in said(load + f"{words} | pk read", box.dir, shell.plain, ahead):
             raise Fail(f"pk in {name} got nothing of what was piped into it: {last_line(box.log[-1])}")
 
-        if shell.kind == "powershell" and WINDOWS:
-            return  # its profile is the user's own, wherever HOME points
+        if WINDOWS and (shell.kind == "powershell" or name == "dash"):
+            return  # its profile is the user's own, wherever HOME points; dash can't read MSYS2's, which is bash's
         asks = {key: value for key, value in box.env.items() if key not in ("XDG_CONFIG_HOME", "ZDOTDIR")}
         box.pk("shell-init", shell.kind, "--install", cwd=project, env=asks)
         if "already" not in box.pk("shell-init", shell.kind, "--install", cwd=project, env=asks).out:
             raise Fail("installing it twice added it twice")
-        if "rocket" not in said("pk list", inside, shell.started):
+        # MSYS2's profile goes home without that variable
+        if "rocket" not in said("pk list", inside, shell.started, dict(env, CHERE_INVOKING="1")):
             raise Fail(f"a new {name} has no pk: {last_line(box.log[-1])}")
     return run
 

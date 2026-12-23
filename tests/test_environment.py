@@ -4,6 +4,7 @@ and the launchers): encodings, homes, git's hooks, odd folders, old Pythons."""
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -34,6 +35,38 @@ def test_child_env(monkeypatch):
     env = common.child_env()
     assert "GIT_DIR" not in env and env["GIT_AUTHOR_NAME"] == "Zoe" and env["LANGUAGE"] == "en"
     assert os.environ["LANGUAGE"] == "de"  # your own program still gets yours
+
+
+# Ctrl+Break is a Ctrl+C: pk waits for the tool it runs, here one that takes its time, and ends with 130
+@pytest.mark.skipif(os.name != "nt", reason="a key of Windows")
+def test_ctrl_break(tmp_path):
+    tool = ("import signal, time; signal.signal(signal.SIGBREAK, signal.SIG_IGN); print(6 * 7, flush=True); "
+            "time.sleep(2); open('done', 'w').close()")
+    code = ("import sys\nsys.path.insert(0, sys.argv[1])\nfrom pklib import common, steps\n"
+            "run = lambda argv, root: steps.Runner(root, True, False).run(argv, 'a step', 'a tool', 'step').status\n"
+            "sys.exit(common.entry(run, [sys.executable, '-c', sys.argv[2]], '.'))\n")
+    process = subprocess.Popen([sys.executable, "-c", code, str(ROOT / "cmake" / "projectkit" / "scripts"), tool],
+                               cwd=str(tmp_path), stdout=subprocess.PIPE,
+                               creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    while process.stdout.readline().strip() != b"42":
+        assert process.poll() is None
+    try:
+        process.send_signal(signal.CTRL_BREAK_EVENT)
+    except OSError:
+        process.kill()
+        pytest.skip("no console to press it in")
+    process.communicate(timeout=30)
+    assert process.returncode == 130 and (tmp_path / "done").exists()
+
+
+# MinGW's ld reads a path in the locale's encoding, and Windows gives it one in its code page
+def test_child_env_on_windows(monkeypatch):
+    monkeypatch.setattr(common.os, "name", "nt")
+    monkeypatch.setattr(common, "spare_home", lambda: "")
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    env = common.child_env()
+    assert "LC_ALL" not in env and (env["LANG"], env["LC_CTYPE"]) == ("de_DE.UTF-8", "C")
+    assert os.environ["LC_ALL"] == "de_DE.UTF-8"
 
 
 # A home that can't be written: the tools get a spare one, with your git identity

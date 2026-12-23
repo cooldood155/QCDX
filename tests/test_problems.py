@@ -615,6 +615,28 @@ def test_samurai():
                                                            "src/x.cpp:3:1: error: 'y' does not name a type"]
 
 
+# Two CMakes in a new build tree delete each other's files
+def test_two_cmakes_at_once():
+    said = ("CMake Error: This should not have happened. If you see this message, you are probably using a broken "
+            "CMakeLists.txt file or a problematic release of CMake\n\nCMake Error at /usr/share/cmake/Modules/Internal/"
+            "CheckSourceCompiles.cmake:84 (try_compile):\n  Failed to configure test project build system.\n"
+            "Call Stack (most recent call first):\n  CMakeLists.txt:23 (pk_project_setup)\n")
+    code, why, *_ = P.diagnose("configure", "cmake", said)
+    assert code == "PK500" and "another CMake" in why, why
+
+
+# A ninja that doesn't work in UTF-8 (WinLibs') can't go to a folder with letters Windows' code page doesn't have
+@pytest.mark.parametrize("step, said", [
+    ("configure", "CMake Error:\n  Running\n\n   'C:/w/ninja.exe' '-C' 'C:/\u65e5\u672c/b' '-t' 'recompact'\n\n"
+                  "  failed with:\n\n   ninja: fatal: chdir to 'C:/??/b' - Invalid argument\n"),
+    ("build", "ninja: Entering directory `C:/??/b'\nninja: fatal: chdir to 'C:/??/b' - Invalid argument\n"),
+])
+def test_a_ninja_without_utf8(step, said):
+    code, why, fixes, *_ = P.diagnose(step, "ninja", said)
+    assert code == "PK214" and "this ninja only knows" in why and "pip install ninja" in str(fixes[0]), why
+    assert P.diagnose(step, "ninja", said.replace("??", "gone"))[0] != "PK214"
+
+
 # An option the compiler doesn't have, or a macro defined twice: no file and line, and no 'pk build -v' either
 @pytest.mark.parametrize("said, why", [
     ("cc1plus: error: '-Wno-error=nonsense': no option '-Wnonsense'\n", "'-Wno-error=nonsense': no option"),

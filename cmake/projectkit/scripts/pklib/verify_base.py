@@ -404,7 +404,8 @@ class Verify:
     def check_pkg_config(self, folder: str) -> None:
         if not have("pkg-config"):
             self.skip("pkg-config not installed")
-        elif capture(["pkg-config", "--version"])[0] != 0:  # Strawberry Perl's in Git Bash, which has another perl
+        # Strawberry Perl's in Git Bash, whose own perl can't find it: 0, and no version
+        elif not re.match(r"\s*\d", capture(["pkg-config", "--version"])[1]):
             self.skip(f"pkg-config doesn't run here ({tools.find('pkg-config')})")
         else:
             self.attempt(f"pkg-config reads {self.package}.pc", lambda: self.pkg_config_reads(folder))
