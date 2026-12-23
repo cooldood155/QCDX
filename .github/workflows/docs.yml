@@ -1,9 +1,9 @@
 name: docs
 
 # Checks for changes ci.yml skips: every link and file a doc names exists,
-# CHANGELOG.md is compliant with VERSION, the README still renders on PyPI
-# (twine check), and the issue forms are valid YAML. One runner, about a
-# minute, instead of the whole ci.yml matrix.
+# CHANGELOG.md is compliant with VERSION, the workflows fit each other, the
+# README still renders on PyPI (twine check), and the issue forms are valid
+# YAML. One runner, about a minute, instead of the whole ci.yml matrix.
 on:
   push:
     branches: [main]
@@ -11,20 +11,22 @@ on:
       - '**.md'
       - 'LICENSE'
       - '.github/ISSUE_TEMPLATE/**'
-      - '.github/workflows/docs.yml'
+      - '.github/workflows/**'
       - 'tests/conftest.py'
       - 'tests/test_docs.py'
       - 'tests/test_changelog.py'
+      - 'tests/test_workflows.py'
   pull_request:
     branches: [main]
     paths:
       - '**.md'
       - 'LICENSE'
       - '.github/ISSUE_TEMPLATE/**'
-      - '.github/workflows/docs.yml'
+      - '.github/workflows/**'
       - 'tests/conftest.py'
       - 'tests/test_docs.py'
       - 'tests/test_changelog.py'
+      - 'tests/test_workflows.py'
   workflow_dispatch:
 
 permissions:
@@ -47,8 +49,8 @@ jobs:
           python-version: '3.13'
       - run: python -m pip install --disable-pip-version-check pytest build twine pyyaml
 
-      - name: Links, named files and the changelog
-        run: python -m pytest -q tests/test_docs.py tests/test_changelog.py
+      - name: Links, named files, the changelog and the workflows
+        run: python -m pytest -q tests/test_docs.py tests/test_changelog.py tests/test_workflows.py
 
       - name: README renders on PyPI
         run: |

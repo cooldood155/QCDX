@@ -40,6 +40,18 @@ set(PK_XREPO_CMAKE_COMMIT e9577778eea020a59a9ececca04958ef905199cc)
 function(_pk_json_quote OUT_VAR value)
   string(REPLACE "\\" "\\\\" value "${value}")
   string(REPLACE "\"" "\\\"" value "${value}")
+  # JSON has no tab or other control character in a string, and a CMake with a
+  # newer jsoncpp (Arch's, openSUSE's) refuses one: a folder can be called that
+  string(ASCII 1 first)
+  string(ASCII 31 last)
+  if(value MATCHES "[${first}-${last}]")
+    foreach(code RANGE 1 31)
+      string(ASCII ${code} character)
+      math(EXPR hex "${code} + 256" OUTPUT_FORMAT HEXADECIMAL)
+      string(REPLACE "0x1" "\\u00" hex "${hex}")
+      string(REPLACE "${character}" "${hex}" value "${value}")
+    endforeach()
+  endif()
   set(${OUT_VAR} "\"${value}\"" PARENT_SCOPE)
 endfunction()
 
@@ -336,7 +348,8 @@ endfunction()
 # once it was filled completely. OVERRIDE_FIND_PACKAGE makes the
 # find_package() after it find these targets; SYSTEM keeps the package's own
 # headers out of the project's warnings, EXCLUDE_FROM_ALL builds only what
-# the project links.
+# the project links. They come first: CMake 3.25.1 (Debian 12) takes a SYSTEM
+# after the source for one more value of what is before it.
 function(_pk_deps_fetch name pkg)
   pk_get_state(DEPS_${name}_FETCH_GIT git)
   pk_get_state(DEPS_${name}_FETCH_TAG tag)
@@ -346,15 +359,16 @@ function(_pk_deps_fetch name pkg)
 
   string(TOLOWER "${pkg}" content)
   include(FetchContent)
+  set(source SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
   if(NOT git STREQUAL "")
-    set(source GIT_REPOSITORY "${git}" GIT_TAG "${tag}" GIT_SHALLOW TRUE GIT_PROGRESS FALSE
+    list(APPEND source GIT_REPOSITORY "${git}" GIT_TAG "${tag}" GIT_SHALLOW TRUE GIT_PROGRESS FALSE
       GIT_CONFIG advice.detachedHead=false)
   else()
-    set(source URL "${url}" URL_HASH "SHA256=${sha256}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    list(APPEND source URL "${url}" URL_HASH "SHA256=${sha256}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   endif()
   _pk_fetch_cache(cache_root)
   if(cache_root STREQUAL "")
-    FetchContent_Declare(${content} ${source} SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+    FetchContent_Declare(${content} ${source})
     FetchContent_MakeAvailable(${content})
   else()
     if(NOT git STREQUAL "")
@@ -369,10 +383,10 @@ function(_pk_deps_fetch name pkg)
     string(TOUPPER "${content}" content_upper)
     if(EXISTS "${cache}/.pk-fetched")
       set(FETCHCONTENT_SOURCE_DIR_${content_upper} "${cache}")
-      FetchContent_Declare(${content} ${source} SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+      FetchContent_Declare(${content} ${source})
     else()
       file(REMOVE_RECURSE "${cache}")
-      FetchContent_Declare(${content} ${source} SOURCE_DIR "${cache}" SYSTEM EXCLUDE_FROM_ALL OVERRIDE_FIND_PACKAGE)
+      FetchContent_Declare(${content} ${source} SOURCE_DIR "${cache}")
     endif()
     FetchContent_MakeAvailable(${content})
     file(TOUCH "${cache}/.pk-fetched")

@@ -251,6 +251,10 @@ pk_project_setup(CXX_STANDARD 23 C_STANDARD 23 LIBRARY_TYPE STATIC)
 - **Read by:** `pk_add_warnings_target` (`-Werror` / `/WX` on
   `<project>::warnings`), `pk_setup_static_analysis` (clang-tidy
   `--warnings-as-errors=*`, cppcheck `--error-exitcode=1`).
+- **Not errors, with GCC:** the warnings its optimizer guesses at
+  (`maybe-uninitialized`, `null-dereference`, `array-bounds`,
+  `stringop-overflow`, and from GCC 13 on `dangling-reference`). They are
+  still printed.
 - **Set by:** `pk --werror`, CI.
 
 ### `<PREFIX>_LIBRARY_TYPE`
@@ -297,8 +301,8 @@ creator links through the default links (unless `NO_DEFAULT_LINKS`).
 | Variable                    | Kind         | Default | What it does |
 |-----------------------------|--------------|---------|--------------|
 | `<PREFIX>_SANITIZE`         | cache STRING | empty   | Comma list of `address`, `undefined`, `thread`, `leak`, `memory`. `-fsanitize=<list> -fno-omit-frame-pointer -g` (GNU-like) or `/fsanitize=address /Zi /Oy-` (MSVC: address only). `thread` can't combine with address/leak/memory. Checked with a test compile; MinGW GCC has no sanitizer runtimes and stops with a hint. Also turns off `_FORTIFY_SOURCE`/`_SECURE_SCL` from hardening. Set by `pk sanitize`, `--sanitize`. |
-| `<PREFIX>_HARDENING`        | cache BOOL   | ON      | GNU-like: `-fstack-protector-strong`, `-fstack-clash-protection`, `-fcf-protection=full`, `-ftrivial-auto-var-init=zero`, `_GLIBCXX_ASSERTIONS`, linker `-z relro/now/noexecstack`; `_FORTIFY_SOURCE=3` outside Debug. MSVC: `/GS /guard:cf /NXCOMPAT /DYNAMICBASE /initall /HIGHENTROPYVA`, `_SECURE_SCL=1` outside Debug. Each flag is probed first (the `*_has_*` cache entries, Part 2). On MinGW the three `-z` checks fail, which is the "Failed" you see in the configure log. |
-| `<PREFIX>_COVERAGE`         | cache BOOL   | OFF     | `--coverage -g -O0` (GNU-like) or `/Zi /Od` + `/DEBUG` (MSVC). `pk --coverage`. |
+| `<PREFIX>_HARDENING`        | cache BOOL   | ON      | GNU-like: `-fstack-protector-strong`, `-fstack-clash-protection`, `-fcf-protection=full`, `-ftrivial-auto-var-init=zero`, `_GLIBCXX_ASSERTIONS`, linker `-z relro/now/noexecstack`; `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` outside Debug (2 with a GCC before 12; Alpine's and Gentoo's GCC define it already). MSVC: `/GS /guard:cf /NXCOMPAT /DYNAMICBASE /initall /HIGHENTROPYVA`, `_SECURE_SCL=1` outside Debug. Each flag is probed first (the `*_has_*` cache entries, Part 2). On MinGW the three `-z` checks fail, which is the "Failed" you see in the configure log. |
+| `<PREFIX>_COVERAGE`         | cache BOOL   | OFF     | `--coverage -g -O0` (GNU-like) or `/Zi /Od` + `/DEBUG` (MSVC). Also turns off `_FORTIFY_SOURCE`/`_SECURE_SCL` from hardening, which need an optimized build. `pk --coverage`. |
 | `<PREFIX>_REPRODUCIBLE`     | cache BOOL   | OFF     | Maps `PROJECT_SOURCE_DIR` to `.` (`-ffile-prefix-map`, `/pathmap`), `-fno-ident`, `/experimental:deterministic`, `/PDBALTPATH:%_PDB%`. |
 | `<PREFIX>_LTO`              | cache BOOL   | OFF     | Checks IPO support, then sets `CMAKE_INTERPROCEDURAL_OPTIMIZATION` TRUE in the top-level scope (so every target below gets it). Stops configure if unsupported. `pk --lto`. |
 | `<PREFIX>_CCACHE`           | cache BOOL   | ON      | Looks for `ccache` or `sccache` and sets `CMAKE_C_COMPILER_LAUNCHER`/`CMAKE_CXX_COMPILER_LAUNCHER` to it, unless you already set a launcher or it can't compile here, which the configure says. Turn off with `CCACHE_DISABLE=1` in the environment for one build (ccache's own switch), or `-O CCACHE=OFF` for the tree. |
@@ -816,14 +820,12 @@ for the macros) variables listed above.
    also written and never read.
 2. **`PK_PACKAGE_DEPENDENCIES`** is set for `PackageConfig.cmake.in` but the
    template doesn't use it.
-4. **`<PREFIX>_BUILD_TYPE`** (the template's `OUT_BUILD_TYPE`) is set and never
+3. **`<PREFIX>_BUILD_TYPE`** (the template's `OUT_BUILD_TYPE`) is set and never
    read, and `CONAN_BUILD_DIR` is cached but never read by the kit.
-5. **`PK_DEPS_MANIFEST`** only changes the CMake side; Conan keeps reading
+4. **`PK_DEPS_MANIFEST`** only changes the CMake side; Conan keeps reading
    `deps.json`. It is also undocumented.
-6. **`<PREFIX>_CXX_STANDARD`** looks like the switch for the C++ standard, but
+5. **`<PREFIX>_CXX_STANDARD`** looks like the switch for the C++ standard, but
    in a pk project the Conan profile's `compiler.cppstd` always overrides it.
-7. **`<PREFIX>_REDUCE_SIZE`'s description** says "and unroll loops"; it does no
-   loop unrolling (and has the typo "unecessary").
-8. **The setup macros leave about thirty `_pk_*`/`_PK_*` variables** in the
+6. **The setup macros leave about thirty `_pk_*`/`_PK_*` variables** in the
    top-level scope. Harmless today, but functions (or a final `unset`) would
    keep the scope clean.

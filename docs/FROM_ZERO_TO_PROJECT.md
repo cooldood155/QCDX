@@ -617,6 +617,7 @@ infrastructure in `.pk/`): [`TREE.md`](../cmake/projectkit/docs/TREE.md).
 | `CMake can't build in a folder with ';' in its path` (PK904 from `pk new`, PK214 in a project) | CMake or Ninja reads the sign as something else. Move the project; spaces, accents and brackets are fine. |
 | `rocket.exe is still running` (PK608) | Windows doesn't replace a program that runs. Close it; without a window it is in the Task Manager. |
 | `had no memory left for the compiler` (PK607) | Too many compilers at once for this machine: `pk fix` takes half, `pk build -j1` one. |
+| `the compiler crashed` (PK609) | A bug in the compiler, or the machine's memory. `pk fix` tries with one job; the same crash again needs another version of it (`pk build --toolchain=NAME`). |
 | `Smart App Control ... blocks a program` (PK216) | Windows 11 blocks new programs nobody has signed, the ones you build too: `pk explain PK216`. |
 | `files ... were dated in the future` | A zip from another time zone, or a clock that was ahead. pk has fixed it. |
 | `A build type must be specified` | Configured with plain `cmake`, without a preset. Use `pk build`, or `cmake --preset native-debug`. |

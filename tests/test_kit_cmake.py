@@ -1,5 +1,6 @@
 """The kit's creators, called directly from a small C-only project."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -163,6 +164,46 @@ def test_private_includes(tmp_path, include):
     built = subprocess.run(["cmake", "--build", str(build), "--target", "probe_tests"],
                            capture_output=True, text=True)
     assert built.returncode == 0, built.stdout + built.stderr
+
+
+# JSON has no tab in a string (a folder can have one), and a CMake with a newer jsoncpp, Arch's say, refuses it
+def test_json_quotes(tmp_path):
+    out = tmp_path / "out.json"
+    (tmp_path / "quote.cmake").write_text(f'include("{KIT}/Dependencies.cmake")\n'
+                                          '_pk_json_quote(quoted "/a\\tb/c\\\\d \\"e\\"")\n'
+                                          f'file(WRITE "{out.as_posix()}" "${{quoted}}")\n', encoding="utf-8")
+    subprocess.run(["cmake", "-P", str(tmp_path / "quote.cmake")], check=True)
+    assert json.loads(read(out)) == '/a\tb/c\\d "e"'
+
+
+# Flags of the kit's own that made --werror fail. A GCC without a warning refuses its -Wno-error= (this one came
+# with 13), Alpine's and Gentoo's define _FORTIFY_SOURCE by themselves, and glibc warns about it at coverage's -O0
+# and about a 3 that GCC 11 can't do
+@pytest.mark.parametrize("version, coverage", [("11.4", "OFF"), ("12.2", "OFF"), ("13", "OFF"), ("13", "ON")])
+def test_werror_flags(tmp_path, version, coverage):
+    (tmp_path / "apps" / "plain").mkdir(parents=True)
+    (tmp_path / "apps" / "plain" / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    (tmp_path / "CMakeLists.txt").write_text(
+        HEADER.replace("LANGUAGES C)", f"LANGUAGES CXX)\nset(CMAKE_CXX_COMPILER_VERSION {version})")
+        .replace("C_STANDARD 11", "CXX_STANDARD 17")
+        + "pk_create_app(NAME plain SOURCE_DIR apps/plain NO_APP_PATHS)\n"
+          'message(STATUS "compiler: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_FRONTEND_VARIANT}")\n',
+        encoding="utf-8")
+    result = subprocess.run(["cmake", "-S", str(tmp_path), "-B", str(tmp_path / "build"), "-G", "Ninja",
+                             "-DCMAKE_BUILD_TYPE=MinSizeRel", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                             "-DKITPROBE_WERROR=ON", f"-DKITPROBE_COVERAGE={coverage}"], capture_output=True, text=True)
+    out = result.stdout + result.stderr
+    if "compiler: MSVC" in out or (result.returncode and "CMAKE_CXX_COMPILER" in out):
+        pytest.skip("no GCC or Clang")
+    assert result.returncode == 0, out
+    flags = json.loads(read(tmp_path / "build" / "compile_commands.json"))[0]["command"]
+    gcc = "compiler: GNU" in out
+    assert "-Werror" in flags
+    assert ("-Wno-error=dangling-reference" in flags) == (gcc and version == "13"), flags
+    if coverage == "ON":
+        assert "_FORTIFY_SOURCE" not in flags, flags
+    else:
+        assert f"-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE={2 if gcc and version == '11.4' else 3}" in flags, flags
 
 
 # A PRIVATE_INCLUDES path that doesn't exist stops the configure and says where it looked

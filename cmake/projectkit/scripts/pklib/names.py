@@ -32,6 +32,8 @@ LINK_KEYWORDS = {"debug", "optimized", "general"}
 IGNORED_FOLDERS = {"build", "stage", "release"}
 # Targets the kit makes next to the project's own: <name>::options ...
 KIT_TARGETS = {"options", "warnings", "codegen"}
+# libNAME.so of the C library itself: musl's loader (Alpine) never opens another one of that name
+C_LIBRARIES = {"dl", "pthread", "rt", "util", "xnet"}
 RESERVED_WINDOWS = {"con", "prn", "aux", "nul"} | {f"com{n}" for n in range(10)} | {f"lpt{n}" for n in range(10)}
 KIT_CODE = (".cmake", ".in", ".sh", ".py", ".conf")
 # Modules that list the names of other programs and systems, which no project's files use.
@@ -197,6 +199,8 @@ def problem(name: str) -> str:
         return f"'{name}' is a folder git ignores (.gitignore), so src/{name}/ would never be committed"
     if name in KIT_TARGETS:
         return f"'{name}' is a target the kit makes itself (NAME::{name})"
+    if name in C_LIBRARIES:
+        return f"'{name}' is a library of the C library's own (-l{name}), so programs would not find yours"
     if in_c_library(name):
         return f"'{name}' is a name of the C library, which a C++ namespace can't have too"
     return ""

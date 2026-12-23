@@ -51,7 +51,10 @@ function(pk_compiler_cache_works PROGRAM OUT_VAR)
     else()
       set(source check.c)
     endif()
-    file(WRITE "${dir}/${source}" "int pk_check(void) { return 0; }\n")
+    # Never the same file twice: one the cache has already is only read from it,
+    # and a cache nobody may write (another user's) would pass
+    string(RANDOM LENGTH 12 unique)
+    file(WRITE "${dir}/${source}" "int pk_check_${unique}(void) { return 0; }\n")
     pk_frontend_variant(${lang} variant)
     if(variant STREQUAL "MSVC")
       set(args /nologo /c ${source} /Focheck.obj)
@@ -89,7 +92,7 @@ macro(pk_add_options_target)
   option(${PK_PREFIX}_REPRODUCIBLE "Strip build paths out of binaries" OFF)
   option(${PK_PREFIX}_LTO "Enable interprocedural optimization" OFF)
   option(${PK_PREFIX}_CCACHE "Use ccache or sccache when one is installed" ON)
-  option(${PK_PREFIX}_REDUCE_SIZE "Strip dead code and unroll loops" ON)
+  option(${PK_PREFIX}_REDUCE_SIZE "Strip dead code" ON)
 
   add_library(${_pk_target} INTERFACE)
   add_library(${PROJECT_NAME}::options ALIAS ${_pk_target})
@@ -225,11 +228,21 @@ macro(pk_add_options_target)
       pk_try_link_option(${_pk_target} "${_pk_compiler}" /HIGHENTROPYVA)
     endif()
 
-    if(NOT ${PK_PREFIX}_SANITIZE)
+    # Both need an optimized build, which coverage (-O0) isn't. Whatever warns
+    # stops --werror: a second definition where the GCC has one of its own
+    # (Alpine, Gentoo), and level 3 with a GCC before 12, which only has 2.
+    if(NOT ${PK_PREFIX}_SANITIZE AND NOT ${PK_PREFIX}_COVERAGE)
+      set(_pk_fortify 3)
+      if(CMAKE_${_pk_main_lang}_COMPILER_ID STREQUAL "GNU"
+          AND CMAKE_${_pk_main_lang}_COMPILER_VERSION VERSION_LESS 12)
+        set(_pk_fortify 2)
+      endif()
       set(_pk_release "$<NOT:$<CONFIG:Debug>>")
       set(_pk_msvc_cxx "$<COMPILE_LANG_AND_ID:CXX,${_pk_msvc_cxx_ids}>")
+      target_compile_options(${_pk_target} INTERFACE
+        "$<$<AND:${_pk_gnu_like},${_pk_release}>:-U_FORTIFY_SOURCE>"
+        "$<$<AND:${_pk_gnu_like},${_pk_release}>:-D_FORTIFY_SOURCE=${_pk_fortify}>")
       target_compile_definitions(${_pk_target} INTERFACE
-        "$<$<AND:${_pk_gnu_like},${_pk_release}>:_FORTIFY_SOURCE=3>"
         "$<$<AND:${_pk_msvc_cxx},${_pk_release}>:_SECURE_SCL=1>")
     endif()
 

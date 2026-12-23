@@ -19,8 +19,8 @@ BROKEN = re.compile(r"^ninja: (?:error|fatal): (?:loading '|\S*(?:build|rules)\.
                     r"|^ninja: (?:\S*\.ninja:\d+:\d+: |open \S*\.ninja(?:_log|_deps)?(?:\.tmp)?: )", re.MULTILINE)
 # what says nothing: samurai's are in lower case
 NOISE = ("ninja: build stopped", "ninja: no work to do", "ninja: Entering directory", "ninja: entering directory",
-         "ninja: nothing to do", "ninja: subcommand failed")
-FAILED = ("FAILED: ", "ninja: job failed: ")
+         "ninja: nothing to do", "ninja: subcommand", "ninja: cannot make progress")
+FAILED = ("FAILED: ", "ninja: job ")  # samurai: job failed with status 1: COMMAND
 
 
 @line_filter("ninja")

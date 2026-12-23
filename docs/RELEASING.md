@@ -119,10 +119,17 @@ there.
 | Where | What to do |
 | :-- | :-- |
 | `plan` | the tag doesn't match `VERSION`. Delete the tag (`git push origin :vX.Y.Z`, `git tag -d vX.Y.Z`), fix, tag again. Nothing was published |
-| `ci` | nothing was published. Delete the tag, fix on `main`, tag again |
+| `ci` | nothing was published. Delete the tag, fix on `main`, tag again. When GitHub only had no machine for a job, leave it alone (see below) |
 | `pypi` | nothing reached PyPI if the upload itself failed: re-run the job. PyPI never accepts the same file name twice, so a version that did reach PyPI can't be uploaded again; fix forward with the next patch |
 | `github` | PyPI has the release already: re-run the job; it only creates the GitHub release |
 | `template-sync` | re-run it, or run it by hand with the tag as `ref`. Its token (`TEMPLATE_REPO_TOKEN`) may have expired |
+
+GitHub gives a job up when it finds no machine for it in 15 minutes. That
+happens to the one macOS job of `ci`, at times for hours: `The job was not
+acquired by Runner of type hosted`. Nothing is wrong then and there is nothing
+to do. `ci-gate` starts `retry.yml`, which runs the job again until it gets its
+Mac (GitHub allows 50 tries, about 12 hours), and the release goes on from
+there. It is the same on a pull request, and for the stress test.
 
 ## One-time setup
 

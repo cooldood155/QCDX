@@ -2,7 +2,7 @@
 
 Exclusively builds what a release should ship: one archive per target, tested
 and ensured that it runs on a clean machine that knows nothing about the build
-toolchain, plus cheksums and *notes* (a dynamic list of strings used to collect
+toolchain, plus checksums and *notes* (a dynamic list of strings used to collect
 crucial compatibility metadata about compiled binaries).
 `.github/workflows/release.yml` only sets up its runners and calls the
 `release.py` script, so all steps run locally.
@@ -14,7 +14,7 @@ cmake/projectkit/scripts/pklib/release.py  // the implementation
 cmake/projectkit/scripts/pklib/targets.py  // target registry, shared with verify.py
 .github/actions/pk-setup/action.yml        // toolchain + Conan per target, shared with verify.yml
 .github/workflows/release.yml              // CI release pipeline
-scripts/release.py                         // rlease.py implementation wrapper
+scripts/release.py                         // release.py implementation wrapper
 scripts/helpers/release/release.conf       // project settings
 scripts/helpers/release/NOTES.md           // release notes template (optional)
 ```
@@ -28,8 +28,8 @@ git tag -s v1.2.0 -m "myproject 1.2.0"
 git push origin main v1.2.0
 ```
 
-The CI rlease workflow will then build every release target and create a
-**draft** release. Check it on GitHub Releases page and *Piblish* it when
+The CI release workflow will then build every release target and create a
+**draft** release. Check it on GitHub Releases page and *Publish* it when
 ready. A tag with a suffix (`v1.2.0-rc.1`) will become a pre-release.
 
 Before building, the release is planned; the `plan` job catches issues early:
@@ -185,7 +185,7 @@ compiler's folders. With `bundle` they are copied next to the binaries that
 import them; with `forbid` the release fails, used by projects that link with
 `-static` and want to ensure it is taking effect.
 
-A Linux binary build on Ubuntu 24.04 needs that rlease's glibc (2.39), and with
+A Linux binary build on Ubuntu 24.04 needs that release's glibc (2.39), and with
 GCC 14 a newer libstdc++ than older distributions ship. Link with
 `-static-libstdc++ -static-libgcc` to drop the second requirement. To drop the
 first requirement, build on an older runner via the `PK_RELEASE_RUNNERS` setting.

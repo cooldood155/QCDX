@@ -148,3 +148,23 @@ jobs:
         with:
           name: logs ${{ matrix.name }}
           path: ${{ runner.temp }}/stress/run/**/stress.log
+
+  # A job GitHub had no machine for is 'abandoned': retry.yml asks for it again
+  retry:
+    needs: [systems, distributions]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Ask again for the machines GitHub didn't have
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if [[ "$NEEDS" == *'"abandoned"'* ]]; then
+            gh workflow run retry.yml --ref main -f run="$GITHUB_RUN_ID"
+          fi

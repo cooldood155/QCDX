@@ -79,7 +79,7 @@ jobs:
         continue-on-error: true
         run: ./scripts/verify.py deps ${{ matrix.target }}
 
-      # Only packages are cached; everything not ran is prunned
+      # Only packages are cached; everything this run didn't use is pruned
       - name: Trim the Conan cache
         if: always() && steps.deps.outcome != 'skipped'
         run: |

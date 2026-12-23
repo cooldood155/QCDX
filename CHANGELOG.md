@@ -175,11 +175,12 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   `pk rebuild`, another compiler or generator, or because the project moved.
   `--reset` forgets them, as before.
 - `pk new` refuses more names that can't work: those of the C library (`time`,
-  `random`, `index`), `main`, CMake's own words (`off`, `debug`, `general`), the
-  kit's targets (`options`, `warnings`), `windows.h`'s macros (`small`, `near`)
-  and folders `.gitignore` leaves out (`build`, `release`). `pk adopt` calls a
-  project with such a name (`project(time)`) `time_project`; `--name=NAME` picks
-  another.
+  `random`, `index`) and of its libraries (`dl`, `pthread`, `util`: Alpine never
+  loads another `libdl.so`), `main`, CMake's own words (`off`, `debug`,
+  `general`), the kit's targets (`options`, `warnings`), `windows.h`'s macros
+  (`small`, `near`) and folders `.gitignore` leaves out (`build`, `release`).
+  `pk adopt` calls a project with such a name (`project(time)`) `time_project`;
+  `--name=NAME` picks another.
 - `pk new --force` keeps a file of yours that is in the project's way as
   `NAME.old`; it was replaced without a word. The questions of `pk new` check
   the folder with the name, not after the last one.
@@ -285,7 +286,8 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   because PowerShell keeps a `--` to itself, `-DSIZE=1.5` lost what is behind the
   dot, input piped into `pk run` didn't arrive, and on Linux and macOS `pk` outside
   a project never ended. An alias named `pk` or zsh's `ksh_arrays` broke the
-  other shells' function.
+  other shells' function, and so did a `'` in the project's path in Git Bash and
+  MSYS2.
 - `pk std` had no effect on a build tree that was configured before, in a
   project without Conan: CMake's cache kept the first standard and the compiler
   went on getting it. It reaches every tree now, and so does a changed
@@ -304,6 +306,9 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   with the linker's line alone (PK604). It is PK601 now, with what to do, and so
   is a function or `main()` defined twice, with both files; lld's and mold's
   undefined symbols, musl's messages and samurai's (Alpine's ninja) are read too.
+- An option the compiler doesn't have ended in "build failed" (PK604), and so did
+  a compiler, linker or tool that crashes. The first is PK600 with the option and
+  where to look for it, the second PK609, which is new.
 - A mistake in a `CMakeLists.txt` (a missing `)`, an unknown command, merge
   conflict markers) came with `pk configure --reset` as its fix. It names the file
   and the line to correct.
@@ -317,7 +322,9 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   openSUSE) in a project without Conan, with a temporary folder nothing runs
   from, on Windows with a shared library (its DLL wasn't found) or with
   Strawberry Perl's `pkg-config` first on `PATH` (it takes a package's name, not
-  a file), and for a project called like one of CMake's own modules (`threads`).
+  a file, finds nothing in a folder with letters Windows' code page doesn't have,
+  and doesn't run in Git Bash), and for a project called like one of CMake's own
+  modules (`threads`).
   When the library no longer has what the sample program uses, they name that
   program: `scripts/helpers/verify/consumer.cpp`.
 - `pk verify` and `pk package` only named a tool that isn't there (`missing
@@ -331,10 +338,21 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   `pk install` installed it with the project. CMake before 3.29 listed the
   preset's variables in every configure.
 - `-O CXX_STANDARD=23` in a new tree of a C++17 project without Conan built C++17.
+- `--werror` failed every build with a GCC older than 13 (Ubuntu 22.04, Debian 12,
+  RHEL 9), every optimized one on Alpine and Gentoo, whose GCC defines
+  `_FORTIFY_SOURCE` by itself, and an optimized one with `--coverage` on Fedora,
+  Arch and openSUSE. The flags the kit adds were to blame.
+- A package from fetch that comes from git failed to configure with CMake 3.25.0
+  and 3.25.1 (Debian 12's).
+- A tab in the project's path stopped the configure with the CMake of Arch and
+  openSUSE.
 - On Windows: a drive whose clock is ahead (a NAS) left edits unbuilt, `.EXE` in
   `PATHEXT` made CMake throw its cache away with every `--toolchain`, a tool Scoop
   had updated counted as the old one, what pip installs for the Microsoft Store's
   Python wasn't found, and Git Bash got MSYS2's `pacman` commands.
+- GitHub's workflows failed in a project on a shared kit: `pk-setup` couldn't
+  read the kit's version in `.pk/kit.conf` and took it for a saved kit. `pk sync`
+  brings the new one.
 - `pk shell-init --install` reaches the shells it missed: login shells on macOS
   and Git Bash (`~/.bash_profile`), macOS' ksh, both PowerShells side by side, and
   a PowerShell 5.1 whose user has an accent in the name. Where pk is installed

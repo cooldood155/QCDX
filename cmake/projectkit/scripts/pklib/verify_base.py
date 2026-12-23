@@ -25,7 +25,7 @@ import tempfile
 import zlib
 from typing import Callable, List, Optional, Tuple, Union
 
-from . import generators, systems, targets
+from . import generators, systems, targets, tools
 from . import tree as pktree
 from .common import (C, Config, capture, detect_project, err, exe_suffix, have, load_conf, native_path, out,
                      remove, run, tee, child_env, walk_files)
@@ -269,7 +269,7 @@ class Verify:
             self.fail(f"missing {tool}")
             out(f"      get it: {systems.get(tool)}")
             if tool == "conan":
-                out("      verify builds inside Conan, also when the packages come from somewhere else or there are none")
+                out("      verify builds inside Conan, also when the packages come from elsewhere or there are none")
             return False
         return self.platform_check()
 
@@ -398,18 +398,27 @@ class Verify:
         if os.path.isfile(pc):
             with open(pc, encoding="utf-8", errors="replace") as file:
                 out(file.read().rstrip("\n"))
-            if have("pkg-config"):
-                self.attempt(f"pkg-config reads {self.package}.pc", lambda: self.pkg_config_reads(pc_dir))
-            else:
-                self.skip("pkg-config not installed")
+            self.check_pkg_config(pc_dir)
         return True
 
+    def check_pkg_config(self, folder: str) -> None:
+        if not have("pkg-config"):
+            self.skip("pkg-config not installed")
+        elif capture(["pkg-config", "--version"])[0] != 0:  # Strawberry Perl's in Git Bash, which has another perl
+            self.skip(f"pkg-config doesn't run here ({tools.find('pkg-config')})")
+        else:
+            self.attempt(f"pkg-config reads {self.package}.pc", lambda: self.pkg_config_reads(folder))
+
     def pkg_config_reads(self, folder: str) -> bool:
-        # By its name (Strawberry Perl's, first on many a Windows PATH, takes no file) and from its folder:
-        # a ':' in the path can't be in PKG_CONFIG_PATH.
+        # By its name (Strawberry Perl's, first on many a Windows PATH, takes no file) and from the folder it is in:
+        # a ':' in the path can't be in PKG_CONFIG_PATH. In a copy, because Perl on Windows opens nothing in a folder
+        # with letters that aren't in its code page.
         env = child_env()
         env["PKG_CONFIG_PATH"] = os.pathsep.join(filter(None, (".", env.get("PKG_CONFIG_PATH"))))
-        return run(["pkg-config", "--cflags", "--libs", self.package], cwd=folder, env=env) == 0
+        with tempfile.TemporaryDirectory(prefix=f"{self.package}-pc-") as copy:
+            for file in glob.glob(os.path.join(glob.escape(folder), "*.pc")):
+                shutil.copy(file, copy)
+            return run(["pkg-config", "--cflags", "--libs", self.package], cwd=copy, env=env) == 0
 
     # The consumer project only ever sees installed files.
     def stage_consumer(self) -> bool:

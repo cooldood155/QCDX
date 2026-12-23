@@ -1367,12 +1367,12 @@ def clock_behind(box: Box) -> None:
     box.cycle(project)
 
 
-def in_little(box: Box, project: Path, limit: str, allowed: str) -> None:
+def in_little(box: Box, project: Path, limit: str, *allowed: str) -> None:
     done = box.run(["sh", "-c", f'{limit} && exec "$@"', "sh", *box.stress.pk, "build"], project)
     if "==> build" not in done.out or "MemoryError" in done.out:
         return  # not even pk or CMake could start
     box.judge(done, f"pk build with {limit}")
-    if done.code and allowed not in done.out:
+    if done.code and not any(code in done.out for code in allowed):
         raise Fail(f"with {limit}: {first_error(done.out)}")
 
 
@@ -1381,7 +1381,8 @@ def little_memory(box: Box) -> None:
     if sys.platform != "linux":
         raise Skip("needs Linux's ulimit -v")
     for megabytes in (120, 150, 200, 300, 500):
-        in_little(box, box.copy(at=f"m{megabytes}"), f"ulimit -v {megabytes * 1000}", "error[PK607]")
+        in_little(box, box.copy(at=f"m{megabytes}"), f"ulimit -v {megabytes * 1000}",
+                  "error[PK607]", "error[PK609]")  # ar and others crash when they get none
     box.pk("build", "-j1", cwd=box.dir / "m150")
 
 
@@ -1560,6 +1561,8 @@ def variable_case(changes: Dict[str, str], *programs: str) -> Callable[[Box], No
         if WINDOWS and ("CC" in changes) != ("CXX" in changes) and \
                 "error[PK501]" in box.pk("build", cwd=project, env=env, ok=None).out:
             raise Skip("its clang and gcc don't go together, and pk says so")
+        if "LDFLAGS" in changes and "'-fuse-ld=" in box.pk("build", cwd=project, env=env, ok=None).out:
+            raise Skip("this compiler doesn't know that linker, and pk says so")
         box.cycle(project, env=env)
         box.pk("doctor", cwd=project, env=env, ok=None)
     return run
@@ -1765,6 +1768,8 @@ MISTAKES = (
     ("a merge conflict", "apps/CMakeLists.txt", "<<<<<<< HEAD", "PK500", ("merge conflict in apps/CMakeLists.txt",)),
     ("a folder that isn't there", "apps/CMakeLists.txt", "add_subdirectory(nope)", "PK500", ("nope",)),
     ("an app without sources", "apps/CMakeLists.txt", "pk_create_app(NAME two)", "PK506", ("DEFAULT_DIRS",)),
+    ("an option no compiler has", "apps/CMakeLists.txt", "target_compile_options(rocket_app PRIVATE -fnonsense)",
+     "PK600", ("-fnonsense",)),
 )
 
 
@@ -1775,6 +1780,8 @@ def make_mistakes(box: Box, project: Path, flags: Sequence[str] = (), env: Optio
     first = box.pk("build", *flags, cwd=project, env=env, ok=None)
     if "error[PK501]" in first.out and "Windows SDK" in first.out:
         raise Skip("this clang needs Visual Studio, which is not here")
+    if "error[PK501]" in first.out and "'-fuse-ld=" in first.out:
+        raise Skip("this compiler doesn't know that linker, and pk says so")
     if first.code:
         raise Fail(first_error(first.out))
     wrong = []
@@ -1818,7 +1825,8 @@ add("mistakes", "with Ninja Multi-Config", mistakes_case({}, "ninja", new=["--ge
 
 @case("mistakes", "with MSVC")
 def msvc_mistakes(box: Box) -> None:
-    make_mistakes(box, visual_studio(box, "--toolchain=msvc"), ["--toolchain=msvc"])
+    make_mistakes(box, visual_studio(box, "--toolchain=msvc"), ["--toolchain=msvc"],
+                  fine=("an option no compiler has",))  # cl only warns
 
 
 # -- shells ----------------------------------------------------------------------------

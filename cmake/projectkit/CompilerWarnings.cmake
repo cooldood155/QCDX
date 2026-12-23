@@ -56,11 +56,15 @@ function(pk_add_warnings_target)
       -Wno-error=maybe-uninitialized
       -Wno-error=null-dereference
       -Wno-error=array-bounds
-      -Wno-error=stringop-overflow
-      -Wno-error=dangling-reference)
+      -Wno-error=stringop-overflow)
+    set(gnu_noisy_cxx ${gnu_noisy})
+    # A GCC without the warning takes this for an error: it came with 13
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
+      list(APPEND gnu_noisy_cxx -Wno-error=dangling-reference)
+    endif()
 
     target_compile_options(${target} INTERFACE
       "$<$<COMPILE_LANG_AND_ID:C,GNU>:${gnu_noisy}>"
-      "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:${gnu_noisy}>")
+      "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:${gnu_noisy_cxx}>")
   endif()
 endfunction()

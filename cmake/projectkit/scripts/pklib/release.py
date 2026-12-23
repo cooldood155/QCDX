@@ -14,7 +14,7 @@ releases, runnable locally.
 
 Project release settings reside at 'scripts/helpers/release/release.conf';
 every setting has a default, projects will only list set settings differing
-from their defualts.
+from their defaults.
 """
 
 from __future__ import annotations

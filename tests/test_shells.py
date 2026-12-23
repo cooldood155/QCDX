@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from conftest import ROOT
+from conftest import ROOT, program
 
 sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 
@@ -32,6 +32,25 @@ def test_resolve():
                         ("nushell", "nu"), ("C:\\Program Files\\Git\\bin\\bash.exe", "bash"), ("dash", "sh"),
                         ("mksh", "sh"), ("tcsh", ""), ("cmd", "")):
         assert shells.resolve(name) == shell, name
+
+
+# Windows' Python can't open MSYS' own paths, and MSYS leaves one with a ' in it as it is
+@pytest.mark.skipif(os.name == "nt", reason="with a stand-in cygpath")
+@pytest.mark.parametrize("name", ["sh", "bash", "zsh", "fish"])
+def test_the_path_of_the_script(home, name):
+    shell = shutil.which(name)
+    if not shell:
+        pytest.skip(f"no {name}")
+    project = home / "it's here"
+    (project / "scripts").mkdir(parents=True)
+    (project / "scripts" / "pk.py").touch()
+    program(home / "bin", "cygpath", "import sys\nprint('C:' + sys.argv[-1])\n")
+    python = program(home / "bin", "show", "import sys\nprint(sys.argv[1:])\n")
+    (home / "pk.script").write_text(shells.script(name), encoding="utf-8")
+    env = dict(os.environ, PATH=f"{home / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin", PK_PYTHON=str(python))
+    result = subprocess.run([shell, "-c", f". '{home / 'pk.script'}'; pk build"], cwd=project, env=env,
+                            capture_output=True, text=True)
+    assert result.stdout.strip() == str([f"C:{project}/scripts/pk.py", "build"]), result.stdout + result.stderr
 
 
 # Without a name it is the shell pk was started from

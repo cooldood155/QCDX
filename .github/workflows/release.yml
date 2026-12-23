@@ -49,6 +49,11 @@ jobs:
   ci:
     needs: plan
     uses: ./.github/workflows/ci.yml
+    # What ci.yml's jobs ask for. GitHub refuses the release when one asks for more
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
 
   pypi:
     needs: [plan, ci]

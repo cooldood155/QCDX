@@ -28,7 +28,7 @@ QCDX is three things kept in one version (`cmake/projectkit/VERSION`):
 ## Checking a change
 
 ```bash
-python -m pip install pytest pytest-xdist   # once
+python -m pip install pytest pytest-xdist pyyaml  # once
 python -m pytest -q -n auto               # everything, in parallel (run it from the repo root)
 python -m pytest -q -n auto -m "not slow" # without the tests that build projects
 pre-commit run --all-files                # lint, ASCII, whitespace, workflows
@@ -41,6 +41,12 @@ pk_dev new probe --no-git && cd probe && pk_dev test && pk_dev stage
 ...). Tests that build are marked `slow`, need CMake and Ninja and are skipped
 without them; none of them need the network. Every test has its own
 `PK_HOME`, so they run in parallel safely.
+
+On GitHub `ci.yml` runs the tests and builds real projects on every system, and
+a pull request needs its `ci-gate`. GitHub often has no Mac free for hours, and
+every job waits for one of its own. So whatever needs a Mac goes into `smoke`'s
+`macos`, never into another job. `retry.yml` runs the jobs again that GitHub had
+no machine for.
 
 ## Docs
 
