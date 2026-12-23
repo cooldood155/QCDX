@@ -91,8 +91,10 @@ def test_pk_tree_dir_returns_your_own_part(tmp_path):
         "cmake_minimum_required(VERSION 3.25)\nproject(probe NONE)\n"
         f'include("{layout}")\npk_tree_dir(notes notes)\npk_tree_dir(headers headers)\n'
         'message(STATUS "notes=${notes} headers=${headers}")\n')
-    result = subprocess.run(["cmake", "-S", str(tmp_path), "-B", str(tmp_path / "build")], capture_output=True,
-                            text=True)
+    # not CMake's own choice, which is nmake on a Windows without Visual Studio
+    generator = ["-G", "Ninja"] if shutil.which("ninja") else []
+    result = subprocess.run(["cmake", "-S", str(tmp_path), "-B", str(tmp_path / "build"), *generator],
+                            capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     root = tmp_path.as_posix()
     assert f"notes={root}/my/notes headers={root}/include" in result.stdout.replace("\\", "/")

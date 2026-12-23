@@ -1,4 +1,7 @@
+import json
+import re
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -77,6 +80,48 @@ def test_generator_command_multi(pk, tmp_path):
     assert code == 2 and "PK105" in out
 
 
+# A multi-config generator's presets name the one type each tree builds, for plain CMake, IDEs and pk verify;
+# back on a single-config one the file is what it was
+def test_presets_of_a_multi_config_generator(tmp_path):
+    presets = tmp_path / "CMakePresets.json"
+    shutil.copy(ROOT / "template" / "CMakePresets.json", presets)
+    original = read(presets)
+    generators.set_project(str(tmp_path), str(tmp_path / "none"), "Visual Studio 17 2022")
+    data = json.loads(read(presets))
+    named = {item["name"]: item for item in data["configurePresets"]}
+    assert named["release-base"]["cacheVariables"] == {"CMAKE_BUILD_TYPE": "Release",
+                                                       "CMAKE_CONFIGURATION_TYPES": "Release"}
+    assert named["aarch64-linux-gnu-debug"]["cacheVariables"]["CMAKE_CONFIGURATION_TYPES"] == "Debug"
+    for item in data["buildPresets"] + data["testPresets"]:
+        wanted = "Release" if item["name"] == "host-tools" else item["name"].rpartition("-")[2]
+        assert item["configuration"].lower() == wanted.lower(), item
+    assert generators.set_project(str(tmp_path), str(tmp_path / "none"), "Visual Studio 17 2022") == []
+    # a configuration of yours stays
+    presets.write_text(read(presets).replace('"configurePreset": "native-debug", "configuration": "Debug"',
+                                             '"configurePreset": "native-debug", "configuration": "Mine"', 1),
+                       encoding="utf-8")
+    generators.set_project(str(tmp_path), str(tmp_path / "none"), "Ninja")
+    assert read(presets).replace(', "configuration": "Mine"', "") == original
+
+
+# The presets alone, and pk verify, build and test the type they are named for
+@pytest.mark.slow
+@requires_cmake
+@requires_ninja
+def test_multi_config_without_pk(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=none", "--generator=multi")[0] == 0
+    project = tmp_path / "rocket"
+    for command in (["cmake", "--preset"], ["cmake", "--build", "--preset"], ["ctest", "--preset"]):
+        result = subprocess.run([*command, "native-release"], cwd=str(project), capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert "rocket_app.dir/Release" in "".join(
+        path.as_posix() for path in (project / "build" / "native-release").rglob("*rocket_app.dir/*"))
+    native = re.search(r" native +yes ", pk("verify", "list", cwd=project)[1])  # none on Windows without MSYS2's gcc
+    if native and shutil.which("conan"):
+        code, out = pk("verify", "run", "--native", "--build_type=Release", cwd=project)
+        assert code == 0 and "FAIL " not in out, out
+
+
 # One tree, three generators in turn: each switch configures fresh, builds,
 # runs from bin/ and stages (fetch manager, no tests: nothing is downloaded)
 @pytest.mark.slow
@@ -94,7 +139,7 @@ def test_generators_build_run_stage(pk, tmp_path):
         if previous:
             assert f"generator {previous} -> {name}" in out, out
         code, out = pk("run", cwd=project)
-        assert code == 0 and "rocket 0.0.0" in out, (name, out)
+        assert code == 0 and "rocket 0.0.0" in out, f"{name}\n{out}"
         code, out = pk("stage", cwd=project)
-        assert code == 0 and "failed: 0" in out, (name, out)
+        assert code == 0 and "failed: 0" in out, f"{name}\n{out}"
         previous = name

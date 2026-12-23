@@ -432,12 +432,19 @@ def parse(text: str, origin: str) -> Tree:
     return parse_drawing(text, origin) if is_drawing(text) else parse_conf(text, origin)
 
 
+def read_text(path: str) -> str:
+    """A tree file's text, whichever program saved it: 'pk tree minimal >
+    my.tree' in PowerShell 5.1 saves UTF-16."""
+    with open(path, "rb") as file:
+        data = file.read()
+    return data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
+
+
 def load(root: str) -> Tree:
     """The tree of the project at root: classic when it has no tree.conf."""
     path = os.path.join(root, *TREE_FILE.split("/"))
     try:
-        with open(path, encoding="utf-8") as file:
-            text = file.read()
+        text = read_text(path)
     except FileNotFoundError:
         return Tree()
     except OSError as error:
@@ -466,8 +473,7 @@ def resolve(spec: str) -> Tree:
             candidates += [os.path.join(folder, spec + ext) for ext in (".conf", ".tree", ".txt")]
     for candidate in candidates:
         if os.path.isfile(candidate):
-            with open(candidate, encoding="utf-8") as file:
-                return parse(file.read(), candidate if candidate == spec else spec)
+            return parse(read_text(candidate), candidate if candidate == spec else spec)
     raise TreeError(f"no tree '{spec}': not a file, and not one of: {', '.join(preset_names()) or 'none'}")
 
 
@@ -482,13 +488,13 @@ def shared_kit(root: str) -> str:
     stand-alone."""
     value = ""
     try:
-        with open(os.path.join(root, *KIT_CONF.split("/")), encoding="utf-8") as file:
-            for line in file:
-                match = re.match(r"\s*kit\s*=\s*([^\s#]+)", line, re.IGNORECASE)
-                if match:
-                    value = match.group(1).strip("\"'")
+        text = read_text(os.path.join(root, *KIT_CONF.split("/")))
     except OSError:
-        pass
+        return value
+    for line in text.splitlines():
+        match = re.match(r"\s*kit\s*=\s*([^\s#]+)", line, re.IGNORECASE)
+        if match:
+            value = match.group(1).strip("\"'")
     return value
 
 
@@ -523,8 +529,9 @@ def load_or_exit(root: str) -> Tree:
     except TreeError as error:
         import sys
 
-        sys.stderr.write(f"pk: the project tree ({TREE_FILE}) is broken: {error}\n"
-                         "  'pk tree check' explains it; 'pk tree reset' goes back to the last tree that worked\n")
+        sys.stderr.write(f"error[PK201]: the project tree ({TREE_FILE}) is broken\n   why  {error}\n"
+                         "   fix  pk tree reset    (goes back to the last tree that worked)\n"
+                         "    or  pk tree check    (what exactly is wrong)\n  docs  pk explain PK201\n")
         raise SystemExit(2)
 
 

@@ -1,5 +1,12 @@
 include_guard(GLOBAL)
 
+# A folder's path for the start of a file(GLOB) pattern, where '[', '*' and '?'
+# mean something else than the folder's name does.
+function(pk_glob_path OUT_VAR DIR)
+  string(REGEX REPLACE "([[*?])" "[\\1]" escaped "${DIR}")
+  set(${OUT_VAR} "${escaped}" PARENT_SCOPE)
+endfunction()
+
 function(pk_collect_components NAME)
   set(options
     REQUIRE_SOURCES
@@ -20,18 +27,17 @@ function(pk_collect_components NAME)
   set(public_headers "")
 
   if(ARG_SOURCE_DIR)
+    pk_glob_path(in "${ARG_SOURCE_DIR}")
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS
-      "${ARG_SOURCE_DIR}/*.cpp" "${ARG_SOURCE_DIR}/*.cxx"
-      "${ARG_SOURCE_DIR}/*.cc" "${ARG_SOURCE_DIR}/*.c")
+      "${in}/*.cpp" "${in}/*.cxx" "${in}/*.cc" "${in}/*.c")
     file(GLOB_RECURSE private_headers CONFIGURE_DEPENDS
-      "${ARG_SOURCE_DIR}/*.hpp" "${ARG_SOURCE_DIR}/*.hxx"
-      "${ARG_SOURCE_DIR}/*.hh" "${ARG_SOURCE_DIR}/*.h")
+      "${in}/*.hpp" "${in}/*.hxx" "${in}/*.hh" "${in}/*.h")
   endif()
 
   if(ARG_INCLUDE_DIR)
+    pk_glob_path(in "${ARG_INCLUDE_DIR}")
     file(GLOB_RECURSE public_headers CONFIGURE_DEPENDS
-      "${ARG_INCLUDE_DIR}/*.hpp" "${ARG_INCLUDE_DIR}/*.hxx"
-      "${ARG_INCLUDE_DIR}/*.hh" "${ARG_INCLUDE_DIR}/*.h")
+      "${in}/*.hpp" "${in}/*.hxx" "${in}/*.hh" "${in}/*.h")
   endif()
 
   if(NOT sources AND ARG_REQUIRE_SOURCES)

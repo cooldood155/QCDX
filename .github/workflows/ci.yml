@@ -118,7 +118,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: pytest ${{ matrix.os }} py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

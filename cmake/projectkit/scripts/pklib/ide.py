@@ -65,7 +65,7 @@ def read_json(path: str) -> Optional[OrderedDict]:
     and trailing commas; pk doesn't rewrite such a file (it would lose them)."""
     if not os.path.isfile(path):
         return None
-    with open(path, encoding="utf-8") as file:
+    with open(path, encoding="utf-8-sig", errors="surrogateescape") as file:
         text = file.read()
     try:
         data = json.loads(text, object_pairs_hook=OrderedDict)
@@ -82,11 +82,11 @@ def write_json(path: str, data: dict) -> bool:
     """Writes the file when its text changes; True when it did."""
     text = json.dumps(data, indent=2) + "\n"
     if os.path.isfile(path):
-        with open(path, encoding="utf-8", newline="") as file:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as file:
             if file.read() == text:
                 return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(text)
     return True
 
@@ -238,7 +238,7 @@ def let_past_gitignore(root: str, ide: str) -> bool:
     path = os.path.join(root, ".gitignore")
     if not os.path.isfile(path):
         return False
-    with open(path, encoding="utf-8", newline="") as file:
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as file:
         text = file.read()
     old, new = GITIGNORE[ide]
     lines = text.split("\n")
@@ -248,7 +248,7 @@ def let_past_gitignore(root: str, ide: str) -> bool:
     if index is None:
         return False
     lines[index:index + 1] = new
-    with open(path, "w", encoding="utf-8", newline="") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
         file.write("\n".join(lines))
     return True
 
@@ -322,6 +322,13 @@ def usage(self_name: str) -> str:
             f"       {self_name} ide remove IDE [IDE...]  take out what pk wrote\n")
 
 
+def refuse(code: str, message: str, *fixes: str, status: int = 2) -> int:
+    from .problems import Problem, fix_hint, report  # 'pk new' loads this file on its own
+
+    report(Problem(code, message, fixes=[fix_hint(fix) for fix in fixes], status=status))
+    return status
+
+
 def main(args: List[str], project: Project, self_name: str = "pk", name: str = "") -> int:
     command = args[0] if args else ""
     if command in ("-h", "--help", "help"):
@@ -336,13 +343,13 @@ def main(args: List[str], project: Project, self_name: str = "pk", name: str = "
             sys.stdout.write(f"\n{self_name} ide add vscode    (or vs) writes the files\n")
         return 0
     if command not in ("add", "update", "remove", "rm"):
-        sys.stderr.write(f"{self_name} ide: unknown command '{command}'\n{usage(self_name)}")
-        return 2
+        return refuse("PK105", f"ide: unknown command '{command}'", f"{self_name} ide add vscode    (or vs)",
+                      f"{self_name} ide help")
     if command == "update":
         wanted = present(project.root)
         if len(args) > 1:
-            sys.stderr.write(f"{self_name} ide update takes no IDE: it updates the ones the project has\n")
-            return 2
+            return refuse("PK106", "ide update takes no IDE: it updates the ones the project has",
+                          f"{self_name} ide update")
         if not wanted:
             sys.stdout.write(f"no IDE files here ('{self_name} ide add vscode' writes them)\n")
             return 0
@@ -353,13 +360,11 @@ def main(args: List[str], project: Project, self_name: str = "pk", name: str = "
                 continue
             ide = resolve(word)
             if not ide:
-                sys.stderr.write(f"{self_name} ide: no IDE '{word}': {', '.join(IDES)}\n")
-                return 2
+                return refuse("PK105", f"no IDE '{word}': {', '.join(IDES)}", f"{self_name} ide {command} vscode")
             if ide not in wanted:
                 wanted.append(ide)
         if not wanted:
-            sys.stderr.write(usage(self_name))
-            return 2
+            return refuse("PK106", f"ide {command}: which IDE?", f"{self_name} ide {command} vscode    (or vs)")
     try:
         for ide in wanted:
             if command in ("remove", "rm"):
@@ -376,8 +381,8 @@ def main(args: List[str], project: Project, self_name: str = "pk", name: str = "
                 sys.stdout.write(f"{ide}: up to date\n")
             sys.stdout.write(f"{ide}: {HOW[ide].format(project=name)}\n")
     except (IdeError, OSError) as error:
-        sys.stderr.write(f"{self_name} ide: {error}\n")
-        return 1
+        return refuse("PK215" if isinstance(error, OSError) else "PK202", f"ide: {error}",
+                      f"{self_name} ide help    (what pk writes, and what it leaves alone)", status=1)
     return 0
 
 

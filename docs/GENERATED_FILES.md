@@ -16,8 +16,8 @@ Nothing is ever written into the source tree.
 
 ## `app_paths`: where the program and its files are
 
-Every C++ application made with `pk_create_app` gets a generated
-`<name>/app_paths.hpp`. One call gives every location the program needs, as
+Every application made with `pk_create_app` gets a generated
+`<name>/app_paths.hpp` (C++) or `<name>/app_paths.h` (C). One call gives every location the program needs, as
 absolute paths, without a single path typed into the code:
 
 ```cpp
@@ -58,8 +58,7 @@ How it behaves:
   `resources` is not created: it is the app's own files, put there by you.
 - **Errors throw.** `std::system_error` or `std::filesystem::filesystem_error`,
   only from the first call.
-- **Opting out.** `pk_create_app(... NO_APP_PATHS)`. C-only applications never
-  get it, since the code is C++.
+- **Opting out.** `pk_create_app(... NO_APP_PATHS)`.
 - **Other executables.** For a target made with plain `add_executable`:
   `pk_add_app_paths(NAME mytool TARGETS mytool)`.
 
@@ -83,7 +82,7 @@ install(DIRECTORY "${myproject_resources}/"
 
 # Build tree: build/<tree>/share/myproject, refreshed on every build of the app
 add_custom_command(TARGET myproject_app POST_BUILD
-  COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+  COMMAND "${CMAKE_COMMAND}" -E copy_directory
           "${myproject_resources}"
           "${PROJECT_BINARY_DIR}/${CMAKE_INSTALL_DATADIR}/myproject"
   VERBATIM)
@@ -91,7 +90,8 @@ add_custom_command(TARGET myproject_app POST_BUILD
 
 With a multi-config generator (Visual Studio, Ninja Multi-Config) the build
 tree has an extra `bin/<config>/` level, so `root` is only right once
-installed. CMake warns about it. The kit's presets use `Ninja`, which doesn't.
+installed. CMake warns about it. The kit's presets use `Ninja`, which doesn't,
+and pk's trees hold one configuration each, where this doesn't happen.
 
 ## How it works
 
@@ -214,7 +214,8 @@ is installed and exported with it, which is how `export.hpp` reaches the
 library's users.
 
 **4. Keep the linters on your code.** `SKIP_LINTING` keeps clang-tidy and
-cppcheck off the generated files. On Windows the targets also link `shell32`
+cppcheck off the generated files (CMake 3.27 or newer; an older one lints them
+too). On Windows the targets also link `shell32`
 and `ole32`, which the known-folder calls need.
 
 **5. The C++ side.** `app_paths()` holds its result in a function-local

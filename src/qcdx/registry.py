@@ -6,8 +6,8 @@ after their first 'pk' command too.
 
     ~/.pk/projects.json  # PK_HOME overrides ~/.pk
 
-A registry that cannot be read or written will not stop a pk command,
-remembering projects is the core functionality and should be performed.
+A registry that cannot be read or written will not stop a pk command: one that
+is garbage is put aside (projects.json.broken) and a new one started.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from . import system
 from .layout import project_script
 
 FORMAT = 1
@@ -29,7 +30,7 @@ class RegistryError(Exception):
 
 
 def home() -> Path:
-    return Path(os.environ.get("PK_HOME") or Path.home() / ".pk")
+    return Path(os.environ.get("PK_HOME") or os.path.join(os.path.expanduser("~"), ".pk"))
 
 
 def registry_file() -> Path:
@@ -49,7 +50,7 @@ def load() -> List[Dict[str, str]]:
     """Every remembered project; an empty list when there is no registry yet."""
     path = registry_file()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(system.read_text(path))
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as error:
@@ -61,47 +62,46 @@ def load() -> List[Dict[str, str]]:
 
 
 def save(projects: List[Dict[str, str]]) -> None:
-    """Write through a temporary file; crashes don't leave half a registry."""
-    path = registry_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    with open(temporary, "w", encoding="utf-8", newline="\n") as file:
-        json.dump({"format": FORMAT, "projects": projects}, file, indent=2)
-        file.write("\n")
-    os.replace(temporary, path)
+    system.write_atomic(registry_file(), json.dumps({"format": FORMAT, "projects": projects}, indent=2) + "\n")
 
 
 def remember(project: Path) -> None:
     """Add the project or update when it was last used; never raises."""
     try:
-        projects = load()
-        project = project.resolve()
-        stamp = now()
-        for entry in projects:
-            if key(Path(entry["path"])) == key(project):
-                entry["last_used"] = stamp
-                break
-        else:
-            projects.append({"path": str(project), "added": stamp, "last_used": stamp})
-        save(projects)
-    except (OSError, RegistryError):
+        with system.locked(registry_file()):
+            try:
+                projects = load()
+            except RegistryError:
+                os.replace(registry_file(), registry_file().with_name("projects.json.broken"))
+                projects = []
+            project = system.full_path(project)
+            stamp = now()
+            for entry in projects:
+                if key(Path(entry["path"])) == key(project):
+                    entry["last_used"] = stamp
+                    break
+            else:
+                projects.append({"path": str(project), "added": stamp, "last_used": stamp})
+            save(projects)
+    except OSError:
         pass
 
 
 def forget(paths: List[str]) -> List[Dict[str, str]]:
     """Remove these projects; returns removed entries."""
     keys = {key(Path(path)) for path in paths}
-    projects = load()
-    removed = [entry for entry in projects if key(Path(entry["path"])) in keys]
-    if removed:
-        save([entry for entry in projects if key(Path(entry["path"])) not in keys])
+    with system.locked(registry_file()):
+        projects = load()
+        removed = [entry for entry in projects if key(Path(entry["path"])) in keys]
+        if removed:
+            save([entry for entry in projects if key(Path(entry["path"])) not in keys])
     return removed
 
 
 def project_name(project: Path) -> Optional[str]:
     """The name given to project() in the root CMakeLists.txt."""
     try:
-        text = (project / "CMakeLists.txt").read_text(encoding="utf-8")
+        text = system.read_text(project / "CMakeLists.txt")
     except OSError:
         return None
 

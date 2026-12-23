@@ -4,7 +4,8 @@ Record fields: name, kind, os, arch, env, probe, description
   os     host OS family required: linux, macos, windows, any
   arch   host arch required: x86_64, armv8, any
   env    MSYS2 environment required (MSYSTEM value), or "-"
-  probe  executable that must be on PATH, or "-"
+  probe  executable that must be on PATH, or "-"; a cross target's C++
+         compiler has to be there with it (missing_compiler)
 
 A target is only reported as runnable when every field it names is satisfied,
 an environment you don't have installed shows up as such rather than being
@@ -14,10 +15,11 @@ attempted and failing. The "possible" mode checks only os and arch.
 from __future__ import annotations
 
 import os
+import re
 from typing import Dict, List, Optional, Tuple, Union
 
 from . import tree as pktree
-from .common import have, host_arch, host_platform, tool_env
+from .common import capture, have, host_arch, host_platform, tool_env
 
 RECORDS = (
     ("linux-x86_64", "native", "linux", "x86_64", "-", "-", "Linux x86_64, native toolchain"),
@@ -50,6 +52,12 @@ RECORDS = (
      "Cross to iOS arm64 (iOS 15+) via Xcode's iphoneos SDK"),
 )
 
+# Alpine's own compilers build for musl, under their own names
+ALPINE = {"x86_64-linux-musl-gcc": "x86_64-alpine-linux-musl-gcc",
+          "aarch64-linux-musl-gcc": "aarch64-alpine-linux-musl-gcc"}
+# Where profiles/aarch64-linux-android looks for the NDK
+NDK = ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK_LATEST_HOME")
+
 DEFAULT_TYPE_STAGES = ["workflow", "library_matrix", "auto_discovery", "install", "consumer",
                        "cpack", "host_tools"]
 
@@ -59,6 +67,27 @@ def record(name: str) -> Optional[Tuple[str, ...]]:
         if entry[0] == name:
             return entry
     return None
+
+
+def missing_compiler(name: str, probe: str) -> str:
+    """What a cross target's toolchain lacks here, or ''."""
+    if name.endswith("-android"):
+        variable = next((variable for variable in NDK if os.environ.get(variable)), "")
+        if not variable:
+            return f"no Android NDK ({NDK[0]} names its folder)"
+        folder = os.environ[variable]
+        found = os.path.isfile(os.path.join(folder, "build", "cmake", "android.toolchain.cmake"))
+        return "" if found else f"no Android NDK in {folder} ({variable})"
+    if probe == "xcrun":
+        # The Command Line Tools have xcrun too, and no iOS SDK
+        return ("" if have(probe) and capture([probe, "--sdk", "iphoneos", "--show-sdk-path"])[0] == 0
+                else "no iOS SDK: it comes with Xcode")
+    names = [probe] + ([ALPINE[probe]] if probe in ALPINE else [])
+    compiler = next((each for each in names if have(each)), "")
+    if not compiler:
+        return f"{probe} not on PATH"
+    cxx = re.sub(r"gcc$", "g++", re.sub(r"clang$", "clang++", re.sub(r"emcc$", "em++", compiler)))
+    return "" if have(cxx) else f"{cxx} not on PATH ({compiler} is there)"
 
 
 def availability(name: str, root: str, mode: str = "strict") -> Optional[Tuple[bool, str]]:
@@ -85,10 +114,13 @@ def availability(name: str, root: str, mode: str = "strict") -> Optional[Tuple[b
         shell = f", this shell is {active}" if active else ""
         return False, f"needs {want_env}'s {probe} first on PATH{shell}"
 
-    if probe != "-" and not have(probe):
+    if kind == "native" and probe != "-" and not have(probe):
         return False, f"{probe} not on PATH"
 
     if kind == "cross":
+        missing = missing_compiler(name, probe)
+        if missing:
+            return False, missing
         triple = name[len("cross-"):]
         if not os.path.isfile(pktree.profile(root, triple)):
             return False, f"no {pktree.load_or_exit(root).rel('profiles', triple)}"

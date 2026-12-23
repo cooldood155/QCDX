@@ -1,3 +1,5 @@
+import ntpath
+import os
 import shutil
 import sys
 
@@ -33,6 +35,18 @@ def test_same_compiler():
     assert toolchains.same_compiler("/usr/bin//clang++", "/usr/bin/clang++")
     assert not toolchains.same_compiler("/usr/bin/c++", "/usr/bin/clang++")
     assert not toolchains.same_compiler("", "/usr/bin/clang++")
+
+
+# Windows' PATHEXT says .EXE, CMake .exe; and which() took a path without it for nothing until Python 3.12
+def test_windows_program_names(monkeypatch):
+    there = {"g++": "C:\\ucrt64\\bin\\g++.EXE", "gcc": "C:\\ucrt64\\bin\\gcc.EXE",
+             "C:\\llvm\\clang.exe": "C:\\llvm\\clang.exe", "C:\\llvm\\clang++.exe": "C:\\llvm\\clang++.exe"}
+    monkeypatch.setattr(toolchains.shutil, "which", there.get)
+    monkeypatch.setattr(toolchains.os, "name", "nt")
+    monkeypatch.setattr(toolchains.os.path, "basename", ntpath.basename)
+    assert toolchains.resolve("gcc")[1:3] == ("C:/ucrt64/bin/gcc.exe", "C:/ucrt64/bin/g++.exe")
+    assert toolchains.resolve("C:\\llvm\\clang")[1:3] == ("C:/llvm/clang.exe", "C:/llvm/clang++.exe")
+    assert not toolchains.same_compiler("C:/ucrt64/bin/g++.EXE", "C:/ucrt64/bin/g++.exe")
 
 
 # A compiler that isn't there is an error naming it
@@ -115,9 +129,9 @@ def test_msvc_environment(tmp_path, monkeypatch):
 
     assert msvc.parse_set("INCLUDE=C:\\VS\\include\nPath=C:\\VS\\bin;C:\\Windows\n=C:=C:\\\nnot a line\n") == \
         {"INCLUDE": "C:\\VS\\include", "Path": "C:\\VS\\bin;C:\\Windows"}
-    target = {"PATH": "/usr/bin" + __import__("os").pathsep + "/vs/bin"}
+    target = {"PATH": "/usr/bin" + os.pathsep + "/vs/bin"}
     msvc.apply({"PATH": "/vs/bin", "INCLUDE": "/vs/include"}, target)
-    assert target == {"PATH": "/vs/bin" + __import__("os").pathsep + "/usr/bin", "INCLUDE": "/vs/include"}
+    assert target == {"PATH": "/vs/bin" + os.pathsep + "/usr/bin", "INCLUDE": "/vs/include"}
     assert msvc.toolset_version({"VCToolsVersion": "14.44.35207"}) == "v144"
     assert msvc.toolset_version({"VCToolsVersion": "14.50.35717"}) == "v145"
     assert msvc.toolset_version({}) == ""
@@ -129,8 +143,9 @@ def test_msvc_environment(tmp_path, monkeypatch):
 
     def capture(path, target):
         calls.append((path, target))
-        return {"Include": "X", "Path": "P", "VSCMD_VER": "17.14", "Unrelated": "u"}
+        return {"Include": "X", "Path": os.pathsep.join(["P", "/of/today"]), "VSCMD_VER": "17.14", "Unrelated": "u"}
 
+    monkeypatch.setenv("PATH", "/of/today")  # not kept: tomorrow's PATH can have another ninja first
     monkeypatch.delenv("VSCMD_VER", raising=False)
     monkeypatch.setattr(msvc, "installations", lambda: [str(tmp_path / "VS")])
     monkeypatch.setattr(msvc, "capture", capture)
@@ -223,8 +238,45 @@ def test_native_profile_renders(tmp_path, kind, program, line, expected):
     (True, {}, set(), ""),
     (True, {"MSYSTEM": "UCRT64"}, {"gcc"}, ""),
     (True, {"CC": "clang"}, {"gcc"}, ""),
+    (True, {"CXX": "clang++"}, {"gcc"}, ""),
     (True, {}, {"cl", "gcc"}, ""),
     (False, {}, {"gcc"}, ""),
 ])
 def test_windows_default(nt, env, on_path, expected):
     assert toolchains.windows_default(nt, env, lambda name: name in on_path) == expected
+
+
+# LLVM's folder, which pk adds behind PATH for its clang-format, doesn't make its clang your compiler
+def test_yours(tmp_path, monkeypatch):
+    from pklib import tools
+
+    for folder, program in (("mine", "clang"), ("llvm", "clang"), ("llvm", "clang-format")):
+        (tmp_path / folder).mkdir(exist_ok=True)
+        path = tmp_path / folder / (program + (".exe" if os.name == "nt" else ""))
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+    monkeypatch.setattr(tools, "known_places", lambda: [str(tmp_path / "llvm")])
+    monkeypatch.setattr(tools, "_added", [])
+    for path, expected in ((str(tmp_path), False), (os.pathsep.join([str(tmp_path), str(tmp_path / "mine")]), True)):
+        monkeypatch.setenv("PATH", path)
+        tools.lookup.cache_clear()
+        assert tools.setup_path() == [str(tmp_path / "llvm")]
+        assert tools.yours("clang") is expected and tools.find("clang")
+    tools.lookup.cache_clear()
+
+
+# A PC with Visual Studio and nothing else: its cl is not on PATH, and pk takes it by itself
+@pytest.mark.parametrize("on_path, env, installed, expected", [
+    (set(), {}, True, True), (set(), {}, False, False), ({"gcc"}, {}, True, False), ({"cl"}, {}, True, False),
+    (set(), {"CC": "tcc"}, True, False), (set(), {"MSYSTEM": "UCRT64"}, True, False)])
+def test_only_visual_studio(monkeypatch, on_path, env, installed, expected):
+    from pklib import pk
+
+    for name in ("MSYSTEM", "CC", "CXX"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(pk.tools, "yours", lambda name: name in on_path)
+    monkeypatch.setattr(pk.msvc, "installations", lambda: ["C:/VS"] if installed else [])
+    monkeypatch.setattr(pk.os, "name", "nt")
+    assert pk.Pk.only_visual_studio() is expected

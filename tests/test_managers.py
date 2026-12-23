@@ -94,9 +94,13 @@ def test_switch_warns_about_unknown_packages(pk, tmp_path):
 def test_conan_only_commands_refuse(pk, tmp_path):
     assert pk("new", "rocket", "--no-git", "--deps=fetch")[0] == 0
     project = tmp_path / "rocket"
+    assert pk("verify", "list", cwd=project)[0] == 0  # Conan builds the project itself, whoever has its packages
+    code, out = pk("dep", "add", "zlib/1.3.1", "--manager", "conda", "--cmake-package", "ZLIB",
+                   "--target", "ZLIB::ZLIB", cwd=project)
+    assert code == 0, out
     for args in (("verify", "list"), ("package", "create"), ("build", "-x", "x86_64-mingw-w64")):
         code, out = pk(*args, cwd=project)
-        assert code == 2 and "PK301" in out and "pk dep switch conan" in out, (args, out)
+        assert code == 2 and "PK301" in out and "pk dep switch conan" in out, f"{args}\n{out}"
 
 
 # pk config new.deps
@@ -309,6 +313,75 @@ def test_switch_to_vcpkg_and_back(pk, tmp_path):
     assert read(project / "CMakePresets.json") == presets
 
 
+# vcpkg.json with something of yours in it isn't written over: a port you added, one you took out, a setting;
+# deps.json's own changes still reach it, with build/ gone too
+def test_vcpkg_json_edits(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=vcpkg", "--tests=catch2")[0] == 0
+    project = tmp_path / "rocket"
+    path = project / "vcpkg.json"
+
+    def add(ref, target):
+        return pk("dep", "add", ref, "--cmake-package", target.split("::")[0], "--target", target, cwd=project)
+
+    assert add("fmt/[>=11]", "fmt::fmt")[0] == 0
+    written = json.loads(read(path))
+    assert written["dependencies"] == ["fmt"]
+
+    def edited(change):
+        manifest = json.loads(json.dumps(written))
+        change(manifest)
+        path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        return read(path)
+
+    kept = deps(project)
+    mine = edited(lambda manifest: manifest["dependencies"].append("zlib"))
+    code, out = add("spdlog/1.14.1", "spdlog::spdlog")
+    assert code == 1 and "PK413" in out and "vcpkg.json has zlib, and deps.json" in out, out
+    assert "pk dep add zlib/VERSION --manager vcpkg" in out and read(path) == mine and "spdlog" not in deps(
+        project)["packages"], out
+    code, out = pk("dep", "switch", "fetch", cwd=project)
+    assert code == 2 and "PK413" in out and deps(project)["manager"] == "vcpkg" and read(path) == mine, out
+    code, out = pk("dep", "check", cwd=project)
+    assert code == 1 and "vcpkg.json has zlib" in out, out
+
+    assert add("zlib/1.3.1", "ZLIB::ZLIB")[0] == 0
+    assert json.loads(read(path))["dependencies"] == ["fmt", "zlib"]
+    assert pk("dep", "remove", "zlib", cwd=project)[0] == 0
+    assert read(path) == json.dumps(written, indent=2) + "\n"
+
+    mine = edited(lambda manifest: manifest["dependencies"].remove("fmt"))
+    code, out = add("spdlog/1.14.1", "spdlog::spdlog")
+    assert code == 1 and "doesn't have fmt any more" in out and "pk dep remove fmt" in out and read(path) == mine, out
+    edited(lambda manifest: manifest.update(overrides=[]))
+    code, out = add("spdlog/1.14.1", "spdlog::spdlog")
+    assert code == 1 and 'vcpkg.json has "overrides"' in out, out
+    assert pk("dep", "switch", cwd=project)[0] == 0
+    assert read(path) == json.dumps(written, indent=2) + "\n"
+
+    # one that isn't pk's stays, whatever the command
+    foreign = '{ "dependencies": ["boost-asio"] }\n'
+    path.write_text(foreign, encoding="utf-8")
+    for command in (["switch"], ["remove", "fmt"], ["switch", "fetch"], ["switch", "vcpkg"]):
+        code, out = pk("dep", *command, cwd=project)
+        assert read(path) == foreign, out
+        if command[-1] != "fetch":  # which has no use for the file
+            assert code != 0 and "was not written by pk" in out, out
+    assert deps(project)["manager"] == "fetch"
+    path.unlink()
+    (project / "deps.json").write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8")
+    assert pk("dep", "switch", cwd=project)[0] == 0
+
+    # without build/ only what the file has more than deps.json counts
+    shutil.rmtree(project / "build", ignore_errors=True)
+    edited(lambda manifest: manifest["dependencies"].remove("fmt"))
+    managers.check_vcpkg_json(str(project), managers.vcpkg_text(deps(project)))
+    edited(lambda manifest: manifest["dependencies"].append("zlib"))
+    with pytest.raises(managers.EditedError):
+        managers.check_vcpkg_json(str(project), managers.vcpkg_text(deps(project)))
+    path.write_text(json.dumps(written, indent=2) + "\n", encoding="utf-8")
+    assert pk("dep", "switch", "fetch", cwd=project)[0] == 0 and not path.exists()
+
+
 # cpm and spack get the entries QCDX knows; a package nothing knows is named
 def test_switch_fills_known_entries(pk, tmp_path):
     assert pk("new", "rocket", "--no-git", "--tests=gtest")[0] == 0
@@ -380,7 +453,7 @@ def test_dep_commands_without_conan(pk, tmp_path):
     assert deps(project)["packages"]["fmt"]["fetch"] == {"git": "https://example.com/fmt.git", "tag": "11.0.2"}
     for args in (("lock",), ("update",)):
         code, out = pk("dep", *args, cwd=project)
-        assert code == 0 and "no package is on Conan" in out, (args, out)
+        assert code == 0 and "no package is on Conan" in out, f"{args}\n{out}"
     code, out = pk("dep", "why", "fmt", cwd=project)
     assert code == 1 and "read Conan's graph" in out, out
     code, out = pk("dep", "rm", "fmt", cwd=project)
@@ -402,7 +475,7 @@ def test_manifest_validation(pk, tmp_path):
     assert code == 1, out
     for text in ("'vcpkg.baseline' is a commit", "'conda.channels' must be a list", "unknown cpm key 'nope'",
                  "'cpm.source' must be a string", "'manager' must be one of", "tool packages run from Conan"):
-        assert text in out, (text, out)
+        assert text in out, f"{text}\n{out}"
 
 
 # verify, package and release build inside Conan: packages from vcpkg/conda/spack/xrepo can't go

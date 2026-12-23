@@ -83,9 +83,12 @@ def commit() -> str:
         pass
     root = source_root()
     if root is not None and (root / ".git").exists():
-        import subprocess
+        from . import system
 
-        result = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True)
+        try:
+            result = system.git(["rev-parse", "HEAD"], root)
+        except OSError:
+            return ""
         if result.returncode == 0:
             return result.stdout.strip()
     return ""
@@ -101,8 +104,9 @@ def copy_tree(source, target: Path, skip: Iterable[str] = SKIP) -> None:
         if os.name == "nt":
             return
         real = Path(str(source))
-        if real.is_file():  # source checkout or installed wheel: keep the mode exactly
-            target.chmod(real.stat().st_mode & 0o777)
+        if real.is_file():  # source checkout or installed wheel: keep the mode
+            # writable whatever the original is: Nix's store and HPC module folders are read-only
+            target.chmod(real.stat().st_mode & 0o777 | stat.S_IWUSR)
         elif data.startswith(b"#!"):  # inside pk.pyz modes are unreadable: scripts get +x
             target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         return
@@ -128,8 +132,8 @@ def copy_kit(target: Path) -> None:
 def cache_dir() -> Path:
     """QCDX's own cache, per user: the kit of a zipapp, extracted."""
     if os.name == "nt":
-        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "qcdx" / "cache"
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "qcdx"
+        return Path(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local")) / "qcdx" / "cache"
+    return Path(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")) / "qcdx"
 
 
 def real_kit_root() -> Path:

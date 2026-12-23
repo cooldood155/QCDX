@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 
 import pytest
@@ -72,6 +73,30 @@ def test_store_and_check(kits):
     assert kits.check(path)
     with pytest.raises(kits.KitError):
         kits.store_kit(str(ROOT), "9.9.9", {}, force=False)
+
+
+# Two pk's storing one kit: the second finds it there, and leaves it alone
+def test_two_store_one_kit(kits, monkeypatch):
+    replace, others = os.replace, []
+
+    def another_pk_was_first(source, target):
+        if ".new-" in str(source) and not others:
+            others.append(shutil.copytree(source, target))
+        return replace(source, target)
+
+    monkeypatch.setattr(os, "replace", another_pk_was_first)
+    path = kits.store_kit(str(ROOT), "9.9.9", {"origin": "test"})
+    assert others == [path] and kits.check(path) == []
+    assert os.listdir(os.path.dirname(path)) == ["9.9.9"]
+
+
+# A kit that is still being copied, or was left half copied, is not a kit yet
+def test_half_a_kit_is_not_listed(kits, monkeypatch):
+    seen = []
+    monkeypatch.setattr(kits, "write_manifest",
+                        lambda kit, data: seen.append((os.path.basename(kit), kits.installed())))
+    kits.store_kit(str(ROOT), "9.9.9", {})
+    assert seen[0][0].startswith(".9.9.9.new-") and seen[0][1] == []
 
 
 # Only kits that know about sharing (pklib/kits.py) can be shared
@@ -439,9 +464,30 @@ def test_shared_project_builds_with_pulled_files(pk, tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PULLED-INTO-THE-BUILD" in result.stdout
     env["PK_KITS"] = str(tmp_path / "empty")
-    result = subprocess.run(["cmake", "--preset", "native-minsizerel"], cwd=str(project), env=env,
-                            capture_output=True, text=True)
-    assert result.returncode != 0 and "PK206" in result.stderr
+    result = subprocess.run(["cmake", "--preset", "native-minsizerel"], cwd=str(project),
+                            env=dict(env, PK_KIT_DOWNLOAD="OFF"), capture_output=True, text=True)
+    assert result.returncode != 0 and "PK206" in result.stderr and "PK_KIT_DOWNLOAD is OFF" in result.stderr
+
+    # and no kit on the machine: CMake downloads the release's, once, and the pulled files are laid over it
+    def configure(url):
+        result = subprocess.run(["cmake", "--preset", "native-minsizerel"], cwd=str(project),
+                                env=dict(env, PK_KIT_URL=url), capture_output=True, text=True)
+        return result.returncode, result.stdout + result.stderr
+
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    code, out = configure(mirror.as_uri())
+    assert code != 0 and "PK206" in out and "could not be downloaded: file://" in out, out
+    (mirror / f"v{__version__}.tar.gz").write_text("<html>sign in first</html>")
+    code, out = configure(mirror.as_uri())
+    assert code != 0 and "what came back is not an archive" in out, out
+    with tarfile.open(mirror / f"v{__version__}.tar.gz", "w:gz") as archive:
+        archive.add(ROOT / "cmake" / "projectkit", f"QCDX-{__version__}/cmake/projectkit",
+                    filter=lambda item: None if "__pycache__" in item.name else item)
+    code, out = configure(mirror.as_uri())
+    assert code == 0 and "downloading file://" in out and "PULLED-INTO-THE-BUILD" in out, out
+    code, out = configure((tmp_path / "gone").as_uri())
+    assert code == 0 and "downloading" not in out, out
 
 
 # pk doctor says when the QCDX that ran it is newer than the kit
@@ -459,4 +505,4 @@ def test_doctor_names_a_newer_qcdx(pk, tmp_path):
 def test_config_new_kit(pk):
     assert pk("config", "set", "new.kit", "shared")[0] == 0
     code, out = pk("config", "set", "new.kit", "not/a/kit")
-    assert code != 0 and "saved kit" in out
+    assert code != 0 and "a kit 'pk kit list' shows" in out

@@ -8,7 +8,8 @@ function(pk_try_compile_option target condition flag)
   pk_main_language(language)
   string(MAKE_C_IDENTIFIER "${PROJECT_NAME}_has_c_${flag}" probe)
 
-  if(CMAKE_${language}_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+  pk_frontend_variant(${language} variant)
+  if(variant STREQUAL "GNU")
     string(APPEND CMAKE_REQUIRED_FLAGS " -Werror")
   endif()
 
@@ -27,6 +28,52 @@ function(pk_try_link_option target condition flag)
   if(${probe})
     target_link_options(${target} INTERFACE "$<${condition}:${flag}>")
   endif()
+endfunction()
+
+# Whether a compiler cache can compile here. One that can't write its folder (a
+# container's user with no home, a used up quota) fails every compile, and one
+# in front of the compiler already (CXX="ccache g++") needs no second one.
+function(pk_compiler_cache_works PROGRAM OUT_VAR)
+  pk_main_language(lang)
+  set(compiler "${CMAKE_${lang}_COMPILER}")
+  file(REAL_PATH "${compiler}" real)
+  cmake_path(GET real STEM real_name)
+  if(real_name MATCHES "^(ccache|sccache)$")
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    return()
+  endif()
+
+  set(key "${PROGRAM}|${compiler}")
+  if(NOT "$CACHE{PK_COMPILER_CACHE_CHECKED}" STREQUAL key)
+    set(dir "${CMAKE_BINARY_DIR}/CMakeFiles/pk-compiler-cache")
+    if(lang STREQUAL "CXX")
+      set(source check.cpp)
+    else()
+      set(source check.c)
+    endif()
+    file(WRITE "${dir}/${source}" "int pk_check(void) { return 0; }\n")
+    pk_frontend_variant(${lang} variant)
+    if(variant STREQUAL "MSVC")
+      set(args /nologo /c ${source} /Focheck.obj)
+    else()
+      set(args -c ${source} -o check.o)
+    endif()
+    execute_process(COMMAND "${PROGRAM}" "${compiler}" ${args}
+      WORKING_DIRECTORY "${dir}"
+      RESULT_VARIABLE status OUTPUT_VARIABLE said ERROR_VARIABLE said)
+    if(status EQUAL 0)
+      set(works TRUE)
+    else()
+      set(works FALSE)
+      string(REGEX REPLACE "\n.*$" "" said "${said}")
+      message(NOTICE
+        "${PROJECT_NAME}: building without ${PROGRAM}, it can't compile here "
+        "(${said})")
+    endif()
+    set(PK_COMPILER_CACHE_CHECKED "${key}" CACHE INTERNAL "")
+    set(PK_COMPILER_CACHE_WORKS "${works}" CACHE INTERNAL "")
+  endif()
+  set(${OUT_VAR} "$CACHE{PK_COMPILER_CACHE_WORKS}" PARENT_SCOPE)
 endfunction()
 
 macro(pk_add_options_target)
@@ -56,18 +103,18 @@ macro(pk_add_options_target)
   set(_pk_msvc
     "$<OR:$<COMPILE_LANG_AND_ID:C,${_pk_msvc_c_ids}>,$<COMPILE_LANG_AND_ID:CXX,${_pk_msvc_cxx_ids}>>")
 
-  if(CMAKE_${_pk_main_lang}_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+  pk_frontend_variant(${_pk_main_lang} _pk_variant)
+  if(_pk_variant STREQUAL "GNU")
     set(${PK_PREFIX}_COMPILER_LIKE_GNU ON CACHE INTERNAL "")
     set(${PK_PREFIX}_COMPILER_IS_MSVC OFF CACHE INTERNAL "")
     set(_pk_compiler "${_pk_gnu_like}")
-  elseif(CMAKE_${_pk_main_lang}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  elseif(_pk_variant STREQUAL "MSVC")
     set(${PK_PREFIX}_COMPILER_LIKE_GNU OFF CACHE INTERNAL "")
     set(${PK_PREFIX}_COMPILER_IS_MSVC ON CACHE INTERNAL "")
     set(_pk_compiler "${_pk_msvc}")
   else()
     message(FATAL_ERROR
-      "Unsupported compiler front-end: "
-      "${CMAKE_${_pk_main_lang}_COMPILER_FRONTEND_VARIANT}")
+      "Unsupported compiler front-end: ${_pk_variant}")
   endif()
 
   if(${PK_PREFIX}_SANITIZE)
@@ -191,6 +238,14 @@ macro(pk_add_options_target)
 
   if(${PK_PREFIX}_COVERAGE)
     if(${PK_PREFIX}_COMPILER_LIKE_GNU)
+      set(CMAKE_REQUIRED_LINK_OPTIONS --coverage)
+      check_compiler_flag(${_pk_main_lang} --coverage ${PK_PREFIX}_HAS_COVERAGE)
+      unset(CMAKE_REQUIRED_LINK_OPTIONS)
+      if(NOT ${PK_PREFIX}_HAS_COVERAGE)
+        message(FATAL_ERROR
+          "This toolchain cannot build with --coverage; the runtime library is "
+          "probably not installed")
+      endif()
       target_compile_options(${_pk_target} INTERFACE
         "$<${_pk_gnu_like}:--coverage>"
         "$<${_pk_gnu_like}:-g>"
@@ -242,6 +297,9 @@ macro(pk_add_options_target)
     find_program(${PK_PREFIX}_COMPILER_CACHE NAMES ccache sccache)
 
     if(${PK_PREFIX}_COMPILER_CACHE)
+      pk_compiler_cache_works("${${PK_PREFIX}_COMPILER_CACHE}" _pk_cache_works)
+    endif()
+    if(${PK_PREFIX}_COMPILER_CACHE AND _pk_cache_works)
       foreach(_pk_lang IN ITEMS C CXX)
         if(NOT CMAKE_${_pk_lang}_COMPILER_LAUNCHER)
           set(CMAKE_${_pk_lang}_COMPILER_LAUNCHER

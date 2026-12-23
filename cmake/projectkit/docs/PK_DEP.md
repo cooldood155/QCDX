@@ -46,7 +46,7 @@ each other or keeps versions pinned, and sooner or later they drift.
   the pins; see [What can change a version](#what-can-change-a-version).
 - **Python.** `pk dep` has to edit JSON transactionally, and since Conan
   already needs Python it adds nothing new to install (standard library only,
-  Python 3.8+). The rest of `pk` is Python for the same reason.
+  Python 3.9+). The rest of `pk` is Python for the same reason.
 
 ## deps.json
 
@@ -446,7 +446,12 @@ pk dep set zlib --manager default        # back on deps.json's default
 
 pk writes `vcpkg.json` (manifest mode) from `deps.json`'s packages on vcpkg,
 before every configure that needs it: commit it, but change `deps.json`, not
-it. A package's port is its name, unless its entry says otherwise:
+it. When there is an edit of yours in it (`vcpkg add port zlib`, a port taken
+out, a new key), pk doesn't write over it. It stops with PK413, names what
+only the file has, and gives both ways on: `pk dep add` puts the port into
+`deps.json`, `pk dep switch` writes the file again without it.
+
+A package's port is its name, unless its entry says otherwise:
 
 ```json
 "vcpkg": { "port": "sqlite3", "features": ["fts5"], "default_features": false, "platform": "!windows" }
@@ -656,6 +661,40 @@ Conan, with the same limit, and need at least one package on Conan. Either
 way they stop with PK301 and say which packages are in the way. The Conan
 files (`conanfile.py`, `conan.lock`, `profiles/`) stay in the project on every
 manager, so switching back is one command.
+
+### Which one to take
+
+One manager per project is the easy way to stay out of trouble. Two managers
+don't know about each other, so when both bring a zlib along, nothing makes it
+the same zlib, and mixing managers is how that happens. Start with Conan (or
+vcpkg, when that's what you use already) and take a single package from `fetch`
+or `cpm` when the first one doesn't have it.
+
+## Behind a proxy, offline, or with a mirror
+
+pk passes your environment on as it is, so each tool reads the proxy settings
+it always reads. When a server can't be reached, pk says which one (PK402).
+
+| Who downloads | Proxy | A proxy with a certificate of its own | A mirror |
+| :-- | :-- | :-- | :-- |
+| Conan | `HTTPS_PROXY`, or `core.net.http:proxies` in Conan's `global.conf` | `core.net.http:cacert_path=FILE.pem` in `global.conf` | `conan remote add NAME URL`, and `conan remote disable conancenter` |
+| `fetch` and `cpm`, git sources | `HTTPS_PROXY`, or `git config --global http.proxy URL` | `git config --global http.sslCAInfo FILE.pem` | `git config --global url."https://git.example.com/".insteadOf "https://github.com/"` |
+| `fetch`, archives | `HTTPS_PROXY` | `SSL_CERT_FILE=FILE.pem` | the `"url"` in `deps.json` (its `sha256` stays the same) |
+| CMake, a shared kit | `HTTPS_PROXY` | `SSL_CERT_FILE=FILE.pem` | `PK_KIT_URL` ([`KIT.md`](KIT.md#where-a-shared-kit-comes-from)) |
+| `pk kit install` | `HTTPS_PROXY` | `SSL_CERT_FILE=FILE.pem` | `PK_KIT_INDEX` ([`KIT.md`](KIT.md#the-kits-on-this-machine)) |
+| vcpkg, xrepo, conda, Spack | their own settings | their own settings | their own settings |
+
+`global.conf` is in the folder `conan config home` prints.
+
+With no network at all, a machine needs what another one downloaded before:
+
+- **pk**: `pk.pyz` from a release is all of QCDX in one file.
+- **Conan**: `conan cache save "*:*" --file=packages.tgz` on one machine,
+  `conan cache restore packages.tgz` on the other, then
+  `pk deps -- --no-remote`. A build doesn't ask Conan again until `deps.json`,
+  the lock or a profile changes.
+- **`fetch` and `cpm`**: copy `~/.pk/fetch`, or point `PK_FETCH_CACHE` at a
+  shared folder. What is in there is never downloaded again.
 
 ## Moving an existing project over
 

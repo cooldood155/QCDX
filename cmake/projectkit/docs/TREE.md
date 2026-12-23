@@ -14,6 +14,7 @@ sample, `.clangd` or the pre-commit hooks.
 pk new rocket --tree=minimal            # kit, scripts, settings, profiles in .pk/
 pk new rocket --omit=tools,pre-commit   # classic places, two parts left out
 pk tree                                 # this project's tree, drawn
+pk tree minimal                         # that tree, drawn
 pk tree apply minimal                   # move an existing project to a tree
 pk tree draw                            # write .pk/tree.txt to edit
 pk tree apply .pk/tree.txt              # move the project to the edited drawing
@@ -135,8 +136,8 @@ path (`.clangd`, `tools/`).
 ### As a drawing
 
 A drawing is a picture of the tree. `pk tree draw` writes the current one to
-`.pk/tree.txt`; outside a project `pk tree minimal > my.tree` prints one to
-start from.
+`.pk/tree.txt`; `pk tree minimal > my.tree` prints another to start from, in a
+project and outside one.
 
 ```plaintext
 rocket/
@@ -189,9 +190,12 @@ Flags: `--omit=PART,...` leaves more parts out, `--dry-run` shows the plan
 only, `--yes` skips the question, `--no-commit` stages without committing.
 Applying needs no uncommitted changes in the files that move.
 
-A part left out cannot be brought back by `apply`: its files are gone from
-the project. Make a scratch project with it (`pk new tmp`) and copy the files
-over, then add the part's line back.
+A part left out cannot be brought back by `apply`: its files are gone from the
+project (`apply` says which `--omit=` works without them). To bring one back,
+make a scratch project of the same name with it (`pk new NAME tmp`). Copy the
+files over, and the part's `add_subdirectory()` block from its `CMakeLists.txt`.
+Then take the part out of `omit` in `.pk/tree.conf` by hand; `pk tree check`
+says when it fits.
 
 ## When a tree breaks
 
@@ -205,7 +209,8 @@ the files. Two things can still go wrong, and both have one answer:
   every pk command stops with a message instead of failing halfway.
   `pk tree check` lists what does not match; `pk tree reset` restores the last
   tree that matches the files (`.pk/tree.conf` itself, else the committed one,
-  else the classic tree).
+  else the classic tree, else any tree `pk tree list` names). It works with
+  `.pk/tree.conf` deleted or full of garbage too.
 
 `.pk/tree.txt` is a scratch file: the template's `.gitignore` ignores it.
 

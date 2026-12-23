@@ -8,7 +8,7 @@ cross build it, and keep its kit up to date. The short version:
 pipx install "qcdx[tools]"
 pk new myproject --description="What this project is" --license=MIT
 cd myproject
-pk doctor --fix
+pk doctor
 pk build
 pk run
 pk test
@@ -87,9 +87,10 @@ pk --version
 ```
 
 This installs `pk` (and the same command as `qcdx`) on `PATH`, so it works
-from every shell. Tools already on the system are always used before the ones
-the extra brings. `pipx upgrade qcdx` updates it; existing projects don't
-change until you `pk sync` them (10).
+from every shell. Tools already on the system are used before the ones the
+extra brings, unless they are too old (CMake before 3.25, Conan before 2.4).
+`pipx upgrade qcdx` updates it; existing projects don't change until you
+`pk sync` them (10).
 
 ### 1.3 Other ways to get pk
 
@@ -156,10 +157,13 @@ Without the GitHub CLI, press **Use this template** on its page, create the
 repository and clone it. Then give the project its own name. The rename covers
 directories, file names and file contents, and refuses to run on a dirty tree
 so `git diff` shows exactly what it changed (`--dry-run` shows the plan
-first):
+first). `--allow-ambiguous` is needed because the template's name, `qcdx`, is
+also a word of the kit; the template's own docs go first, since they are about
+QCDX:
 
 ```bash
-./scripts/pk.py rename myproject --description="What this project is" --version=0.1.0
+git rm -rq docs CHANGELOG.md && git commit -qm "Drop the template's own docs"
+./scripts/pk.py rename myproject --allow-ambiguous --description="What this project is" --version=0.1.0
 git diff --stat
 git add -A && git commit -m "Rename to myproject"
 ```
@@ -181,27 +185,32 @@ the rest work on it. `pk eject` takes it all back:
 
 ### 2.4 No pk at all
 
+A project made with pk doesn't need pk to build. Whoever clones it can use
+CMake (and Conan, when the packages come from there) with the presets in
+`CMakePresets.json`; the commands are in the project's own README and in
+[section 3](#3-first-build).
+
 The kit is also a CMake package (`find_package(QCDX)`, or `FetchContent` from
 a release) for a project of your own layout and your own build commands:
-[`README.md`](../README.md#without-pk-new).
+[`README.md`](https://github.com/cooldood155/QCDX#without-pk-new).
 
 ## 3. First build
 
 ```bash
-pk doctor --fix
+pk doctor
 pk build
 pk run
 pk test
 ```
 
 `doctor` checks the tools, their versions and the compiler against the
-project's standards, and prints the command that fixes each problem. `--fix`
-makes Conan's default profile when there is none (Conan needs one per
-machine), the only thing it changes; everything else it leaves to you. `build` installs the dependencies, configures and builds,
-each only when needed, one line per step: `-v` shows every command and all of
-its output, and `build/pk-logs/` keeps it either way. `run` builds the
-application and starts it. `test` turns the tests on in the tree, builds and
-runs ctest.
+project's standards, and prints the command that fixes each problem. `build`
+installs the dependencies, configures and builds, each only when needed, one
+line per step: `-v` shows every command and all of its output, and
+`build/pk-logs/` keeps it either way. Conan needs a default profile on every
+machine; the first build makes it when there is none (`pk doctor --fix` does,
+too). `run` builds the application and starts it. `test` turns the tests on in
+the tree, builds and runs ctest.
 
 When something fails, `pk fix` applies the fix pk printed and runs the command
 again, and `pk explain` says what the error means.
@@ -210,7 +219,7 @@ Build types are `debug` (default), `release`, `relwithdebinfo` and
 `minsizerel`: `pk build release`. Options are remembered per build tree:
 
 ```bash
-pk build --werror --lib=both
+pk build --werror --lto
 pk test --sanitize=address,undefined
 ```
 
@@ -236,15 +245,16 @@ each ([`PK.md`](../cmake/projectkit/docs/PK.md#ides)).
 `pk` only decides which steps are needed; they can always be run by hand:
 
 ```bash
-./scripts/package.py install --build_type=Debug
+conan install . -pr:a profiles/native -s build_type=Debug --build=missing
 cmake --preset native-debug
-cmake --build build/native-debug
-ctest --test-dir build/native-debug --output-on-failure
+cmake --build --preset native-debug
+ctest --preset native-debug
 ```
 
-`package.py install` runs `conan install`, which writes
-`build/Debug/generators/conan_toolchain.cmake` and the dependency data files.
-The presets point at that toolchain, so it comes first.
+`conan install` writes `build/Debug/generators/conan_toolchain.cmake` and the
+dependency data files. The presets point at that toolchain, so it comes first.
+Without a package on Conan (`--deps=none`, `fetch`, `cpm`, `system`) there is
+no such step.
 `cmake --preset native-debug` configures; the kit checks that Conan's output
 exists for that build type and belongs to it, so a mismatch stops there with a
 readable message. `cmake --workflow --preset native-debug` is configure, build
@@ -253,6 +263,12 @@ and test in one command.
 ## 4. Add your own code
 
 ### 4.1 A library
+
+The code a new project starts with is a sample to replace: `core.hpp`,
+`core.cpp`, the application's `main.cpp`, the test, and
+`scripts/helpers/verify/consumer.cpp`, the program `pk stage` and `pk verify`
+build against the installed library. Change that one with the headers and
+functions it uses.
 
 Put sources in `src/<project>/` and public headers in `include/<project>/`,
 then in `src/CMakeLists.txt`:
@@ -266,8 +282,9 @@ pk_create_library(
 
 The kind is deduced from what exists: sources mean a compiled library, public
 headers with no sources mean header-only, nothing means an interface library.
-Add `LOCKED_STATIC`, `LOCKED_SHARED` or `LOCKED_STATIC_SHARED` to pin the
-linkage instead of following `<PREFIX>_LIBRARY_TYPE`.
+It is static unless you ask for another: `pk build --lib=shared` (or `both`), or
+`-DBUILD_SHARED_LIBS=ON` with plain CMake. `LOCKED_STATIC`, `LOCKED_SHARED` or
+`LOCKED_STATIC_SHARED` in the call pins it to one.
 
 Public headers need the generated export macro, or a shared build exports
 nothing:
@@ -408,8 +425,9 @@ pk verify run --build_type=Debug,Release,RelWithDebInfo,MinSizeRel
 
 This runs the full pipeline per build type: workflow, library type matrix,
 auto-discovery probe, install, a consumer project that only sees installed
-files, CPack, and host tools. `--keep` leaves the build trees in place while
-you debug. Full detail in [`VERIFY.md`](../cmake/projectkit/docs/VERIFY.md).
+files, CPack, and host tools. It starts from nothing: `build/` and `stage/` are
+removed first, your own build trees too. `--keep` leaves what it built in place
+while you debug. Full detail in [`VERIFY.md`](../cmake/projectkit/docs/VERIFY.md).
 
 For a quicker check of only the tree you are working in, `stage` installs it
 into `stage/`, checks the result and writes every finding to
@@ -444,7 +462,7 @@ def requirements(self):
 Then:
 
 ```cmake
-find_package(myproject REQUIRED)
+find_package(myproject CONFIG REQUIRED)
 target_link_libraries(other PRIVATE myproject::myproject)
 ```
 
@@ -579,7 +597,7 @@ infrastructure in `.pk/`): [`TREE.md`](../cmake/projectkit/docs/TREE.md).
 ```text
 [ ] pipx install "qcdx[tools]"   (or 1.3)
 [ ] pk new myproject             (or 2.2 to 2.4)
-[ ] pk doctor --fix              ends with 'ready'
+[ ] pk doctor                    ends with 'ready'
 [ ] pk build
 [ ] pk test
 [ ] pk verify run --build_type=Debug
@@ -593,8 +611,14 @@ infrastructure in `.pk/`): [`TREE.md`](../cmake/projectkit/docs/TREE.md).
 | :-- | :-- |
 | `pk: command not found` | The installer's folder isn't on `PATH` yet: open a new shell after `pipx ensurepath`, or see [`RUNNING_PK.md`](RUNNING_PK.md#troubleshooting). |
 | `error[PK...]` | `pk explain` says what it means, `pk fix` applies the fix. |
-| No default Conan profile (PK405) | `pk doctor --fix` makes it. |
-| `pk doctor`: `cmake 3.28.3, the project needs 3.30+` | An older CMake on `PATH` (Ubuntu 24.04's) comes before the one `qcdx[tools]` brought. Remove it (`sudo apt remove cmake`), or name the new one: `export PK_CMAKE=~/.local/share/pipx/venvs/qcdx/bin/cmake` (in `~/.bashrc` to keep it). |
+| `no connection to github.com` (PK402) | No network, or a proxy: set `HTTPS_PROXY`. More in [`PK_DEP.md`](../cmake/projectkit/docs/PK_DEP.md#behind-a-proxy-offline-or-with-a-mirror). |
+| `the project needs CMake 3.25 or newer` (PK502) | The only CMake here is older (Ubuntu 22.04's, Debian 11's). `pk fix` installs a newer one, which pk takes even when the old one comes first on `PATH`. |
+| `gcc 9 has no C++23` (PK401) | The compiler is older than the project's standards: `pk fix` lowers them to its newest (`pk std 20 23`), or install a newer compiler. |
+| `CMake can't build in a folder with ';' in its path` (PK904 from `pk new`, PK214 in a project) | CMake or Ninja reads the sign as something else. Move the project; spaces, accents and brackets are fine. |
+| `rocket.exe is still running` (PK608) | Windows doesn't replace a program that runs. Close it; without a window it is in the Task Manager. |
+| `had no memory left for the compiler` (PK607) | Too many compilers at once for this machine: `pk fix` takes half, `pk build -j1` one. |
+| `Smart App Control ... blocks a program` (PK216) | Windows 11 blocks new programs nobody has signed, the ones you build too: `pk explain PK216`. |
+| `files ... were dated in the future` | A zip from another time zone, or a clock that was ahead. pk has fixed it. |
 | `A build type must be specified` | Configured with plain `cmake`, without a preset. Use `pk build`, or `cmake --preset native-debug`. |
 | `Conan has not generated dependencies for Debug yet` | The dependencies weren't installed for this build type. `pk build` installs them when needed (`pk deps` by itself). |
 | `is not the Conan output for that build type` | The preset's toolchain belongs to another build type. Use the matching preset, or pass `-DCMAKE_TOOLCHAIN_FILE` explicitly. |

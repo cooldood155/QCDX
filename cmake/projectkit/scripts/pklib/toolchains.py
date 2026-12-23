@@ -67,15 +67,22 @@ def msvc_family(name: str) -> str:
     return ""
 
 
+def _which(program: str) -> str:
+    """shutil.which(), which takes C:\\...\\gcc for gcc.exe only since Python 3.12.
+    Windows' PATHEXT says .EXE and CMake .exe: a compiler whose name changes by
+    a letter makes CMake throw the tree's cache away, your flags with it."""
+    found = shutil.which(program) or ""
+    if os.name == "nt":
+        found = re.sub(r"\.exe$", ".exe", found or shutil.which(f"{program}.exe") or "", flags=re.IGNORECASE)
+    return found.replace("\\", "/")
+
+
 def _find(program: str) -> str:
-    if os.path.dirname(program):
-        return program if os.path.isfile(program) else (shutil.which(program) or "")
-    found = shutil.which(program)
-    if found:
-        return found
+    if os.path.dirname(program) and os.path.isfile(program):
+        return program.replace("\\", "/")
     from . import tools
 
-    return tools.find(program) or ""
+    return _which(program) or ("" if os.path.dirname(program) else (tools.find(program) or "").replace("\\", "/"))
 
 
 def resolve(name: str) -> Toolchain:
@@ -99,16 +106,16 @@ def resolve(name: str) -> Toolchain:
             raise ToolchainError(f"no '{os.path.basename(cc)}' on PATH{where}")
         if not found_cxx:
             raise ToolchainError(f"'{cc}' is there, but its C++ compiler '{cxx}' is not on PATH")
-        return Toolchain(wanted, found_cc.replace("\\", "/"), found_cxx.replace("\\", "/"), family)
+        return Toolchain(wanted, found_cc, found_cxx, family)
     cc = wanted
     cxx = cxx_for(cc)
-    found_cc = shutil.which(cc)
-    found_cxx = shutil.which(cxx)
+    found_cc = _which(cc)
+    found_cxx = _which(cxx)
     if not found_cc:
         raise ToolchainError(f"no C compiler '{cc}' on PATH")
     if not found_cxx:
         raise ToolchainError(f"'{cc}' is there, but its C++ compiler '{cxx}' is not on PATH")
-    return Toolchain(wanted, found_cc.replace("\\", "/"), found_cxx.replace("\\", "/"))
+    return Toolchain(wanted, found_cc, found_cxx)
 
 
 def kind_of(toolchain: Toolchain, version_text: str) -> str:
@@ -124,24 +131,26 @@ def kind_of(toolchain: Toolchain, version_text: str) -> str:
 
 def same_compiler(cached: str, wanted: str) -> bool:
     """Whether a tree's cached CMAKE_CXX_COMPILER is the wanted one, the way
-    CMake compares them: another path to the same file (/usr/bin/c++ and
-    /usr/bin/clang++ on macOS) still makes CMake throw its cache away."""
-    if not cached:
-        return False
-    return os.path.normcase(os.path.normpath(cached)) == os.path.normcase(os.path.normpath(wanted))
+    CMake compares them, letter by letter: another path to the same file
+    (/usr/bin/c++ and /usr/bin/clang++ on macOS, g++.EXE on Windows) still
+    makes CMake throw its cache away."""
+    return bool(cached) and os.path.normpath(cached) == os.path.normpath(wanted)
 
 
 def user_default(home: Optional[str] = None) -> str:
     """build.toolchain in ~/.pk/config (PK_HOME moves it)."""
     folder = home or os.environ.get("PK_HOME") or os.path.join(os.path.expanduser("~"), ".pk")
     try:
-        with open(os.path.join(folder, "config"), encoding="utf-8") as file:
-            for line in file:
-                key, sep, value = line.strip().partition("=")
-                if sep and key.strip() == "build.toolchain":
-                    return value.strip().strip("\"'")
+        with open(os.path.join(folder, "config"), "rb") as file:
+            data = file.read()
     except OSError:
-        pass
+        return ""
+    # PowerShell's '>' saves UTF-16
+    text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key.strip() == "build.toolchain":
+            return value.strip().strip("\"'")
     return ""
 
 
@@ -150,8 +159,8 @@ def windows_default(nt: bool, env, have) -> str:
     outside MSYS2 (PowerShell, cmd): the gcc or clang on PATH, which CMake
     takes when Visual Studio's cl isn't there, named for Conan too, whose own
     detection would take Visual Studio's MSVC instead. '' leaves it to
-    detection: MSYS2 (MSYSTEM), CC set, a Developer Prompt (cl on PATH), or no
-    such compiler."""
-    if not nt or env.get("MSYSTEM") or env.get("CC") or have("cl"):
+    detection: MSYS2 (MSYSTEM), CC or CXX set, a Developer Prompt (cl on PATH),
+    or no such compiler."""
+    if not nt or env.get("MSYSTEM") or env.get("CC") or env.get("CXX") or have("cl"):
         return ""
     return next((name for name in ("gcc", "clang") if have(name)), "")

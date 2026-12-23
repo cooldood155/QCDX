@@ -14,12 +14,14 @@ The installed command knows where it runs:
 
 | Where you run it | What `pk` does |
 | --- | --- |
-| Outside any project | `pk new`, `pk list`, `pk tree`, `pk config`, `pk --version`, `pk cmake-dir` and `pk help` |
+| Outside any project | `pk new`, `pk adopt`, `pk list`, `pk tree`, `pk config`, `pk kit`, `pk shell-init`, `pk explain`, `pk cmake-dir`, `pk --version` and `pk help` |
 | Anywhere inside a project | runs that project's own `scripts/pk.py` (wherever its tree puts the scripts) with the same arguments |
 
 Inside a QCDX project, the pk version the project vendors is the version
-used (`pk config` is the one exception: it is always the installed QCDX's). Upgrading QCDX does not change your existing projects: `pk sync`
-inside of that project does, when asked for.
+used (`pk new`, `config`, `kit`, `adopt`, `eject`, `cmake-dir` and `--version`
+are the exceptions: they are always the installed QCDX's). Upgrading QCDX does
+not change your existing projects: `pk sync` inside of that project does, when
+asked for.
 
 Pick the section that matches how you want to use/install QCDX:
 
@@ -29,6 +31,8 @@ Pick the section that matches how you want to use/install QCDX:
 | Working on QCDX, from a clone | [2. Install from a clone](#2-install-from-a-clone) |
 | Python Zip Application (`pk.pyz`) | [3. Run the single-file pk.pyz](#3-run-the-single-file-pkpyz) |
 | No install / just testing | [4. Use the project's own script](#4-use-the-projects-own-script) |
+
+Then [completion](#completion-and-pk-in-your-shell), for any of them.
 
 *Every section requires Python 3.9 or newer.*
 
@@ -69,9 +73,10 @@ still need compiler(s)):
 pipx install "qcdx[tools]"
 ```
 
-*Tools* already installed on the system are always used over the ones the extra
-brings in. On MSYS2, install CMake and Ninja with pacman and leave the extra
-out: PyPI has no CMake or Ninja built for MSYS2's Python.
+*Tools* already on the system are used before the ones the extra brings, unless
+they are too old (CMake before 3.25, Conan before 2.4). On MSYS2, install CMake
+and Ninja with pacman and leave the extra out: PyPI has no CMake or Ninja built
+for MSYS2's Python.
 
 **Update or remove** it later:
 
@@ -210,30 +215,36 @@ python scripts\pk.py build  # PowerShell, cmd
 ```
 
 To type `pk` instead of invoking the project's Python script directly, install
-the shell function. It will run the nearest `scripts/pk.py` above the CWD,
-allowing `pk` to work anywhere inside any QCDX project, with tab completion.
-Outside of a project it finds nothing to run and reports an error.
+the [shell function](#completion-and-pk-in-your-shell). With no pk installed it
+runs the nearest `scripts/pk.py` above the CWD, allowing `pk` to work anywhere
+inside any QCDX project. Outside of a project it finds nothing to run and
+reports an error.
 
-### bash, zsh and MSYS2
+## Completion, and pk in your shell
 
-Run this from inside any QCDX project:
+`pk shell-init --install`, once, in the shell you use:
 
 ```bash
-./scripts/pk.py shell-init > "$HOME/.pk.bash"
-printf '\n# QCDX pk command\n[ -f "$HOME/.pk.bash" ] && . "$HOME/.pk.bash"\n' >> "$HOME/.bashrc"
-source "$HOME/.bashrc"
+pk shell-init --install                       # pk is installed
+./scripts/pk.py shell-init --install          # it isn't: from inside any QCDX project
 ```
-
-### PowerShell
-
-Run this from inside any QCDX project:
 
 ```powershell
-python scripts\pk.py shell-init powershell | Out-File -Encoding ascii "$HOME\.pk.ps1"
-if (-not (Test-Path $PROFILE)) { New-Item -ItemType File -Path $PROFILE -Force | Out-Null }
-Add-Content $PROFILE '. "$HOME\.pk.ps1"'
-. $PROFILE
+python scripts\pk.py shell-init --install     # the same in PowerShell
 ```
+
+It knows bash, zsh, fish, nushell, PowerShell (5.1 and 7) and the plain `sh` of
+dash, ksh, mksh and BusyBox. Every new shell then has `pk` with tab completion
+for commands, flags, build types and app names (`sh` has no completion). It
+saves a script in `~/.pk/shell/` and adds the line that loads it to the
+shell's own file; what goes where is in
+[`PK.md`](../cmake/projectkit/docs/PK.md#in-your-shell). In a project made
+before QCDX 0.6 that project's older pk answers, so run it from outside any
+project.
+
+It works next to the installed command: `pk` is the one on `PATH` when there is
+one, and a project's `scripts/pk.py` when there is none. cmd, elvish, xonsh and
+tcsh run the installed `pk` as it is, without completion.
 
 If PowerShell refuses to load your profile, you may need to allow local scripts
 for your user:
@@ -242,10 +253,9 @@ for your user:
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 ```
 
-The shell function and the installed command are both `pk`. Use one or the
-other: a shell runs a function before it searches `PATH`, and the
-function hides the installed command. The installed command does everything
-the function does while also working outside of a project.
+A `~/.pk.bash` or `$HOME\.pk.ps1` from an older QCDX's instructions keeps
+working; to switch, delete it and its line in `~/.bashrc` or `$PROFILE`, then
+run the above.
 
 ## Per-user defaults
 
@@ -275,6 +285,7 @@ pk config --help                  # every key and the values it takes
 | `new.url` | `pk new --url=`; `{name}` becomes the project's name |
 | `new.version` | `pk new --version=` |
 | `new.git` | `on` or `off`; `pk new --git` / `--no-git` |
+| `new.vcs` | `pk new --vcs=`: `git` or `none` |
 | `new.cxx-std` | `pk new --cxx-std=` |
 | `new.c-std` | `pk new --c-std=` |
 | `new.deps` | `pk new --deps=`: `conan`, `vcpkg`, `fetch`, `cpm`, `xrepo`, `system`, `conda`, `spack` or `none` |
@@ -282,6 +293,10 @@ pk config --help                  # every key and the values it takes
 | `build.toolchain` | `pk build --toolchain=` for every project (a project's `PK_TOOLCHAIN` and the flag win) |
 | `new.tests` | `pk new --tests=`: `catch2`, `gtest`, `doctest`, `boost` or `none` |
 | `new.kit` | `pk new --kit=`: `vendored` (a copy in each project), `shared`, or a kit `pk kit list` shows |
+| `new.ide` | `pk new --ide=`: `vscode`, `vs` or both, comma separated |
+
+`pk config set` refuses a value nothing can use (a tree, kit or generator there
+is none of), and says when the compiler of `build.toolchain` isn't here.
 
 The file is one `KEY=value` per line, with `#` comments, so it can be edited
 by hand or shared by a team. A wrong line never stops `pk new`: it is skipped
@@ -290,7 +305,7 @@ with a warning, and `pk config` marks it.
 ## Make sure shell finds pk
 
 `pipx ensurepath` and/or `uv tool update-shell` add the install folder to your
-user `PATH`. Open a **new** terminal aftre this is done; an already opened
+user `PATH`. Open a **new** terminal after this is done; an already opened
 terminal will keep its old `PATH`.
 
 ### Windows PowerShell and cmd
@@ -369,13 +384,14 @@ python scripts\pk.py status # from the project root
 python C:\path\to\project\scripts\pk.py status  # from anywhere
 ```
 
-`scripts/pk.py` always works on the project it belongs to, not matter where it
-is executed from. The shell function is **different**: it searches upward from
-the current directory for `scripts/pk.py` and only works within a project.
+`scripts/pk.py` always works on the project it belongs to, no matter where it
+is executed from. The shell function is **different**: without an installed pk
+it searches upward from the current directory for `scripts/pk.py`, and then
+only works within a project.
 
 `status` prints the project name, its path and prefix, and its build trees.
-With the shell function, `type -a pk` shows `pk is a function` (PowerShell:
-`Get-Command pk` shows `Function`).
+With the shell function, `type -a pk` shows `pk is a function`. PowerShell gets
+one only where no `pk` is installed (`Get-Command pk` then shows `Function`).
 
 ## Troubleshooting
 
@@ -383,10 +399,26 @@ With the shell function, `type -a pk` shows `pk is a function` (PowerShell:
 before the install. Close it and open a new one. In MSYS2, follow the
 [MSYS2](#msys2) steps above if it still fails.
 
-**`type -a pk` says `pk is a function`, after installing the command.** An old
-shell function hides the installed command. Remove the line that loads
-`~/.pk.bash` from `~/.bashrc` (or the `.pk.ps1` line from your PowerShell
-`$PROFILE`), then open a new terminal.
+**`type -a pk` says `pk is a function`, after installing the command.** That is
+fine: `pk shell-init`'s function runs the installed pk, and a project's
+`scripts/pk.py` only when there is none. A function from before QCDX 0.6 hides
+the installed command, though: remove the line that loads `~/.pk.bash` from
+`~/.bashrc` (or the `.pk.ps1` line from your PowerShell `$PROFILE`), open a new
+terminal and run `pk shell-init --install` once, outside of any project (an
+older project's own pk has no `--install`).
+
+**`Python was not found; run without arguments to install from the Microsoft
+Store`.** Windows' `python` is a stub until a Python is installed: `winget install
+Python.Python.3.13`, then open a new terminal. With the installer from python.org
+`py` works as well: `py scripts\pk.py`.
+
+**`pk run -- --help` prints pk's help in PowerShell.** The function is an older
+one: `pk shell-init --install` once, outside of any project, and open a new
+terminal.
+
+**`Permission denied ... it belongs to root` (PK215).** pk ran with `sudo` once, or
+in a container, so the build trees are root's. The error has the `chown` that
+gives them back. pk never needs `sudo`.
 
 **`pk` works in one shell but not another.** Each Python installs into its own
 folders. `pk` installed with MSYS2's Python is not visible to PowerShell, and
@@ -407,7 +439,13 @@ where it found each one. Point it at the program with `PK_CMAKE=/path/to/cmake`
 
 **error PK206 after cloning a project.** The project is on a shared kit
 (`.pk/kit.conf`) this machine does not have yet: `pk kit install VERSION`, as
-the error says ([`KIT.md`](../cmake/projectkit/docs/KIT.md)).
+the error says ([`KIT.md`](../cmake/projectkit/docs/KIT.md)). Plain CMake
+downloads it by itself and only stops when it can't.
+
+**error PK402, nothing can be downloaded.** The message names the server. On a
+network with a proxy, the proxy's address goes in `HTTPS_PROXY`; what else
+each tool reads, and how to work without a network, is in
+[`PK_DEP.md`](../cmake/projectkit/docs/PK_DEP.md#behind-a-proxy-offline-or-with-a-mirror).
 
 **A shared kit project changed after editing a pk_dev clone.** A kit in
 `~/.pk/kits` is a copy made when it was installed. `pk_dev kit install --force`

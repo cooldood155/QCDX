@@ -1,0 +1,150 @@
+name: stress
+
+# dev/stress.py on every kind of machine pk runs on: real projects, made and
+# built in the places and states people have them in (docs/STRESS.md). Never on
+# a pull request, which ci.yml tests: this notices what a new CMake, compiler,
+# shell, Python or distribution changes. By hand: Actions, stress, Run workflow.
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "groups (paths git), --quick or -k WORDS; empty runs everything"
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stress-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The runners' own systems, from each shell a person would start pk in
+  systems:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ubuntu,                 os: ubuntu-24.04,     shell: 'bash {0}' }
+          - { name: ubuntu arm64,           os: ubuntu-24.04-arm, shell: 'bash {0}' }
+          - { name: macos zsh,              os: macos-15,         shell: 'zsh {0}' }
+          - { name: windows powershell 7,   os: windows-2022,     shell: pwsh }
+          - { name: windows powershell 5.1, os: windows-2022,     shell: powershell, cases: '--quick' }
+          - { name: windows cmd,            os: windows-2022,     shell: cmd,        cases: '--quick' }
+          - { name: windows git bash,       os: windows-2022,     shell: 'bash {0}', cases: '--quick' }
+          - { name: windows msys2,          os: windows-2022,     shell: 'msys2 {0}' }
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
+        if: matrix.name == 'windows msys2'
+        with:
+          msystem: UCRT64
+          update: true
+          install: git zsh fish
+          pacboy: >-
+            toolchain:p
+            clang:p
+            cmake:p
+            ninja:p
+            python:p
+            pkgconf:p
+            ccache:p
+
+      # Every one of them is tried; the last is the one that runs the script
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        if: matrix.name != 'windows msys2'
+        with:
+          python-version: |
+            3.9
+            3.11
+            3.14
+            3.13
+      - if: matrix.name != 'windows msys2'
+        run: python -m pip install --disable-pip-version-check cmake ninja
+
+      - name: Shells, compilers and locales
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsh fish ksh mksh busybox ccache mold lld g++-14 clang valgrind pkg-config locales
+          sudo locale-gen de_DE.UTF-8 tr_TR.UTF-8 ja_JP.EUC-JP en_US
+      - name: Shells and ccache
+        if: runner.os == 'macOS'
+        run: brew install fish nushell ccache
+
+      - name: Stress
+        run: python dev/stress.py --minutes=130 ${{ inputs.cases || matrix.cases }}
+        env:
+          PK_STRESS_DIR: ${{ runner.temp }}/stress
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: logs ${{ matrix.name }}
+          path: ${{ runner.temp }}/stress/**/stress.log
+
+  # Other distributions: musl, the newest tools (Arch, Fedora, Tumbleweed) and
+  # the oldest pk takes (Debian 12's CMake 3.25, Rocky 9's Python 3.9, Ubuntu
+  # 22.04's CMake 3.22 next to a newer one)
+  distributions:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: alpine
+            image: alpine:latest
+            install: apk add --no-cache python3 cmake samurai make g++ clang git zsh fish ccache pkgconf util-linux
+          - name: arch
+            image: archlinux:latest
+            install: pacman -Syu --noconfirm --needed python cmake ninja make gcc clang git zsh fish nushell ccache pkgconf
+          - name: fedora
+            image: fedora:latest
+            install: dnf install -y -q python3 cmake ninja-build make gcc-c++ clang git zsh fish ccache pkgconf util-linux
+          - name: opensuse
+            image: opensuse/tumbleweed:latest
+            install: zypper -n -q install python3 cmake ninja make gcc-c++ clang git zsh fish ccache pkgconf util-linux
+          - name: debian 12
+            image: debian:12
+            install: apt-get update -qq && apt-get install -y -qq python3 cmake ninja-build make g++ clang git zsh fish ccache pkg-config
+          - name: rocky 9
+            image: rockylinux:9
+            install: dnf install -y -q epel-release && dnf install -y -q --enablerepo=crb python3 cmake ninja-build make gcc-c++ clang git zsh fish ccache pkgconf
+          - name: ubuntu 22.04
+            image: ubuntu:22.04
+            install: apt-get update -qq && apt-get install -y -qq python3 python3-pip cmake ninja-build make g++ clang git zsh ccache pkg-config && pip3 install -q cmake
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Stress
+        env:
+          IMAGE: ${{ matrix.image }}
+          INSTALL: ${{ matrix.install }}
+          CASES: ${{ inputs.cases }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/stress"
+          status=0
+          docker run --rm -e INSTALL -e CASES -e PK_STRESS_DIR=/stress/run -v "$PWD:/src:ro" -v "$RUNNER_TEMP/stress:/stress" \
+            "$IMAGE" sh -euc 'eval "$INSTALL" >/dev/null; cd /; eval "python3 /src/dev/stress.py --minutes=130 --report=/stress/report.md $CASES"' || status=$?
+          if [ -f "$RUNNER_TEMP/stress/report.md" ]; then cat "$RUNNER_TEMP/stress/report.md" >> "$GITHUB_STEP_SUMMARY"; fi
+          sudo chown -R "$(id -u)" "$RUNNER_TEMP/stress"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: logs ${{ matrix.name }}
+          path: ${{ runner.temp }}/stress/run/**/stress.log

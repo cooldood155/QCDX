@@ -377,6 +377,10 @@ function(_pk_deps_fetch name pkg)
     FetchContent_MakeAvailable(${content})
     file(TOUCH "${cache}/.pk-fetched")
   endif()
+  # FetchContent takes EXCLUDE_FROM_ALL since CMake 3.28; the property does the same
+  if(CMAKE_VERSION VERSION_LESS 3.28 AND EXISTS "${${content}_SOURCE_DIR}/CMakeLists.txt")
+    set_property(DIRECTORY "${${content}_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+  endif()
 
   if(NOT module_path STREQUAL "")
     list(APPEND CMAKE_MODULE_PATH "${${content}_SOURCE_DIR}/${module_path}")

@@ -1,5 +1,10 @@
+import os
 import re
+import shutil
 import subprocess
+import sys
+
+import pytest
 
 from conftest import ROOT, requires_git
 
@@ -140,7 +145,109 @@ def test_new_wizard(tmp_path):
     assert 'license = "MIT"' in recipe and 'description = "A rocket"' in recipe
 
 
+# The wizard looks at the folder with the name, not after its last question
+def test_new_wizard_with_a_folder_that_is_there(tmp_path):
+    (tmp_path / "rocket").mkdir()
+    (tmp_path / "rocket" / "mine.txt").write_text("mine\n")
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PK_HOME=str(tmp_path / "pk-home"), PK_INTERACTIVE="1")
+    result = subprocess.run([sys.executable, "-m", "qcdx", "new", "--no-git"], cwd=str(tmp_path), env=env,
+                            input="rocket\nrocket2\n" + "\n" * 10, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    said = result.stdout.replace("\n", " ")
+    assert "rocket exists and is not empty project name" in said.replace("  ", " "), said
+    assert (tmp_path / "rocket2" / "CMakeLists.txt").is_file()
+
+
 # Without a terminal, a missing NAME is still an error (scripts and CI never hang)
 def test_new_without_name_is_an_error(pk):
     code, out = pk("new", "--no-git")
     assert code == 2 and "missing NAME" in out
+
+
+# --force in a folder with files of yours: none is lost or changed, also when the project can't be made
+def test_force_keeps_your_files(pk, tmp_path):
+    mine = tmp_path / "mine"
+    (mine / "docs").mkdir(parents=True)
+    yours = {"README.md": "my notes on qcdx\n", "CMakeLists.txt": "project(old)\n", "docs/qcdx.txt": "qcdx\n",
+             "src": "a file, not a folder\n"}
+    for name, text in yours.items():
+        (mine / name).write_text(text)
+    code, out = pk("new", "mine", "--force", "--vcs=none", "--tests=nope")
+    assert code != 0 and sorted(path.name for path in mine.iterdir()) == ["CMakeLists.txt", "README.md", "docs", "src"]
+    code, out = pk("new", "mine", "--force", "--vcs=none", "--deps=none")
+    assert code == 0 and "yours is kept as README.md.old" in out and "CMakeLists.txt.old" in out, out
+    assert (mine / "README.md.old").read_text() == yours["README.md"]
+    assert (mine / "CMakeLists.txt.old").read_text() == yours["CMakeLists.txt"]
+    assert (mine / "src.old").read_text() == yours["src"] and (mine / "src" / "mine").is_dir()
+    assert (mine / "docs" / "qcdx.txt").read_text() == "qcdx\n"
+    assert "project(" in (mine / "CMakeLists.txt").read_text()
+    assert pk("list", cwd=mine)[0] == 0
+    assert not [path.name for path in tmp_path.iterdir() if path.name.startswith(".mine")]
+
+
+# 'pk new app | head -1': nobody reads the rest, and the project is whole all the same
+def test_new_finishes_without_a_reader(tmp_path):
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PK_HOME=str(tmp_path / "pk-home"))
+    new = subprocess.Popen([sys.executable, "-m", "qcdx", "new", "rocket", "--vcs=none"], cwd=str(tmp_path), env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert new.stdout.readline().startswith(b"pk new: rocket")
+    new.stdout.close()
+    assert new.wait(120) == 0
+    project = tmp_path / "rocket"
+    assert (project / "scripts" / "pk.py").is_file() and (project / ".pk").is_dir()
+
+    rename = subprocess.Popen([sys.executable, "scripts/pk.py", "rename", "comet", "--yes"], cwd=str(project), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    rename.stdout.close()
+    assert rename.wait(120) == 0
+    assert (project / "src" / "comet").is_dir() and not (project / "src" / "rocket").exists()
+
+
+# clang-format has nothing to say about a new project, whatever its name's length and place in the alphabet
+@pytest.mark.skipif(shutil.which("clang-format") is None, reason="clang-format not installed")
+@pytest.mark.parametrize("name", ["ab", "rocket", "zebra", "a_name_with_a_good_many_words_in_it_and_then_some"])
+@pytest.mark.parametrize("flags", [[], ["--tests=gtest", "--tree=minimal", "--kit=shared"]])
+def test_new_project_is_formatted(pk, tmp_path, name, flags):
+    assert pk("new", name, "--no-git", *flags)[0] == 0
+    code, out = pk("format", "--check", cwd=tmp_path / name)
+    assert code == 0 and "are formatted" in out, out
+
+
+# A clang-format too old for .clang-format, or a word in it none knows: said once, with what to do, not a list of
+# files that "need formatting"
+@pytest.mark.skipif(os.name == "nt", reason="a shell script for a clang-format")
+def test_format_with_a_config_it_cannot_read(pk, tmp_path, monkeypatch):
+    assert pk("new", "rocket", "--no-git")[0] == 0
+    project = tmp_path / "rocket"
+    fake = tmp_path / "clang-format"
+    fake.write_text("#!/bin/sh\necho 'Ubuntu clang-format version 14.0.0-1ubuntu1.1'\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PK_CLANG_FORMAT", str(fake))
+    code, out = pk("format", "--check", cwd=project)
+    assert code == 1 and "PK300" in out and "needs clang-format 16 or newer, and this one is 14.0" in out, out
+    assert re.search(r"WARN +clang-format +14\.0 is older than \.clang-format needs", pk("doctor", cwd=project)[1])
+    fake.write_text("#!/bin/sh\n[ \"$1\" = --version ] && echo 'clang-format version 19.1.7' && exit 0\n"
+                    "echo \"$PWD/.clang-format:8:1: error: unknown key 'ColumLimit'\" >&2; exit 1\n")
+    code, out = pk("format", cwd=project)
+    assert code == 1 and "PK202" in out and ".clang-format line 8: unknown key 'ColumLimit'" in out, out
+
+
+# README.md says what the project has: its tests, its package manager, its parts
+def test_readme_follows_the_choices(pk, tmp_path):
+    assert pk("new", "one", "--no-git", "--deps=none", "--tests=gtest", "--omit=apps,tools,release-ci")[0] == 0
+    readme = (tmp_path / "one" / "README.md").read_text()
+    assert "| GoogleTest tests |" in readme and "Conan 2.4+" not in readme and "install dependencies" not in readme
+    for gone in ("pk run", "`apps/", "`tools/`", "## Releases", "debug the application", "Catch2"):
+        assert gone not in readme, gone
+    assert "## Documentation" in readme and "Created with [QCDX]" in readme
+    assert "conan install" not in readme and "cmake --preset native-debug\ncmake --build" in readme
+    assert pk("new", "two", "--no-git", "--deps=vcpkg", "--kit=shared", "--omit=tests")[0] == 0
+    project = tmp_path / "two"
+    readme = (project / "README.md").read_text()
+    assert "Ninja, vcpkg, Python" in readme and "](cmake/projectkit" not in readme
+    assert "as well (with `VCPKG_ROOT` set), from" in readme and "ctest" not in readme and "conan install" not in readme
+    assert "/cmake/projectkit/docs/PK.md) |" in readme and "| `.pk/kit.conf`, `scripts/*.py` | the shared kit" in readme
+    assert pk("kit", "vendor", cwd=project)[0] == 0
+    readme = (project / "README.md").read_text()
+    assert "[`PK.md`](cmake/projectkit/docs/PK.md)" in readme
+    assert "| `cmake/projectkit/`, `scripts/*.py` | the kit, updated with `pk sync` |" in readme

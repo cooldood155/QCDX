@@ -8,14 +8,22 @@ The script knows nothing about any particular project. The project name comes
 from the top-level `project()` call; everything else is derived from it or set
 in a config file.
 
+A run starts from nothing: it removes `build/` and `stage/` first, your own
+build trees too, and at the end what it built (`--keep` leaves that).
+
 ```text
-cmake/projectkit/scripts/verify.py entry point, kit side
-cmake/projectkit/scripts/helpers/verify/verify_base.sh stages and defaults
-cmake/projectkit/scripts/helpers/verify/targets.sh target registry
-scripts/verify.py wrapper, project side
-scripts/helpers/verify/verify.conf project settings
-scripts/helpers/verify/consumer.cpp optional smoke test
+scripts/verify.py                                    the command (or 'pk verify')
+scripts/helpers/verify/verify.conf                   the project's settings
+scripts/helpers/verify/consumer.cpp                  the program built against the installed library
+cmake/projectkit/scripts/pklib/verify.py             the kit: commands and flags
+cmake/projectkit/scripts/pklib/verify_base.py        stages and defaults
+cmake/projectkit/scripts/pklib/targets.py            the target registry
 ```
+
+`consumer.cpp` uses your library as another project would, so change it with
+the headers and functions it uses (or delete it, and its line in
+`verify.conf`: the program is then an empty `main()`). `pk stage` builds it
+too.
 
 ## 1. Commands
 
@@ -56,7 +64,7 @@ to `deps`).
 | `--cross` | Only cross targets. |
 | `--all` | Both. This is the default. |
 | `--keep` | Leave generated output in place instead of running the reset stage. |
-| `--build_type=T[,T]` | Build types to verify, separated by `,` or `;`. Default `Debug,Release`. Valid values: `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`. |
+| `--build_type=T[,T]` | Build types to verify, separated by `,` or `;`. Default `Debug,Release`, or what `PK_BUILD_TYPES` names. Valid values: `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel`. |
 
 Only one of `--native`, `--cross` and `--all` may be given.
 
@@ -110,7 +118,7 @@ PK_TYPE_STAGES host_tools_for_cross, cross_build, library_matrix
 | `workflow` | `conan install` for the build type, then `cmake --workflow --preset <prefix>-<type>`, which configures, builds and tests. Also checks that `<PREFIX>_BUILD_TESTS` is not off. |
 | `library_matrix` | Configures, builds and runs ctest once per entry in `PK_LIBRARY_TYPES`, so `STATIC`, `SHARED` and `STATIC+SHARED` are all exercised. |
 | `auto_discovery` | Writes a probe source into the scratch directory, rebuilds, and checks the file was picked up. This is what proves `CONFIGURE_DEPENDS` globbing works. |
-| `install` | Builds the tree again from scratch only when `library_matrix` ran before it, then installs to `stage/`, checks every file from `pk_expected_install_files`, prints the `.pc` file and runs `pkg-config` on it when available. |
+| `install` | Builds the tree again from scratch only when `library_matrix` ran before it, then installs to `stage/`, checks that the package's files are there (Config, ConfigVersion, Targets, `.pc`), prints the `.pc` file and runs `pkg-config` on it when available. |
 | `consumer` | Generates a throwaway project that sees only installed files and the Conan dependency configs, calls `find_package`, links the imported target and runs the result. |
 | `cpack` | Builds the binary and source packages. |
 | `host_tools` | Configures the `host-tools` preset with the current build type and its matching toolchain, which also proves `<PREFIX>_LIBRARY_TYPE=NONE` is guarded. |
@@ -124,8 +132,8 @@ fails. `environment` stops the whole target; `workflow`, `cross_build` and
 is recorded as a single skip, and the next build type still runs. Any other
 stage reports its failure and continues on with the other stages.
 
-Each target runs in a subshell, so per-target configuration and pass/fail
-counters cannot leak into the next target.
+Each target has settings and pass/fail counters of its own, which cannot leak
+into the next target.
 
 ## 5. Output
 
@@ -156,26 +164,15 @@ linux-x86_64 Debug passed
 linux-x86_64 Release failed (1)
 ```
 
-The table is assembled through a temporary file, because each target runs in a
-subshell whose variables die with it. The file is removed by an `EXIT` trap.
-
 After the run the script prints `git status --short` and `git clean -nd` so you
 can see whether anything was left behind. Nothing is deleted by those two.
 
 ## 6. Configuration
 
-The base sources the first file that exists from this list, so the settings can
-live wherever a project keeps its helper files:
-
-```text
-$PK_VERIFY_CONF
-$PK_REPO_ROOT/scripts/helpers/verify/verify.conf
-$PK_REPO_ROOT/scripts/verify.conf
-$PK_REPO_ROOT/.verify.conf
-```
-
-Every setting is a plain shell variable, so anything in the config file can
-also be given on the command line as an environment variable:
+The settings are in `scripts/helpers/verify/verify.conf`, one `NAME=value` per
+line (`pk tree` shows where the project's tree has the helpers). A value can use
+other settings and environment variables (`"${PK_REPO_ROOT}/..."`), and a
+setting the file doesn't have can come from the environment:
 
 ```bash
 PK_BUILD_TYPES="Debug" ./scripts/verify.py run linux-x86_64
@@ -197,24 +194,28 @@ PK_BUILD_TYPES="Debug" ./scripts/verify.py run linux-x86_64
 | ------------------- | ---------------------------------------------- | ------- |
 | `PK_SCRATCH_DIR` | `$PK_REPO_ROOT/src/$PK_PROJECT/scratch` | Where the auto-discovery stage drops its probe source. Point this at a directory that the library globs. |
 | `PK_CONSUMER_DIR` | `$TMPDIR/$PK_PROJECT-consumer-<8 hex digits of the project folder>` | Throwaway consumer project location; one per project folder, so two projects of the same name never share one. |
-| `PK_CONSUMER_SOURCE` | empty | Path to a real smoke test. Empty means the consumer is `int main() { return 0; }`, which still proves the package resolves and links. |
+| `PK_CONSUMER_SOURCE` | empty (a new project's `verify.conf` names `consumer.cpp`) | Path to a real smoke test. Empty means the consumer is `int main() { return 0; }`, which still proves the package resolves and links. |
 | `PK_BUILD_PROFILE` | `$PK_REPO_ROOT/profiles/native` | Conan build profile. |
-| `PK_HOST_PROFILE` | empty, set per cross target | Conan host profile. |
+| `PK_HOST_PROFILE` | empty, or the triple's profile for cross targets | Conan host profile. Each target's own, do not set. |
 
 ### 6.3 Pipeline
+
+What you set here counts for every target. Only a cross target can't take all of
+it: it keeps stages (`PK_TYPE_STAGES`) and preset names of its own, and leaves
+`STATIC+SHARED` out.
 
 | variable | default | purpose |
 | --------------------- | -------------------------------------------- | ------- |
 | `PK_BUILD_TYPES` | `Debug Release` | Space separated. `--build_type` overwrites it. |
 | `PK_PRESET_PREFIX` | `native`, or the triple for cross targets | Preset names are `<prefix>-<lowercase type>`. |
 | `PK_HOST_TOOLS_PRESET` | `host-tools` | Preset used by the host tools stages. |
-| `PK_LIBRARY_TYPES` | `STATIC SHARED STATIC+SHARED` | Matrix entries. Cross targets drop `STATIC+SHARED`. |
-| `PK_REQUIRED_TOOLS` | `conan cmake ctest ninja git` | Checked in the environment stage. |
+| `PK_LIBRARY_TYPES` | `STATIC SHARED STATIC+SHARED` | Matrix entries. |
+| `PK_REQUIRED_TOOLS` | `conan cmake ctest ninja`, and `git` in a repository | Checked in the environment stage. |
 | `PK_SETUP_STAGES` | see section 4 | Stage list, whitespace separated. |
 | `PK_TYPE_STAGES` | see section 4 | Stage list run once per build type. |
 | `PK_FINAL_STAGES` | `reset` | Stage list run once at the end. |
 | `PK_SKIP_STAGES` | empty | Stages left out of every list, for every target. `library_matrix` when every library is locked to one type: each entry would build the same thing again. |
-| `PK_KEEP` | `0` | `--keep` sets this to `1`. |
+| `PK_KEEP` | `0` | `1` is the same as `--keep`. |
 
 A minimal project config:
 
@@ -222,8 +223,8 @@ A minimal project config:
 PK_CONSUMER_SOURCE="${PK_REPO_ROOT}/scripts/helpers/verify/consumer.cpp"
 ```
 
-A config that verifies one build type, skips packaging and adds a header-only
-library type:
+A config that verifies one build type, without the packaging, the host tools and
+a library that is both static and shared:
 
 ```bash
 PK_BUILD_TYPES="Release"
@@ -231,38 +232,12 @@ PK_LIBRARY_TYPES="STATIC SHARED"
 PK_TYPE_STAGES="workflow library_matrix auto_discovery install consumer"
 ```
 
-## 7. Hooks
+## 7. The target registry
 
-Redefine any of these in the config file. Each default is a no-op or a generic
-implementation.
+`pklib/targets.py` holds one record per target, in `RECORDS`:
 
-| hook | when it runs |
-| --------------------------- | --------------------------------------------- |
-| `pk_platform_check` | In the environment stage. Return non-zero to abort the whole target. |
-| `pk_platform_setup` | After the environment stage, before anything is built. |
-| `pk_platform_teardown` | At the very end, before the summary. |
-| `pk_expected_install_files` | Prints the files that must exist under `stage/` after installing. |
-
-Overriding the expected install list, for a project that also installs a
-manual page:
-
-```bash
-pk_expected_install_files() {
- printf '%s\n' \
- "lib/cmake/${PK_PACKAGE}/${PK_PACKAGE}Config.cmake" \
- "lib/cmake/${PK_PACKAGE}/${PK_PACKAGE}ConfigVersion.cmake" \
- "lib/cmake/${PK_PACKAGE}/${PK_PACKAGE}Targets.cmake" \
- "lib/pkgconfig/${PK_PACKAGE}.pc" \
- "share/man/man1/${PK_PACKAGE}.1"
-}
-```
-
-## 8. The target registry
-
-`targets.sh` holds one record per target:
-
-```text
-name|kind|os|arch|env|probe|description
+```python
+(name, kind, os, arch, env, probe, description)
 ```
 
 | field | meaning |
@@ -272,7 +247,7 @@ name|kind|os|arch|env|probe|description
 | `os` | Required host OS family: `linux`, `macos`, `windows`, `any`. |
 | `arch` | Required host architecture: `x86_64`, `armv8`, `any`. |
 | `env` | Required `MSYSTEM` value, or `-`. |
-| `probe` | Executable that must be on PATH, or `-`. |
+| `probe` | Executable that must be on PATH, or `-`. A cross target's C++ compiler has to be there with it, Android's NDK in `ANDROID_NDK_HOME`, iOS's SDK in Xcode. |
 | `description` | Shown in the listing and used as the target label. |
 
 Availability is decided in two modes. In `strict` mode every field must be
@@ -285,11 +260,11 @@ preset names come from the same triple, so adding a cross target means three
 things: a record here, a Conan profile at `profiles/<triple>`, and configure
 presets named `<triple>-debug`, `<triple>-release` and so on.
 
-```text
-cross-riscv64-linux-gnu|cross|any|any|-|riscv64-linux-gnu-gcc|Cross to Linux riscv64
+```python
+("cross-riscv64-linux-gnu", "cross", "any", "any", "-", "riscv64-linux-gnu-gcc", "Cross to Linux riscv64"),
 ```
 
-## 9. Typical sessions
+## 8. Typical sessions
 
 ```bash
 ./scripts/verify.py list
@@ -303,14 +278,16 @@ cross-riscv64-linux-gnu|cross|any|any|-|riscv64-linux-gnu-gcc|Cross to Linux ris
 `--keep` is the one to use while debugging a failure, since the reset stage
 would otherwise delete the build tree you want to inspect.
 
-## 10. Troubleshooting
+## 9. Troubleshooting
 
 | symptom | cause |
 | --------------------------------------------------------- | ----- |
 | `no targets selected` | No target matched the filters in this shell. Run `list` to see why each one was rejected, or `run-possible`. |
-| `needs MSYSTEM=CLANG64, this shell is UCRT64` | Expected. Open the CLANG64 shell; `MSYSTEM` cannot be reassigned, because PATH was set by the launcher. |
+| `missing conan` in a project without packages | Verify builds inside Conan, whoever has the packages (`PK_DEP.md`, "What still needs Conan"). The line below it installs Conan. |
+| `needs CLANG64's clang first on PATH, this shell is UCRT64` | Expected. Open the CLANG64 shell; `MSYSTEM` cannot be reassigned, because PATH was set by the launcher. |
 | `Conan has not generated dependencies for X yet` | The build type was never installed. Run `./scripts/package.py install --build_type=X`. |
 | `<PREFIX>_BUILD_TESTS=OFF` | `tools.build:skip_test` is set in your Conan profile, so the test stage would silently do nothing. |
 | `probe.cpp was not picked up` | `CONFIGURE_DEPENDS` is not working, or `PK_SCRATCH_DIR` points outside the globbed source directory. |
-| `cannot determine the project name` | No `project()` call found. Set `PK_PROJECT` in the config file. |
+| `CMakeLists.txt has no project() call` | Set `PK_PROJECT` in the config file. |
+| `build consumer` failed after the library changed | `scripts/helpers/verify/consumer.cpp` still uses what the library had: change it. |
 | Everything fails right after `clean_slate` | Usually a stale `CMakeUserPresets.json` or a toolchain and build type mismatch. Configure once by hand to see the real error. |

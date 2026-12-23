@@ -123,7 +123,7 @@ def environment(root: str) -> Tuple[Dict[str, str], str]:
     if not os.path.isfile(batch):
         raise MsvcError(f"{batch} is not there")
     target = arch()
-    key = f"{batch}|{target}|{os.path.getmtime(batch)}"
+    key = f"{batch}|{target}|{os.path.getmtime(batch)}|2"
     cache = os.path.join(root, ENV_CACHE)
     try:
         with open(cache, encoding="utf-8") as file:
@@ -134,6 +134,10 @@ def environment(root: str) -> Tuple[Dict[str, str], str]:
         pass
     env = _upper_keys(capture(batch, target))
     wanted = {name: env[name.upper()] for name in KEEP if name.upper() in env}
+    if "PATH" in wanted:  # what it added, not the PATH of today: apply() puts it before the one there is then
+        now = {os.path.normcase(part) for part in os.environ.get("PATH", "").split(os.pathsep)}
+        wanted["PATH"] = os.pathsep.join(part for part in wanted["PATH"].split(os.pathsep)
+                                         if part and os.path.normcase(part) not in now)
     try:
         os.makedirs(os.path.dirname(cache), exist_ok=True)
         with open(cache, "w", encoding="utf-8", newline="\n") as file:

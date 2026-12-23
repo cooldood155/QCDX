@@ -16,8 +16,8 @@ from typing import Callable, List, Optional, Tuple
 
 from . import targets
 from . import tree as pktree
-from .common import (BUILD_TYPES, C, capture, entry, err, has_file, host_arch, host_platform, load_conf, out,
-                     repo_root, run, setup_output)
+from .common import (BUILD_TYPES, C, capture, entry, err, has_file, host_arch, host_platform, load_conf,
+                     mend_times, out, repo_root, run, setup_output)
 from .verify_base import Verify
 
 USAGE = """\
@@ -41,13 +41,17 @@ flags for commands 'run', 'run-possible' and 'deps':
   --all             both (the default)
   --keep            leave generated output in place (not for 'deps')
   --build_type=T    build type(s) to verify, separated by ',' or ';'
-                    (default: Debug,Release). Every build stage runs once per
+                    (default: Debug,Release, or what PK_BUILD_TYPES in
+                    verify.conf names). Every build stage runs once per
                     type and nothing is built in a type not listed. Quote a
                     ';' list, the shell treats a bare ';' as a command end.
                     Valid: Debug, Release, RelWithDebInfo, MinSizeRel
 
   Naming one or more targets selects exactly those, ignoring the filters
   above and running them even when unavailable.
+
+  A run starts from nothing: it removes build/ and stage/ first, your own
+  build trees too, and what it built at the end (--keep leaves that).
 
 examples:
   {self} list
@@ -99,6 +103,7 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     root = repo_root(given_root, has_file("CMakeLists.txt"),
                      "no CMakeLists.txt found above {cwd}: set PK_REPO_ROOT")
     setup_output()
+    mend_times(root)
     conf = load_conf(root, pktree.helper(root, "verify/verify.conf"))
     base = Verify(root, conf)
 
@@ -123,9 +128,9 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     mode = "possible" if command == "run-possible" else "strict"
 
     kind_filter = ""
-    keep = False
+    keep = conf.get("PK_KEEP") not in ("", "0")
     named: List[str] = []
-    build_types = ["Debug", "Release"]
+    build_types = parse_build_types(conf.get("PK_BUILD_TYPES", "Debug Release"))
 
     index = 0
     while index < len(args):

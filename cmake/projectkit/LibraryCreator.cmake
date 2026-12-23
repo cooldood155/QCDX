@@ -275,6 +275,14 @@ function(pk_create_library)
   elseif(flags_selected EQUAL 1)
     message(STATUS
       "${PROJECT_NAME}: library '${ARG_NAME}' linkage locked to ${linkage}")
+    pk_project_prefix(prefix)
+    set(asked "$CACHE{${prefix}_LIBRARY_TYPE}")
+    if(asked AND NOT asked STREQUAL linkage)
+      string(REPLACE "+" "_" lock "LOCKED_${linkage}")
+      message(NOTICE
+        "${PROJECT_NAME}: '${ARG_NAME}' stays ${linkage}, not ${asked}: its "
+        "pk_create_library() says ${lock}")
+    endif()
   endif()
 
   set(require_sources ${ARG_REQUIRE_SOURCES})

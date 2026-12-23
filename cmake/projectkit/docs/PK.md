@@ -16,42 +16,49 @@ something fails it says why, how to fix it and where to read more, and
 ./scripts/pk.py help build       # every flag 'build' accepts
 ```
 
-## Install as a shell command
+## In your shell
 
 ```bash
-echo 'eval "$(/path/to/project/scripts/pk.py shell-init)"' >> ~/.bashrc
+pk shell-init --install                  # with pk installed (pipx install qcdx)
+./scripts/pk.py shell-init --install     # from a clone, with nothing installed
 ```
 
-This defines a `pk` function that runs the nearest `scripts/pk.py` above the
+Run it once, in the shell you use. Every new one then has a `pk` with tab
+completion for commands, flags, build types and app names. It runs the
+installed `pk` when there is one, else the nearest `scripts/pk.py` above the
 **current directory** (or the `pk.py` wherever `.pk/tree.conf` puts the
-scripts), `pk build` then works anywhere inside the project, with
-tab completion for commands, flags, build types and app names.
+scripts), so `pk build` works anywhere inside a clone too. In a project made
+before QCDX 0.6 that project's older pk answers `shell-init`, so run it from
+outside any project.
 
-If you want to define a `pk` function that works in any `QCDX` templated
-project, save the function to a file once, then nothing depends on where the
-script is located. Replace `$HOME` with any absolute prefix you wish:
+| Shell | Completion | Loaded from |
+| :-- | :-- | :-- |
+| bash | yes | `~/.bashrc`; on macOS and Windows, where a terminal starts a login shell, `~/.bash_profile` (or `~/.bash_login`) when it doesn't load `~/.bashrc` |
+| zsh | yes | `~/.zshrc` |
+| fish | yes | `~/.config/fish/config.fish` |
+| nushell | yes | its `config.nu` |
+| PowerShell 5.1 and 7 (`powershell`) | yes | `$PROFILE`, each its own; the function only exists while no `pk` is installed |
+| `sh`: dash, ksh, mksh, BusyBox | no | `~/.profile`, which only login shells read; `export ENV="$HOME/.pk/shell/pk.sh"` in it gives `pk` to the others |
+| cmd, elvish, xonsh, tcsh, any other | no | nothing: the installed `pk` works in them as it is |
 
-```bash
-grep -n '.pk.bash' ~/.bashrc
-/path/to/project_or_global/scripts/pk.py shell-init > "$HOME/.pk.bash"
-printf '\n# ProjectKit pk command\n[ -f "$HOME/.pk.bash" ] && . "$HOME/.pk.bash"\n' >> "$HOME/.bashrc"
-source "$HOME/.bashrc"
-type pk
-```
+The function goes to `~/.pk/shell/`, and one line that loads it to the shell's
+own file, once. `pk shell-init zsh --install` names another shell than the
+one you are in, `eval "$(pk shell-init)"` is for this bash or zsh only, and
+without `--install` the function is just printed.
 
 ## Commands
 
 | Command     | What it does                                                    |
 |-------------|-----------------------------------------------------------------|
 | `build`     | deps, configure and build, each only when needed                |
-| `run`       | build one app (`<name>_app`) and run it, args after `--`        |
+| `run`       | build one app (`<name>_app`) and run it, args after `--`; an adopted project's only program needs no name |
 | `test`      | turn tests on, build, run ctest (`-R`, `-L`, args after `--`)   |
 | `configure` | deps, then always reconfigure (args after `--` go to CMake)     |
 | `deps`      | Conan install for one build type (args after `--` go to Conan)  |
 | `dep`       | manage `deps.json` and `conan.lock`; `dep switch` the manager   |
 | `install`   | build, then `cmake --install` into `stage/` or `--prefix`       |
 | `stage`     | fresh install into `stage/`, checked like verify, with a report |
-| `rebuild`   | delete the build tree, then build                               |
+| `rebuild`   | delete the build tree, then build it with the options it had    |
 | `clean`     | delete one tree; `--deps` also its Conan output                 |
 | `full-clean`| delete everything the project generates (`clean --all` too)     |
 | `analyze`   | clang-tidy + cppcheck build in `build/<preset>-analyze`         |
@@ -72,7 +79,7 @@ type pk
 | `std`       | show or set the project's C and C++ standards (`pk std 20 17`)  |
 | `generator` | show or set the project's default CMake generator               |
 | `ide`       | write the files VS Code or Visual Studio need ([IDEs](#ides))   |
-| `shell-init`| prints the `pk` function and completion for `~/.bashrc`         |
+| `shell-init`| `pk` and its completion for your shell ([shells](#in-your-shell)) |
 
 Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install,
 `st` status, `ls` list, `fmt` format, `purge` or `distclean` full-clean,
@@ -95,10 +102,23 @@ configure did not finish, the dependencies were reinstalled, `--reset` is
 given, or a flag asks for a value the CMake cache does not already define.
 Repeating a flag **costs nothing**.
 
-**Options are remembered per tree.** They live in the tree's CMake cache,
-`pk build --werror` followed by `pk run` keeps `-Werror` without rebuilding.
-`--reset` returns the tree to its defaults. Tests start off; `test`,
+A tree that can't be used as it is gets configured from scratch by itself,
+and its line says why: the project was moved or copied (a tree only works in
+the folder it was made in), the CMake, Ninja or compiler it was made with is
+gone (an upgrade, a deleted virtual environment), its cache is broken, or its
+build files are (a crash or a full disk while they were written).
+
+**Options are remembered per tree.** `pk build --werror` followed by `pk run`
+keeps `-Werror` without rebuilding, and so does a tree configured from
+scratch, by `pk rebuild`, another compiler or one of the reasons above
+(`pk-options.json` in the tree has them). `--reset` forgets them, but not the
+compiler, the generator and whether the tests are on. Tests start off; `test`,
 `memcheck` and `sanitize` turn them on, and they stay on until `--no-tests`.
+
+**One pk per tree.** A second pk in the same build tree (an IDE's build task
+while a test runs in a terminal) waits for the first and says so. In another
+tree it only waits while the dependencies are installed, which all trees share;
+the program `pk run` started holds nothing up.
 
 **Cross builds.** `-x NAME` uses `profiles/NAME` and the `NAME-<type>` preset.
 pk first builds the host tools natively in the same build type (the
@@ -108,6 +128,25 @@ cannot be run: `run`, `test`, `memcheck` and `sanitize` refuse `-x`.
 **Variants.** `--variant=NAME` builds in `build/<preset>-NAME`, a separate tree
 with its own remembered options. `analyze`, `memcheck` and `sanitize` use one
 automatically so your normal tree keeps compiling quick.
+
+## What pk writes, and what stays yours
+
+Your code, your `CMakeLists.txt` files and everything else you put in the
+project are yours. These are the files pk writes into:
+
+| File | Who writes it | An edit of yours |
+| :-- | :-- | :-- |
+| `deps.json` | you, or `pk dep` | stays; it's the one list of packages |
+| `vcpkg.json` | pk, from `deps.json` | never written over: pk stops and says what only the file has ([PK413](PK_DEP.md#vcpkg)) |
+| `conan.lock` | `pk dep lock` and `update` | made again by the next one |
+| `CMakePresets.json` | you; `pk generator` and `pk dep switch` change their lines in it | stays |
+| `profiles/standards` | `pk std` changes the two standards in it | stays |
+| `pk_project_setup(...)` in `CMakeLists.txt` | `pk std` changes the two standards in it | stays |
+| `.vscode/`, `.vs/` | `pk ide`, its own entries only | stays ([IDEs](#ides)) |
+| `.pk/tree.conf`, `.pk/kit.conf` | you, or `pk tree` and `pk kit` | read again by the next command |
+| `.pk/kit.cmake` | `pk kit`, for a shared kit | written over; it only finds the kit |
+| `cmake/projectkit/`, `scripts/*.py` | `pk sync` | merged: your changes to the kit are kept, and a conflict is yours to decide |
+| `build/`, `stage/` | every build, `pk stage` | gone with `pk full-clean` |
 
 ## Tools
 
@@ -130,6 +169,14 @@ this order:
    Cppcheck), the CMake and Ninja Visual Studio carries, Scoop, Chocolatey,
    WinGet and Python's `Scripts` folders.
 
+A `cmake` older than the project needs (3.25, or what its `CMakeLists.txt` and
+`CMakePresets.json` ask for), a `conan` older than 2.4 or a `clang-format`
+older than 16 (when `.clang-format` has settings of 16) is passed over for the
+next one in that order that is new enough: Ubuntu 22.04's own CMake 3.22 in
+front of the one `qcdx[tools]` brought is no problem. With no CMake, pk stops
+before it runs anything (PK502) and `pk fix` installs one, the way this
+Python allows it (pip, pipx or uv).
+
 The folders of tools found in 1 and 4 go on `PATH` for everything pk runs
 (an override's first, a found folder's last), so Conan and CMake use the same
 tools. `PK_TOOLS_PATH=0` leaves `PATH` alone. `pk doctor` shows where each tool
@@ -138,6 +185,63 @@ came from when it was not `PATH`.
 A tree made with the Ninja generator is built by running its ninja (the
 `CMAKE_MAKE_PROGRAM` in its cache) directly, which is what `cmake --build`
 does after starting CMake; `PK_CMAKE_BUILD=1` builds through `cmake --build`.
+
+## The machine it runs on
+
+pk expects a Python 3.9, CMake 3.25, a build tool and a compiler, and copes
+with the rest being different from one machine to the next:
+
+- **An older `python3`** (3.6 to 3.8, or Python 2): `scripts/pk.py` runs in a
+  newer `python3.X` when `PATH` has one, and says what it needs when it doesn't.
+- **Files another program saved.** PowerShell 5.1's `>` writes UTF-16, Notepad
+  can start a file with a byte order mark, git's autocrlf changes line ends. pk
+  reads its settings, trees and config in any of them, and saves those CMake
+  and Conan read too (`deps.json`, `CMakePresets.json`, `conan.lock`, the
+  profiles) as UTF-8 again, with a note. PowerShell 5.1 also pipes that mark
+  ahead of a text when its console is on UTF-8 (`chcp 65001`): pk leaves it out
+  of an answer (`'y' | pk ...`), and your program gets it (`'text' | pk run`),
+  as every program does there.
+- **Another language.** The tools pk runs speak English (`LANGUAGE=en`), so a
+  German GCC's errors are explained too; your own program (`pk run`) keeps
+  your settings.
+- **No home folder**, or one that can't be written (`docker run --user 1234`,
+  a service account): the tools get one in the temporary folder, and still
+  your git identity.
+- **git's hooks and other users.** pk works from a commit hook, whose
+  `GIT_DIR` would send every git command to the hook's repository. A folder
+  another user owns (a container's volume, `/mnt/c` in WSL) is a repository git
+  refuses to use: pk builds in it, and says how to trust it where it needs git.
+- **A compiler cache that can't work** (no folder it can write to, `CXX`
+  already being `ccache g++`) is left out with a note.
+- **Files dated in the future.** A zip made in another time zone, or a clock that
+  was ahead, gives a project files newer than anything built from them, and Ninja
+  starts over until it gives up. pk dates them now, with a note, and makes a build
+  tree of the future again. A clock that is behind is named (PK603).
+- **Little memory** (a Raspberry Pi, a container with a limit). A compiler the
+  system stopped is PK607, and `pk fix` builds again with half the jobs.
+- **A program that still runs** can't be replaced on Windows: PK608 says which one
+  to close. One Smart App Control or a virus scanner blocks is PK216.
+- **A network drive** builds by its letter. `\\server\share` has none, and
+  Windows' cmd can't work there: PK214 has the `net use` that gives it one.
+- **Files of another user**, mostly root's after `sudo pk`: whose they are, and the
+  `chown` that gives them back. pk never needs sudo.
+- **A drive nothing runs from** (`noexec`: some USB drives, Android's `/sdcard`), a
+  deleted current folder, a full disk, a file that may not be written: an error
+  like every other, with its reason and fix.
+- **A program that crashes** under `pk run` says so, as a shell would (PK703:
+  `segmentation fault`, or on Windows which DLL is missing), and pk ends with the
+  same exit code.
+
+CMake itself can't build in a folder whose path has a `;`, `"`, `<`, `>`, `|`,
+a line break or, off Windows, a `\`. pk says so before anything is made (PK904
+from `pk new`, PK214 in a project that is there already). Spaces, accents, brackets, quotes and every other sign are fine. One limit
+is MinGW's: its linker opens no library in a folder with letters that Windows'
+code page doesn't have, such as Conan's packages in the home of a user with a
+Japanese name on an English Windows. The project's own folder may have such a
+name; `CONAN_HOME` moves the packages.
+
+`python dev/stress.py` in a QCDX clone tries all of this on your machine
+([how](https://github.com/cooldood155/QCDX/blob/main/docs/STRESS.md)).
 
 ## Toolchains
 
@@ -160,7 +264,9 @@ then the tree's remembered one, the project's, yours; with none of them,
 detection decides: `CC`/`CXX`, the MSYS2 environment, Visual Studio's `cl` in
 a Developer Prompt, and in PowerShell or cmd the gcc (else clang) on `PATH`,
 which pk names for CMake and Conan both (Conan's own detection would take
-Visual Studio's MSVC there); then Conan's default. The tree remembers `auto`
+Visual Studio's MSVC there), or the Visual Studio that is installed when there
+is neither, as with `--toolchain=msvc`; then Conan's default. A
+`-DCMAKE_CXX_COMPILER=` of your own is left to CMake. The tree remembers `auto`
 for a detected compiler.
 
 The C++ compiler is the C compiler's sibling (`clang` -> `clang++`, `gcc-14`
@@ -230,6 +336,13 @@ type and passes `--config` to the build and install and `-C` to ctest, and the
 kit builds into `bin/` and `lib/` with no `<config>/` folder. So `run`,
 `test`, `install` and `stage` work the same with every generator.
 
+`pk generator` writes the same into `CMakePresets.json` when the project's
+default is a multi-config one: `CMAKE_CONFIGURATION_TYPES` in the configure
+presets and `"configuration"` in the build and test presets. Without them
+`cmake --build --preset native-release` builds Debug, and so does an IDE. A
+project made before QCDX wrote them gets them from `pk generator NAME`, and
+`pk verify` asks for that.
+
 Conan builds the dependencies with the project's generator when it's
 single-config, and with Ninja otherwise, so its output stays one folder per
 build type where the presets look for it (`pk generator` sets every
@@ -296,7 +409,8 @@ pk std --c=17 -n    # what would change, nothing written
 
 C++ takes 17, 20, 23 or 26; C takes 99, 11, 17 or 23. The next build
 reinstalls the dependencies (the profile is in their checksum) and configures
-again.
+again, in every tree there is. Without Conan a tree can have a standard of its
+own (`-O CXX_STANDARD=20`) and keeps it; with Conan the profile's always wins.
 
 Dependencies are built with the default profile's standard (Conan's
 `profile detect` picks the compiler's own, e.g. `gnu17`), not the project's.
@@ -308,9 +422,14 @@ When no package is on Conan there is no Conan toolchain, and
 `pk_project_setup()`'s standards are the ones CMake uses (vcpkg, CPM, xrepo,
 conda and Spack build their packages with their own settings).
 
+A project `pk adopt` made calls no `pk_project_setup()`: its standard is the
+`set(CMAKE_CXX_STANDARD 17)` in its own `CMakeLists.txt`, which `pk std` shows
+and changes there. With none for the whole project, pk says so and leaves it to
+the targets.
+
 A project made with QCDX 0.3.x or older has no `profiles/standards`: its
-profiles set the standards themselves, for the dependencies too. `pk std` shows them, and
-`pk std CXX C` creates `profiles/standards` and makes every profile include
+profiles set the standards themselves, for the dependencies too. `pk std` shows
+them, and `pk std CXX C` creates `profiles/standards` and makes every profile include
 it (the native profile loses its `compiler.cppstd`/`compiler.cstd` lines,
 cross and CI profiles their `&:` ones). `pk doctor` says when the profile and
 `pk_project_setup()` disagree.
@@ -368,19 +487,29 @@ shows what it will do, asks, does it (runs the command, or edits the file),
 then runs the command that failed again. Typos are fixed the same way:
 `pk biuld` and `pk build --wererror` record the command they most likely
 meant. Errors only you can fix, like a compile error, are shown again
-instead. `pk fix -n` only shows the plan, `pk fix --yes` does not ask. A
-command that works afterwards forgets the error.
+instead. `pk fix -n` only shows the plan, `pk fix --yes` does not ask. Any
+later command of the project replaces the error with its own, or forgets it
+when it works, so `pk fix` never acts on an older one.
+
+**A bug in pk** (PK999) is reported like any other error, with its traceback in
+`build/pk-logs/pk-crash.log` to attach to an issue; `PK_DEBUG=1` prints it.
 
 **pk explain.** Every error has a code; `pk explain PK401` (or `401`) says what
 it means, the usual causes and links to read more, online ones included.
 Without a code it explains the last error; `pk explain --list` lists them.
 The global `pk` explains codes outside a project too.
 
+**Exit status.** 0 when it worked, 1 when a step failed, 2 when the command
+line was wrong or there is no project, 130 after Ctrl-C and 141 when nobody
+reads the output any more (`pk ... | head`). `pk run` ends with your program's
+own, `pk format --check` with 1 when a file isn't formatted.
+
 **Readers.** pk's core knows steps (deps, configure, build, test, install),
 not tools. What a tool prints is read by one module per tool in
-`scripts/pklib/readers/`: `cmake.py`, `ninja.py`, `compilers.py` (GCC, Clang,
-MSVC and their linkers, under any build tool), `ctest.py` and `conan.py`. A
-reader explains an error (code, why, fix), picks what a quiet step prints and
+`scripts/pklib/readers/`: `cmake.py`, `ninja.py`, `make.py`, `compilers.py`
+(GCC, Clang, MSVC and their linkers, under any build tool), `ctest.py` and
+`conan.py`; `machine.py` reads what any of them says when the machine is in the
+way (no memory, a full disk, a program that still runs). A reader explains an error (code, why, fix), picks what a quiet step prints and
 which of the tool's lines go above the error, and names the tool's own
 documents for `pk explain`. A tool without a reader still works: its output
 is printed in full and a failure gets the step's general code. Supporting
@@ -394,7 +523,7 @@ error of its own CMake code:
 from pklib.problems import fix_hint
 from pklib.readers import Diagnosis, reader
 
-@reader("configure", order=5)  # lower runs first; the kit's run at 10 to 70
+@reader("configure", order=0)  # lower runs first; the kit's run at 1 to 70
 def no_assets(text, context):
     if "assets/ is missing" in text:
         return Diagnosis("PK500", "the assets were not downloaded", [fix_hint("./get-assets.sh")])
@@ -418,11 +547,12 @@ def no_assets(text, context):
 the same checks as `verify.py`'s install and consumer stages:
 
 1. `stage/` is emptied and the tree is installed into it; every file is listed.
-2. The package files `pk_expected_install_files` names (Config, ConfigVersion,
-   Targets, `.pc`) must exist, and `pkg-config` must read the `.pc` when it is
+2. The package files (Config, ConfigVersion, Targets, `.pc`) must exist, and `pkg-config` must read the `.pc` when it is
    installed. Skipped when `<PREFIX>_LIBRARY_TYPE=NONE` or `<PREFIX>_INSTALL=OFF`.
 3. verify's consumer project is built against `stage/` with `find_package` and
-   run. Skipped for cross builds and with `--no-consumer`.
+   run, with the tree's own compiler, generator and sanitizers. Its code is
+   `scripts/helpers/verify/consumer.cpp`: change it with the headers and
+   functions it uses. Skipped for cross builds and with `--no-consumer`.
 
 Everything, including each check, is written to `stage/pk-stage.txt`, one
 `kind|field|value` record per line:
@@ -442,7 +572,8 @@ sed -n 's/^file|//p' stage/pk-stage.txt                # installed files
 sed -n 's/^result|//p' stage/pk-stage.txt              # passed or failed
 ```
 
-The exit status is non-zero when any check fails. `pk status` shows the last
+When a check fails, `stage` ends with PK702 and the first failed check.
+`pk status` shows the last
 report's type, preset, time and result. `install` stays the quick version: no
 emptying, no checks, any `--prefix`.
 
@@ -459,11 +590,11 @@ emptying, no checks, any `--prefix`.
 - other CMake build directories: `build-*`, `cmake-build-*`
 - sanitizer logs in the project root: `asan.log.*`, `ubsan.log.*`
 
-`--keep-deps` deletes all of that except Conan's output: every folder in
-`build/` that has Conan's toolchain (`build/Debug/`, `build/Release/`, a cross
-target's...) and the presets Conan wrote (`CMakeUserPresets.json`,
-`ConanPresets.json`). The next build only configures and compiles, nothing is
-reinstalled.
+`--keep-deps` deletes all of that except the installed dependencies:
+`build/conda`, `build/spack`, every folder in `build/` that has Conan's
+toolchain (`build/Debug/`, `build/Release/`, a cross target's...) and the
+presets Conan wrote (`CMakeUserPresets.json`, `ConanPresets.json`). The next
+build only configures and compiles, nothing is reinstalled.
 
 `--cache` also removes this package from the local Conan cache (what
 `package.py create` put there). `-n` only lists, `-y` skips the question, and
@@ -491,9 +622,9 @@ pk sync --from /k/Templates/QCDX # a local clone, including unpushed commits
    template commit whose kit is closest to this project's, and it lists the
    files that differ locally.
 3. Only the template's changes from that base to its newest commit, and only
-   in the synced paths (`cmake/projectkit`, `scripts/pk.py`,
-   `scripts/verify.py`, `scripts/package.py`), are applied with
-   `git apply --3way`. Changes made to the kit in this project are kept.
+   in the synced paths (`cmake/projectkit`, the five scripts in `scripts/`
+   and `.github/actions/pk-setup`), are applied with `git apply --3way`.
+   Changes made to the kit in this project are kept.
    In a project whose tree puts the kit or the scripts elsewhere (see
    `TREE.md`), each QCDX path is mapped to where it lives here, and a left
    out `pk-setup` action is skipped.
@@ -548,7 +679,7 @@ version from `project(VERSION)` as it always does.
 | `--variant=NAME`                    | separate build tree                             |
 | `--tests`, `--no-tests`             | build the test suite                            |
 | `--apps`, `--no-apps`               | build `apps/`                                   |
-| `--lib=static\|shared\|both\|none`  | library artifacts                               |
+| `--lib=static\|shared\|both\|none`  | library artifacts (a `LOCKED_*` library stays what it is) |
 | `--werror`, `--lto`, `--coverage`   | project options (each has `--no-...`)           |
 | `--sanitize=LIST`, `--no-sanitize`  | e.g. `address,undefined`                        |
 | `--analyze`, `--no-analyze`         | clang-tidy + cppcheck in this tree              |
@@ -559,7 +690,7 @@ version from `project(VERSION)` as it always does.
 | `-j`, `--jobs=N`                    | parallel jobs for build and ctest               |
 | `--target=NAME`                     | build one target, repeatable                    |
 | `-R`, `--filter` / `-L`, `--label`  | ctest selection                                 |
-| `--prefix=DIR`                      | install location                                |
+| `--prefix=DIR`                      | install location; a relative one or `~/x` as in the shell |
 | `--no-consumer`                     | `stage` without the consumer project            |
 | `--keep-deps`                       | `full-clean` keeps Conan's output in `build/`   |
 | `--cache`                           | `full-clean` also empties the Conan cache entry |
@@ -606,5 +737,10 @@ config`, in [`RUNNING_PK.md`](https://github.com/cooldood155/QCDX/blob/main/docs
 - `compile_commands.json` follows the most recently configured tree, variant
   trees included.
 - `tools.graph:skip_test` is marked experimental by Conan.
+- CMake can't build in a folder with a `;`, `"`, `<`, `>`, `|` or, off Windows,
+  a `\` in its path, nor in a `\\server\share` without a drive letter (PK214).
+- PowerShell cuts an argument like `-DSIZE=1.5` at its dot. pk puts its own
+  together again; one after `--` needs quotes: `pk build -- '-DSIZE=1.5'`.
 
-Compatible with bash 3.2 (macOS `/bin/bash`), like the rest of the kit.
+The shell functions work in bash 3.2 (macOS `/bin/bash`) and newer, zsh, fish
+3 and newer, nushell, and PowerShell 5.1 and newer.

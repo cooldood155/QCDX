@@ -4,9 +4,9 @@ Template project built on ProjectKit
 
 ## Build
 
-Needs CMake 3.30+, Ninja, Conan 2.4+, Python 3.9+ and a C/C++ compiler (GCC 13+,
-Clang 18+ or AppleClang 15+). `pk std` shows the C and C++ standards and
-changes them (`pk std 20 17`).
+Needs CMake 3.25+, Ninja, Conan 2.4+, Python 3.9+ and a C/C++ compiler (GCC 13+,
+Clang 18+, AppleClang 15+ or Visual Studio 2022+). `pk std` shows the C and C++
+standards and changes them (`pk std 20 17`).
 
 ```bash
 pk doctor          # check the tools
@@ -21,6 +21,16 @@ also works as `./scripts/pk.py ...` (`python scripts\pk.py ...` in PowerShell).
 `pk ide add vscode` (or `vs`) writes the files VS Code (or Visual Studio)
 needs to build with pk and debug the application.
 `pk help` lists them all, `pk help COMMAND` every flag of one.
+
+CMake builds it without pk as well, from the presets in `CMakePresets.json`:
+
+```bash
+conan profile detect --exist-ok
+conan install . -pr:a profiles/native -s build_type=Debug --build=missing
+cmake --preset native-debug
+cmake --build --preset native-debug
+ctest --preset native-debug
+```
 
 ## Layout
 

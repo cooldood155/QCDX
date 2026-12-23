@@ -29,8 +29,10 @@ import sys
 # pklib is in the kit's scripts folder, two levels up.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from pklib import managers as pkmanagers  # noqa: E402
+from pklib import problems as pkproblems  # noqa: E402
 from pklib import standards  # noqa: E402
 from pklib import tree as pktree  # noqa: E402
+from pklib.common import conan_default_profile, finish_unread, setup_output, tee  # noqa: E402
 
 SCHEMA = 1
 KINDS = ("requires", "test", "tool")
@@ -86,6 +88,22 @@ def warn(text):
 
 class PkDepError(Exception):
     """A failure the user can act on; printed without a traceback."""
+
+    def __init__(self, message, code="PK410", *fixes):
+        super().__init__(message)
+        self.code = code
+        self.fixes = [pkproblems.fix_hint(fix) for fix in fixes]
+
+
+def report(message, code="PK410", fixes=()):
+    """An error in pk's own shape (pklib/problems.py), its other lines first."""
+    first, _, rest = str(message).partition("\n")
+    if rest:
+        print(rest, file=sys.stderr)
+    setup_output()
+    pkproblems.report(pkproblems.Problem(code, first, fixes=fixes), os.environ.get("PK_REPORT_IN"),
+                      ["dep", *sys.argv[1:]],
+                      os.environ.get("PK_SELF_NAME") or "pk")
 
 
 def show_command(cmd):
@@ -164,19 +182,19 @@ class Repo:
     def load_manifest(self, required=True):
         if not os.path.isfile(self.manifest_path):
             if required:
-                raise PkDepError("no deps.json in {}; 'pk dep add <ref>' creates "
-                                 "one".format(self.root))
+                raise PkDepError("no deps.json in {}".format(self.root), "PK410",
+                                 "pk dep add NAME/RANGE    (creates it)")
             return {"schema": SCHEMA, "packages": {}}
 
-        with open(self.manifest_path, encoding="utf-8") as handle:
+        with open(self.manifest_path, encoding="utf-8", errors="surrogateescape") as handle:
             try:
                 data = json.load(handle)
             except ValueError as exc:
-                raise PkDepError("deps.json is not valid JSON: {}".format(exc))
+                raise PkDepError("deps.json is not valid JSON: {}".format(exc), "PK414")
 
         errors = validate_manifest(data)
         if errors:
-            raise PkDepError("deps.json is invalid:\n  " + "\n  ".join(errors))
+            raise PkDepError("deps.json is invalid:\n  " + "\n  ".join(errors), "PK414")
         return data
 
     def save_manifest(self, data):
@@ -215,8 +233,15 @@ class Repo:
     def load_lock(self):
         if not os.path.isfile(self.lock_path):
             return None
-        with open(self.lock_path, encoding="utf-8") as handle:
-            return json.load(handle)
+        fixes = ("git restore conan.lock    (what was committed)", "delete conan.lock, then: pk dep lock")
+        with open(self.lock_path, encoding="utf-8", errors="surrogateescape") as handle:
+            try:
+                lock = json.load(handle)
+            except ValueError as exc:
+                raise PkDepError("conan.lock is not valid JSON: {}".format(exc), "PK404", *fixes)
+        if not isinstance(lock, dict):
+            raise PkDepError("conan.lock is no lockfile of Conan's (a JSON object)", "PK404", *fixes)
+        return lock
 
     def locked_versions(self, revisions=False):
         """{name: sorted versions} across every lockfile section; if
@@ -264,21 +289,28 @@ class Repo:
 
     def _exec(self, args, capture, check, quiet):
         cmd = [self.conan] + args
+        if conan_default_profile(self.conan):
+            info("made Conan's default profile, as 'conan profile detect' does")
         if not quiet:
             show_command(cmd)
 
-        try:
-            proc = subprocess.run(cmd, cwd=self.root, universal_newlines=True,
-                                  stdout=subprocess.PIPE if capture else None,
-                                  stderr=subprocess.PIPE if capture else None)
-        except OSError as exc:
-            raise PkDepError("could not run {}: {}".format(self.conan, exc))
+        if capture:
+            try:
+                proc = subprocess.run(cmd, cwd=self.root, universal_newlines=True, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE)
+            except OSError as exc:
+                raise PkDepError("could not run {}: {}".format(self.conan, exc))
+        else:
+            proc = subprocess.CompletedProcess(cmd, *tee(cmd, self.root), stderr="")
 
         if check and proc.returncode != 0:
-            detail = ""
-            if capture and proc.stderr:
-                detail = "\n" + "\n".join(proc.stderr.strip().splitlines()[-15:])
-            raise PkDepError("'{} {}' failed{}".format(self.conan, args[0], detail))
+            detail = "\n" + "\n".join(proc.stderr.strip().splitlines()[-15:]) if proc.stderr else ""
+            code, why, fixes = pkproblems.diagnose("deps", "conan", proc.stdout + proc.stderr)[:3]
+            if fixes:  # one pk knows
+                detail = ": {}{}".format(why, detail)
+            error = PkDepError("'{} {}' failed{}".format(self.conan, args[0], detail), code if fixes else "PK410")
+            error.fixes = fixes
+            raise error
         return proc
 
     def run(self, args, check=True, quiet=False):
@@ -395,7 +427,7 @@ class Repo:
         digest.update(profile.encode())
         cache = os.path.join(self.scratch, "graph-{}.json".format(digest.hexdigest()[:16]))
         if os.path.isfile(cache):
-            with open(cache, encoding="utf-8") as handle:
+            with open(cache, encoding="utf-8", errors="surrogateescape") as handle:
                 return json.load(handle)
 
         args = ["graph", "info", "."] + self.profile_args(profile)
@@ -409,7 +441,7 @@ class Repo:
             if old.startswith("graph-"):
                 os.remove(os.path.join(self.scratch, old))
 
-        with open(cache, "w", encoding="utf-8") as handle:
+        with open(cache, "w", encoding="utf-8", errors="surrogateescape") as handle:
             json.dump(data, handle)
         return data
 
@@ -431,6 +463,10 @@ class Transaction:
                     self.saved[path] = handle.read()
             else:
                 self.saved[path] = None
+        try:
+            self.repo.before = json.loads(self.saved[self.repo.manifest_path] or b"null")
+        except ValueError:
+            pass
         return self
 
     def __exit__(self, exc_type, exc, tb):
@@ -861,7 +897,7 @@ def load_usage(repo, tree=None):
     if not candidates:
         return None, None
     path = max(candidates, key=os.path.getmtime)
-    with open(path, encoding="utf-8") as handle:
+    with open(path, encoding="utf-8", errors="surrogateescape") as handle:
         usage = json.load(handle)
 
     stamp = os.path.getmtime(path)
@@ -1078,8 +1114,10 @@ def _pin(manifest, entry, manager):
 def _check_new_ref(ref):
     match = REF_RE.match(ref)
     if not match:
-        raise PkDepError("'{}' is not a reference like name/1.2.3 or "
-                         "'name/[>=1.2 <2]'".format(ref))
+        plain = re.match(r"^[\w.+-]+$", ref)
+        raise PkDepError("'{}' is not a reference like name/1.2.3 or 'name/[>=1.2 <2]'".format(ref), "PK410",
+                         *(["pk dep add {}/VERSION    (conan search \"{}/*\" lists them)".format(ref, ref)]
+                           if plain else []))
     return match.group(1)
 
 
@@ -1239,7 +1277,9 @@ def _apply_managers(repo, manifest):
     presets = os.path.join(repo.root, "CMakePresets.json")
     before = pkmanagers.presets_toolchain(presets)
     try:
-        changed = pkmanagers.apply(repo.root, presets, manifest)
+        changed = pkmanagers.apply(repo.root, presets, manifest, getattr(repo, "before", None))
+    except pkmanagers.EditedError as exc:
+        raise PkDepError(str(exc), "PK413", *pkmanagers.edited_fixes(exc))
     except pkmanagers.ManagerError as exc:
         raise PkDepError(str(exc))
     for path in changed:
@@ -1531,11 +1571,7 @@ def cmd_lock(repo, args):
 
 def cmd_check(repo, args):
     problems, notes = [], []
-    try:
-        manifest = repo.load_manifest()
-    except PkDepError as exc:
-        print(str(exc))
-        return 1
+    manifest = repo.load_manifest()
     packages = manifest["packages"]
 
     step("deps.json")
@@ -1607,11 +1643,15 @@ def cmd_check(repo, args):
     text = pkmanagers.vcpkg_text(manifest)
     current = None
     if os.path.isfile(vcpkg_json):
-        with open(vcpkg_json, encoding="utf-8") as handle:
+        with open(vcpkg_json, encoding="utf-8", errors="surrogateescape") as handle:
             current = handle.read()
     if text is not None and current != text:
-        problems.append("vcpkg.json is {} deps.json; fix: 'pk dep switch' (or the next 'pk build') "
-                        "writes it".format("behind" if current else "missing for"))
+        try:
+            pkmanagers.check_vcpkg_json(repo.root, text)
+            problems.append("vcpkg.json is {} deps.json; fix: 'pk dep switch' (or the next 'pk build') "
+                            "writes it".format("behind" if current else "missing for"))
+        except pkmanagers.ManagerError as exc:
+            problems.append(str(exc))
     elif text is None and current is not None and pkmanagers.VCPKG_COMMENT in current:
         notes.append("vcpkg.json is left from packages that are no longer on vcpkg; 'pk dep switch' "
                      "removes it")
@@ -1676,7 +1716,9 @@ def cmd_check(repo, args):
         print()
         for problem in problems:
             print(_c("31", "  problem: ") + problem)
-        print("\n{} problem(s)".format(len(problems)))
+        print()
+        report("{} problem(s) in deps.json, CMake's files or the lock".format(len(problems)), "PK410",
+               [pkproblems.fix_hint("what each line above says, then: pk dep check")])
         return 1
 
     print("\n" + _c("32", "ok") + ": deps.json, CMake sources and {} agree".format(
@@ -1829,8 +1871,19 @@ Details: pk dep <command> --help, cmake/projectkit/docs/PK_DEP.md
 """
 
 
+class Parser(argparse.ArgumentParser):
+    """Usage errors in pk's shape, not argparse's."""
+
+    def error(self, message):
+        code = "PK102" if message.startswith("unrecognized arguments: -") else \
+            "PK105" if "invalid" in message else "PK106"
+        report("{}: {}".format(self.prog, message), code,
+               [pkproblems.fix_hint("{} --help".format(self.prog)), pkproblems.fix_hint("pk dep help    (all of it)")])
+        sys.exit(2)
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(prog="pk dep", add_help=False)
+    parser = Parser(prog="pk dep", add_help=False)
     parser.add_argument("-h", "--help", action="store_true")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("-n", "--dry-run", action="store_true",
@@ -1916,6 +1969,8 @@ COMMANDS = {"ls": cmd_ls, "list": cmd_ls, "add": cmd_add, "set": cmd_set,
 
 
 def main(argv):
+    setup_output()
+    finish_unread()
     if not argv or argv[0] in ("help", "-h", "--help"):
         if len(argv) > 1:
             build_parser().parse_args([argv[1], "--help"])
@@ -1932,14 +1987,7 @@ def main(argv):
         repo = Repo(find_root(), args.profile, args.dry_run)
         return COMMANDS[args.command](repo, args)
     except PkDepError as exc:
-        # the shape of pklib/problems.py, which this standalone script cannot import
-        first, _, rest = str(exc).partition("\n")
-        if rest:
-            print(rest, file=sys.stderr)
-        print("{}{}: {}".format(_c("1;31", "error"), _c("2", "[PK410]"), _c("1", first)), file=sys.stderr)
-        print("  {}  {}".format(_c("36", "docs"), "cmake/projectkit/docs/PK_DEP.md (or: pk dep help)"),
-              file=sys.stderr)
-        print("        {}".format(_c("2", "pk explain PK410")), file=sys.stderr)
+        report(exc, exc.code, exc.fixes)
         return 1
     except KeyboardInterrupt:
         return 130

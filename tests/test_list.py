@@ -57,15 +57,17 @@ def test_missing_projects_are_shown_and_pruned(pk, tmp_path):
     assert [entry["path"] for entry in registry(tmp_path)] == [str((tmp_path / "kept").resolve())]
 
 
-# A broken projects.json is reported and NOT overwritten
-def test_a_broken_registry_is_reported_and_left_alone(pk, tmp_path):
+# A broken projects.json is reported, and kept aside when a new one is written
+def test_a_broken_registry_is_reported_and_kept(pk, tmp_path):
     home = tmp_path / "pk-home"
     home.mkdir()
     (home / "projects.json").write_text("not json", encoding="utf-8")
     code, out = pk("list")
     assert code == 1 and "cannot read" in out
     assert pk("new", "probe", "--no-git")[0] == 0
-    assert (home / "projects.json").read_text(encoding="utf-8") == "not json"
+    assert (home / "projects.json.broken").read_text(encoding="utf-8") == "not json"
+    code, out = pk("list")
+    assert code == 0 and "probe" in out
 
 
 # pk list rejects unknown arguments

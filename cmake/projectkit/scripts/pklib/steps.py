@@ -27,7 +27,7 @@ import time
 from typing import Dict, List, NamedTuple, Optional
 
 from . import readers, tools
-from .common import C, flush, out, shown
+from .common import C, flush, out, shown, child_env
 
 LOG_DIR = "build/pk-logs"
 
@@ -52,7 +52,7 @@ class Runner:
         return f"{LOG_DIR}/{name}.log"
 
     def env(self, env: Optional[Dict[str, str]]) -> Dict[str, str]:
-        result = dict(os.environ if env is None else env)
+        result = child_env() if env is None else dict(env)
         result.setdefault("PYTHONUNBUFFERED", "1")  # Conan's lines as they happen
         if C.reset and "NO_COLOR" not in result:
             result.setdefault("CLICOLOR_FORCE", "1")  # keep colors through the pipe
@@ -78,8 +78,8 @@ class Runner:
         flush()
         started = time.monotonic()
         try:
-            process = subprocess.Popen([tools.find(argv[0]) or argv[0], *argv[1:]], cwd=cwd,
-                                       env=self.env(env), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            process = subprocess.Popen([tools.find(argv[0]) or argv[0], *argv[1:]], cwd=cwd, env=self.env(env),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except OSError as error:
             text = f"{argv[0]}: {error.strerror or error}"
             with open(full_log, "w", encoding="utf-8") as file:
@@ -93,7 +93,7 @@ class Runner:
         last_draw = 0.0
         sink = getattr(sys.stdout, "buffer", None)
         try:
-            with open(full_log, "w", encoding="utf-8", newline="\n") as file:
+            with process, open(full_log, "w", encoding="utf-8", newline="\n") as file:
                 file.write(f"$ {shown(argv)}\n")
                 for raw in iter(process.stdout.readline, b""):  # type: ignore[union-attr]
                     line = raw.decode("utf-8", "replace")
@@ -112,13 +112,18 @@ class Runner:
                         self.clear()
                         out(line.rstrip("\r\n"))
                         last_draw = 0.0
-                    if self.live and (keep or (activity and time.monotonic() - last_draw > 0.08)):
+                    # a test that starts is always shown: it can be the one that never ends
+                    if self.live and (keep or activity.startswith("running ")
+                                      or (activity and time.monotonic() - last_draw > 0.08)):
                         self.draw(header, activity)
                         last_draw = time.monotonic()
-            status = process.wait()
+            status = process.returncode
         except KeyboardInterrupt:
             self.clear()
             process.wait()
+            running = getattr(keep_filter, "running", [])
+            if running:
+                out(f"stopped while {', '.join(running[:4])} ran    (log: {log_file})")
             raise
         seconds = time.monotonic() - started
         if not self.verbose:

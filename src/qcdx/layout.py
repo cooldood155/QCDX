@@ -10,13 +10,15 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from . import system
+
 
 def tree_part(project: Path, part: str, default: str) -> Path:
     """Where a part of the project lives: its classic place, or where the
     project's .pk/tree.conf puts it."""
     value = default
     try:
-        text = (project / ".pk" / "tree.conf").read_text(encoding="utf-8")
+        text = system.read_text(project / ".pk" / "tree.conf")
     except OSError:
         text = ""
     for line in text.splitlines():
@@ -27,4 +29,11 @@ def tree_part(project: Path, part: str, default: str) -> Path:
 
 
 def project_script(project: Path) -> Path:
-    return tree_part(project, "scripts", "scripts") / "pk.py"
+    """The project's pk.py: where its tree says, or where pk's own trees put
+    it when .pk/tree.conf is damaged (pk.py then says so, and mends it)."""
+    script = tree_part(project, "scripts", "scripts") / "pk.py"
+    if not script.is_file():
+        for folder in ("scripts", ".pk/scripts"):
+            if project.joinpath(*folder.split("/"), "pk.py").is_file():
+                return project.joinpath(*folder.split("/"), "pk.py")
+    return script

@@ -4,16 +4,16 @@
 
 [Documentation](#documentation)
 
-A template for C and C++ projects built on **projectkit**, a set of CMake
-modules and scripts under `cmake/projectkit/`. A fresh copy already contains a
-working library, application, test and build-time tool, so it configures,
-builds, tests, installs and packages before you start writing code.
+A starting point for C and C++ projects. A copy of it already builds, runs,
+tests, installs and packages: it has a small library, an application, a test and
+a build-time tool. **projectkit**, the CMake modules and scripts under
+`cmake/projectkit/`, does the work behind them.
 
 This repository is generated: on every [QCDX](https://github.com/cooldood155/QCDX)
 release it is replaced with exactly what `pk new qcdx` creates. Changes
 belong in QCDX, a commit made here is overwritten by the next release.
 
-- **CMake 3.30+, Ninja and Conan 2**, with presets for native builds, host
+- **CMake 3.25+, Ninja and Conan 2**, with presets for native builds, host
   tools and cross builds.
 - **One call per target**: `pk_create_library`, `pk_create_app`,
   `pk_create_test` and `pk_create_tool` find their sources, headers and
@@ -24,19 +24,19 @@ belong in QCDX, a commit made here is overwritten by the next release.
   library.
 - **Checks built in**: warnings, hardening, sanitizers, clang-tidy, cppcheck,
   Valgrind and coverage, each one option away.
-- **`pk`**, one command line for all of it, Conan and CMake never have to be
-  typed by hand.
+- **`pk`**, one command line for all of it. Plain CMake and Conan work too, with
+  the presets in `CMakePresets.json`.
 
 ## Requirements
 
 | Tool | Version |
 | :-- | :-- |
-| CMake | 3.30 or newer |
+| CMake | 3.25 or newer |
 | Ninja | any recent |
 | Python | 3.9 or newer |
 | Conan | 2.4 or newer, below 3 |
 | Git | any recent |
-| Compiler | GCC 13+, Clang 18+ or AppleClang 15+ (MSVC is not supported yet) |
+| Compiler | GCC 13+, Clang 18+, AppleClang 15+, MSVC (Visual Studio 2022+), clang-cl or Intel's icx |
 
 The scripts are Python and run from any shell. On Windows outside an MSYS2
 shell, start them as `python scripts\pk.py ...`.
@@ -66,10 +66,13 @@ cd my-project
 Without the GitHub CLI, press **Use this template** on GitHub and clone the
 new repository. Then give the project its own name. The rename covers
 directories, file names and file contents, and refuses to run on a dirty tree
-so `git diff` shows exactly what it changed:
+so `git diff` shows exactly what it changed. `--allow-ambiguous` is needed
+because the template's name, `qcdx`, is also a word of the kit; the template's
+own docs go first, since they are about QCDX:
 
 ```bash
-./scripts/pk.py rename myproject --description="What this project is" --version=0.1.0
+git rm -rq docs CHANGELOG.md && git commit -qm "Drop the template's own docs"
+./scripts/pk.py rename myproject --allow-ambiguous --description="What this project is" --version=0.1.0
 git diff --stat
 ```
 
@@ -111,8 +114,8 @@ Build types are `debug` (default), `release`, `relwithdebinfo` and
 `--sanitize=address,undefined` are remembered per build tree.
 
 With `pipx install qcdx`, `pk` works from anywhere inside any project. Without
-it, install the shell function for bash or PowerShell once, as described in
-[`PK.md`](cmake/projectkit/docs/PK.md#install-as-a-shell-command).
+it, run `./scripts/pk.py shell-init --install` once, in the shell you use:
+[`PK.md`](cmake/projectkit/docs/PK.md#in-your-shell).
 
 ### Without pk
 
@@ -120,10 +123,10 @@ it, install the shell function for bash or PowerShell once, as described in
 hand:
 
 ```bash
-./scripts/package.py install --build_type=Debug
+conan install . -pr:a profiles/native -s build_type=Debug --build=missing
 cmake --preset native-debug
-cmake --build build/native-debug
-ctest --test-dir build/native-debug --output-on-failure
+cmake --build --preset native-debug
+ctest --preset native-debug
 ```
 
 ## Adding code

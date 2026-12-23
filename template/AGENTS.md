@@ -12,10 +12,10 @@ it knows this project's tree, presets, package manager and remembered options.
   `pk sync` owns them. On a shared kit (`.pk/kit.conf`, `pk kit` shows it)
   the kit is not in the tree at all; a kit file is changed only after
   `pk kit pull FILE` brings it into the project.
-- Third-party packages are declared in `deps.json` only, through `pk dep`
-  (with Conan) or by hand (with the fetch and system managers). Never add a
-  `find_package()` or `target_link_libraries()` for one by hand; use the
-  creators' `DEPS_*` arguments.
+- Third-party packages are declared in `deps.json` only, through `pk dep`,
+  with every manager (a package that isn't on Conan needs `--cmake-package`
+  and `--target`). Never add a `find_package()` or `target_link_libraries()`
+  for one by hand; use the creators' `DEPS_*` arguments.
 - Before saying a change is done: `pk test` passes, and `pk stage` reports
   `failed: 0` when the library, its headers or its install changed.
 
@@ -54,8 +54,7 @@ Every failure prints `error[PKnnn]` with `why`, `fix` and `log` lines:
 
 ## Adding code
 
-Each target lives in a folder named after it (classic tree; `pk tree` shows
-this project's):
+Each target lives in a folder named after it (`pk tree` shows them all):
 
 | Target | Sources | Declared in |
 | :-- | :-- | :-- |
@@ -73,6 +72,9 @@ pk_create_test(NAME qcdx PRIVATE_INCLUDES src/qcdx)
 Sources are found by convention: a new `.cpp` in `src/qcdx/` is built without
 touching CMake. Public headers export with `QCDX_EXPORT` from
 `<qcdx/export.hpp>`.
+
+`pk stage` and `pk verify` build `scripts/helpers/verify/consumer.cpp` against
+the installed library: change it with the headers and functions it uses.
 
 ## Docs
 
