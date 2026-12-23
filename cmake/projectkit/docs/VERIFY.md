@@ -192,8 +192,8 @@ PK_BUILD_TYPES="Debug" ./scripts/verify.py run linux-x86_64
 
 | variable | default | purpose |
 | ------------------- | ---------------------------------------------- | ------- |
-| `PK_SCRATCH_DIR` | `$PK_REPO_ROOT/src/$PK_PROJECT/scratch` | Where the auto-discovery stage drops its probe source. Point this at a directory that the library globs. |
-| `PK_CONSUMER_DIR` | `$TMPDIR/$PK_PROJECT-consumer-<8 hex digits of the project folder>` | Throwaway consumer project location; one per project folder, so two projects of the same name never share one. |
+| `PK_SCRATCH_DIR` | `$PK_REPO_ROOT/src/$PK_PROJECT/scratch` | Where the auto-discovery stage drops its probe source, and deletes that one again. Point this at a directory that the library globs. |
+| `PK_CONSUMER_DIR` | `$TMPDIR/$PK_PROJECT-consumer-<8 hex digits of the project folder>` | Throwaway consumer project location; one per project folder, so two projects of the same name never share one. Verify deletes it, and refuses a folder with other files in it. |
 | `PK_CONSUMER_SOURCE` | empty (a new project's `verify.conf` names `consumer.cpp`) | Path to a real smoke test. Empty means the consumer is `int main() { return 0; }`, which still proves the package resolves and links. |
 | `PK_BUILD_PROFILE` | `$PK_REPO_ROOT/profiles/native` | Conan build profile. |
 | `PK_HOST_PROFILE` | empty, or the triple's profile for cross targets | Conan host profile. Each target's own, do not set. |

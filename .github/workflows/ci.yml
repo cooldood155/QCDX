@@ -328,7 +328,7 @@ jobs:
       - name: DEB and RPM installers
         if: matrix.name == 'deb rpm'
         run: |
-          command -v rpmbuild >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq rpm; }
+          command -v rpmbuild >/dev/null || { sudo apt-get update -qq || true; sudo apt-get install -y -qq rpm; }
           cd "$RUNNER_TEMP/rocket"
           echo "MIT License" > LICENSE
           echo 'PK_RELEASE_INSTALLERS="DEB RPM"' >> scripts/helpers/release/release.conf

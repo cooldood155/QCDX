@@ -443,7 +443,7 @@ def cmd_remove(args: List[str]) -> int:
         raise Fail("PK106", "pk kit remove: which kit?", fixes=["pk kit remove KIT...", "pk kit list"])
     kits = K()
     for ref in refs:
-        if not os.path.isdir(kits.kit_dir(ref)):
+        if kits.ref_problem(ref) or not os.path.isdir(kits.kit_dir(ref)):  # '..' is a folder too
             raise Fail("PK208", f"no kit '{ref}' is installed", fixes=["pk kit list"])
         used = users(ref)
         if used and "--force" not in given:

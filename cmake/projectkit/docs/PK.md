@@ -491,6 +491,15 @@ copy, or a change pk can make), `docs` where to read more: this kit's
 documents, CMake's and Conan's. Paths and links are clickable in terminals
 that support it (`PK_LINKS=0` turns that off).
 
+A compile error in a header that isn't yours (the standard library's, a
+package's) names your own line, the one that uses or includes it, and after it
+the place in the header:
+
+```text
+   why  src/demo/core.cpp:12: no match for 'operator-' (...), in /usr/include/c++/13/bits/stl_algo.h:1948
+   fix  start at core.cpp line 12; later errors often follow from the first
+```
+
 **pk fix.** The last error is kept in `build/pk-last-error.json`. `pk fix`
 shows what it will do, asks, does it (runs the command, or edits the file),
 then runs the command that failed again. Typos are fixed the same way:
@@ -597,8 +606,14 @@ emptying, no checks, any `--prefix`.
 - `cmake/projectkit/test_package/build/` from `package.py create`
 - `.cache/clangd/` (clangd's index), `CMakeUserPresets.json`,
   `ConanPresets.json`, `.ninja_deps`, `.ninja_log`
-- other CMake build directories: `build-*`, `cmake-build-*`
+- other CMake build directories: `build-*` and `cmake-build-*` with a
+  `CMakeCache.txt` in them
 - sanitizer logs in the project root: `asan.log.*`, `ubsan.log.*`
+
+It only takes what pk or CMake made. A `PK_STAGE_DIR` that isn't in the project,
+or that has a part of it or files of git in it, stays, and so does a
+`PK_SCRATCH_DIR` or `PK_CONSUMER_DIR` with files of yours. `pk clean` and
+`pk rebuild` stop (PK202) when a preset builds in the project's own folder.
 
 `--keep-deps` deletes all of that except the installed dependencies:
 `build/conda`, `build/spack`, every folder in `build/` that has Conan's
@@ -723,7 +738,7 @@ classic tree's; `pk tree` shows where they are in this project):
 ```bash
 PK_DEFAULT_TYPE=Release                  # instead of Debug
 PK_DEFAULT_JOBS=8                        # default -j
-PK_STAGE_DIR=stage                       # install's default prefix
+PK_STAGE_DIR=stage                       # install's default prefix, emptied by 'pk stage'
 PK_NATIVE_PROFILE=native                 # profiles/<name> for native builds
 PK_FORMAT_EXCLUDE="cmake/projectkit/ build/ stage/ _install/"
 PK_UPSTREAM_URL=https://github.com/cooldood155/QCDX.git # sync's template

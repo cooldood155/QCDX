@@ -38,7 +38,7 @@ from . import (crash, generators, managers, msvc, plainsync, problems, readers, 
                targets, toolchains, tools)
 from . import names as project_names
 from . import tree as pktree
-from .common import (BUILD_TYPES, GIT, KIT_DIR, SCRIPTS_DIR, C, Lock, capture, child_env, conan_default_profile,
+from .common import (BUILD_TYPES, GIT, KIT_DIR, SCRIPTS_DIR, C, Lock, below, capture, child_env, conan_default_profile,
                      confirm, current_folder, disk_time, entry, err, exit_code, finish_unread, flush, has_file, have,
                      host_arch, host_platform, lines, load_conf, mend_encoding, mend_times, native_path, out, output,
                      prefetch_versions, remove, repo_root, run, script_env, setup_output, shown, spare_home, walk_files)
@@ -506,7 +506,26 @@ class Pk:
         self.show(argv)
         return 0 if self.dry_run else run(argv, cwd=cwd)
 
+    def in_the_way(self, path: str) -> str:
+        """Why pk must not delete `path`, or "". Settings and presets name what it deletes, and a wrong one
+        (PK_STAGE_DIR=., a preset that builds in ${sourceDir}) would take the project along."""
+        full = os.path.normpath(os.path.join(self.root, path))
+        for part in ("", *self.layout.paths.values(), ".git"):
+            place = os.path.join(self.root, *part.split("/"))
+            if os.path.lexists(place) and below(place, full):
+                return f"{part or 'the whole project'} is in it"
+        own = [os.path.normpath(folder) for folder in (self.v.scratch_dir, self.v.consumer_dir)
+               if self.v.made_here(folder)]
+        if below(full, self.root) or full in own or not os.path.lexists(full) \
+                or any(os.path.lexists(os.path.join(full, name)) for name in ("CMakeCache.txt", "CMakeFiles")):
+            return ""
+        return "it isn't in the project"
+
     def remove(self, path: str) -> None:
+        kept = self.in_the_way(path)
+        if kept:
+            self.die(f"pk doesn't delete {path}: {kept}", "PK202",
+                     fixes=[fix_hint("a folder of its own for it: binaryDir in CMakePresets.json, or PK_STAGE_DIR")])
         if self.loud:
             self.show(["rm", "-rf", path])
         failed: List[OSError] = []
@@ -1544,7 +1563,8 @@ class Pk:
             self.configure(True)
             result = self.runner.run(args, heading, tool, log)
         if result.status:
-            self.step_failed("build", tool, result, failed)
+            compiler = cache_get(tree, "CMAKE_CXX_COMPILER") or cache_get(tree, "CMAKE_C_COMPILER") or ""
+            self.step_failed("build", tool, result, failed, tree=tree, compiler=compiler)
 
     def decide_tests(self, needs: bool) -> None:
         cached = cache_get(self.tree, f"{self.prefix}_BUILD_TESTS")
@@ -2126,8 +2146,7 @@ class Pk:
 
     def full_clean_paths(self) -> List[str]:
         root = self.root
-        candidates = self.v.clean_paths() + [
-            os.path.join(root, self.stage_dir),
+        candidates = self.v.clean_paths() + ([] if self.stage_problem() else [os.path.join(root, self.stage_dir)]) + [
             self.layout.path(root, "kit", "test_package", "build"),
             os.path.join(root, ".cache", "clangd"),
             os.path.join(root, "CMakeUserPresets.json"),
@@ -2148,8 +2167,9 @@ class Pk:
             if os.path.isdir(build):
                 candidates += sorted(os.path.join(build, name) for name in os.listdir(build)
                                      if os.path.join(build, name) not in kept)
-        for pattern in ("build-*", "cmake-build-*", "asan.log.*", "ubsan.log.*"):
-            candidates += sorted(glob.glob(os.path.join(root, pattern)))
+        for pattern in ("asan.log.*", "ubsan.log.*", "build-*/CMakeCache.txt", "cmake-build-*/CMakeCache.txt"):
+            candidates += sorted(path[:-len("/CMakeCache.txt")] if pattern.endswith(".txt") else path
+                                 for path in glob.glob(os.path.join(glob.escape(root), *pattern.split("/"))))
         seen: List[str] = []
         for path in candidates:
             path = os.path.normpath(path)
@@ -2181,6 +2201,8 @@ class Pk:
         self.no_positionals()
         paths = self.full_clean_paths()
         self.step(f"full clean of {self.project}")
+        if self.stage_problem() and os.path.isdir(os.path.join(self.root, self.stage_dir)):
+            self.info(f"PK_STAGE_DIR={self.stage_dir} stays: {self.stage_problem()}")
         if not paths and not self.clean_cache:
             self.info("nothing generated is present")
         else:
@@ -2231,10 +2253,14 @@ class Pk:
         cleaned = [field.replace("|", "/").replace("\n", " ") for field in fields]
         self.report_lines.append("|".join(cleaned))
 
-    def stage_dir_is_safe(self) -> bool:
-        stage = self.stage_dir
-        return not (stage in ("", ".", "./") or os.path.isabs(stage) or stage.startswith("..")
-                    or "/.." in stage.replace("\\", "/"))
+    def stage_problem(self) -> str:
+        """Why PK_STAGE_DIR can't be emptied by 'pk stage' and deleted by 'pk full-clean', or ""."""
+        stage = os.path.join(self.root, self.stage_dir)
+        if not below(stage, self.root):
+            return "it isn't in the project"
+        if self.stage_dir != "stage" and lines(["git", "ls-files", "--", stage]):
+            return "git has files in it"
+        return self.in_the_way(self.stage_dir)
 
     def consumer_args(self) -> List[str]:
         """What a project linking this tree's library has to have the same:
@@ -2253,8 +2279,9 @@ class Pk:
 
     def cmd_stage(self) -> int:
         self.no_positionals()
-        if not self.stage_dir_is_safe():
-            self.die(f"PK_STAGE_DIR='{self.stage_dir}' must be a directory inside the project", "PK202",
+        if self.stage_problem():
+            self.die(f"PK_STAGE_DIR='{self.stage_dir}' must be a folder of its own inside the project", "PK202",
+                     f"'pk stage' empties it, and {self.stage_problem()}",
                      fixes=[fix_hint(f"set PK_STAGE_DIR=stage in {self.layout.rel('helpers', 'pk/pk.conf')}")])
         self.prepare(False, False)
         self.build()

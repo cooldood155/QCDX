@@ -279,6 +279,13 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   behind the drive, where cmd can't work (`\\server\share`) or which is too long.
   It is built by its letter now, and a network folder without one says how to
   give it one (PK214).
+- `pk full-clean` deleted the folder `PK_STAGE_DIR` names wherever it was:
+  `/usr/local`, `src`, or the whole project with `PK_STAGE_DIR=.`. `pk clean` and
+  `rebuild` did so when a preset builds in `${sourceDir}`, `pk verify` with a
+  `PK_SCRATCH_DIR` that has sources in it, and `pk kit remove ..` took every saved
+  kit. pk only deletes what it made now, and says what stays or stops (PK202). On
+  Windows with Python 3.13 and newer `pk stage` counted `/stage` as a folder in
+  the project.
 - `pk clean`, `rebuild` and `full-clean` said "removed" and ended with 0 when a
   file couldn't be deleted. That is an error now, which says who has the file:
   a program that runs, or root after `sudo pk`, with the `chown` to undo it.
@@ -313,6 +320,16 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
 - An option the compiler doesn't have ended in "build failed" (PK604), and so did
   a compiler, linker or tool that crashes. The first is PK600 with the option and
   where to look for it, the second PK609, which is new.
+- A compile error in a header that isn't yours (`std::sort` on a list, a type
+  `fmt` can't print) came with that header's line as the place to start. It is
+  your own line now, the one that uses or includes it.
+- clang-cl's compile errors came without a file and line (PK604). They are PK600
+  like the other compilers', and a Clang too old for Visual Studio's library
+  says so (PK401).
+- With GCC 13 or 14 on an Intel Mac with macOS 26 a new project didn't build:
+  `app_paths` included a header of Apple's that those can't compile. It doesn't
+  need that one any more, and when your own code includes one pk names the line
+  (PK600).
 - A mistake in a `CMakeLists.txt` (a missing `)`, an unknown command, merge
   conflict markers) came with `pk configure --reset` as its fix. It names the file
   and the line to correct.
@@ -359,8 +376,9 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   had updated counted as the old one, what pip installs for the Microsoft Store's
   Python wasn't found, and Git Bash got MSYS2's `pacman` commands.
 - GitHub's workflows failed in a project on a shared kit: `pk-setup` couldn't
-  read the kit's version in `.pk/kit.conf` and took it for a saved kit. `pk sync`
-  brings the new one.
+  read the kit's version in `.pk/kit.conf` and took it for a saved kit. They failed
+  too when one of the runner's extra package sources did (Microsoft's), which
+  nothing there needs. `pk sync` brings the new one.
 - `pk shell-init --install` reaches the shells it missed: login shells on macOS
   and Git Bash (`~/.bash_profile`), macOS' ksh, both PowerShells side by side, and
   a PowerShell 5.1 whose user has an accent in the name. Where pk is installed

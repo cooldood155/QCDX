@@ -1,6 +1,7 @@
 """The workflows in .github: what they need from each other, and what pk-setup makes of .pk/kit.conf."""
 
 import os
+import re
 import shutil
 import subprocess
 
@@ -83,6 +84,57 @@ def shared_kit(folder, conf):
 
 
 needs_bash = pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs bash")
+
+
+def distributions():
+    """stress.yml's job for the containers: its matrix, and the step that runs them."""
+    job = workflow("stress.yml")["jobs"]["distributions"]
+    step = next(step for step in job["steps"] if step.get("name") == "Stress")
+    return {row["name"]: row for row in job["strategy"]["matrix"]["include"]}, step["run"]
+
+
+# A distribution's package servers fail at times, and pk has no part in that
+@needs_bash
+@pytest.mark.parametrize("codes, tries, error", [
+    ("0", 1, False),
+    ("1", 1, False),            # pk failed, which the next container wouldn't change
+    ("99 125 0", 3, False),     # a package server, Docker Hub, then all is well
+    ("99 99 1", 3, False),
+    ("99 99 99 99", 4, True),
+    ("125 125 125 125", 4, True),
+])
+def test_stress_gets_a_new_container_when_the_packages_fail(tmp_path, codes, tries, error):
+    _, run = distributions()
+    tools = {
+        "docker": 'echo "$INSTALL" >> "$RUNNER_TEMP/runs"\necho "404: gcc" > "$RUNNER_TEMP/stress/install.log"\n'
+                  'set -- $CODES\nshift $(($(wc -l < "$RUNNER_TEMP/runs") - 1))\nexit "$1"\n',
+        "sleep": 'echo "slept $1"\n',
+        "sudo": 'exec "$@"\n',
+    }
+    for name, text in tools.items():
+        path = tmp_path / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#!/bin/sh\n" + text)
+        path.chmod(0o755)
+    env = dict(os.environ, PATH=f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}", RUNNER_TEMP=str(tmp_path),
+               GITHUB_STEP_SUMMARY=str(tmp_path / "summary"), CODES=codes, IMAGE="some/image", CASES="",
+               INSTALL="install it", AGAIN="change the server")
+    result = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, env=env, text=True, capture_output=True)
+    assert result.returncode == int(codes.split()[-1]), result.stdout + result.stderr
+    later = ["change the server; install it"] * (tries - 1)
+    assert (tmp_path / "runs").read_text().splitlines() == ["install it"] + later
+    assert result.stdout.count("slept") == tries - 1
+    assert result.stdout.count("404: gcc") == codes.split().count("99")
+    assert ("::error::some/image" in result.stdout) == error
+
+
+# Its mirrors lack files of a new snapshot, GitHub's machines get sent to such a one for hours
+def test_opensuse_leaves_its_mirrors_on_the_next_try():
+    rows, _ = distributions()
+    _, old, new, _ = re.search("'(.*)'", rows["opensuse"]["again"]).group(1).split(",")
+    for host in ("http://download.opensuse.org", "https://cdn.opensuse.org"):
+        moved = re.sub(old, new, f"baseurl={host}/tumbleweed/repo/oss/")
+        assert moved == "baseurl=https://downloadcontent.opensuse.org/tumbleweed/repo/oss/"
 
 
 @needs_bash

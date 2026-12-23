@@ -154,7 +154,21 @@ class Verify:
     def clean_paths(self) -> List[str]:
         return [os.path.join(self.root, "build"), os.path.join(self.root, "stage"),
                 os.path.join(self.root, "_install"), os.path.join(self.root, "compile_commands.json"),
-                self.scratch_dir, self.consumer_dir]
+                *(folder for folder in (self.scratch_dir, self.consumer_dir) if self.made_here(folder))]
+
+    @staticmethod
+    def made_here(folder: str) -> bool:
+        """Whether PK_SCRATCH_DIR or PK_CONSUMER_DIR has nothing in it but what verify put there."""
+        try:
+            names = set(os.listdir(folder))
+        except OSError:
+            return True
+        if names <= {"probe.cpp"} or names <= {"b", "main.cpp"}:
+            return True
+        if not names <= {"b", "main.cpp", "CMakeLists.txt"}:
+            return False
+        with open(os.path.join(folder, "CMakeLists.txt"), encoding="utf-8", errors="replace") as file:
+            return "project(consumer LANGUAGES CXX)" in file.read(4096)
 
     def cleanup(self) -> None:
         for path in self.clean_paths():
@@ -353,7 +367,8 @@ class Verify:
     def stage_auto_discovery(self) -> bool:
         self.stage("Auto-discovery")
         os.makedirs(self.scratch_dir, exist_ok=True)
-        with open(os.path.join(self.scratch_dir, "probe.cpp"), "w", newline="\n") as file:
+        probe = os.path.join(self.scratch_dir, "probe.cpp")
+        with open(probe, "w", newline="\n") as file:
             file.write("int pk_scratch_probe() { return 1; }\n")
 
         _code, log = capture(self.build_command(self.preset), merge=True)
@@ -363,7 +378,9 @@ class Verify:
         else:
             self.fail("probe.cpp was not picked up -- CONFIGURE_DEPENDS is not working")
 
-        remove(self.scratch_dir)
+        remove(probe)
+        if not os.listdir(self.scratch_dir):  # PK_SCRATCH_DIR can be a folder with sources in it
+            remove(self.scratch_dir)
         return self.attempt("rebuild after removing the probe", self.build_command(self.preset))
 
     # Reconfigured from scratch when library_matrix left this tree set to its
@@ -431,6 +448,8 @@ class Verify:
             return True
 
         consumer = self.consumer_dir
+        if not self.made_here(consumer):
+            return self.fail(f"PK_CONSUMER_DIR has files that aren't verify's, which deletes the folder: {consumer}")
         remove(consumer)
         os.makedirs(consumer, exist_ok=True)
         build = os.path.join(consumer, "b")
