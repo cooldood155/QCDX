@@ -11,13 +11,26 @@ from conftest import ROOT, program, requires_git
 
 sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 
-from pklib import targets, verify_base  # noqa: E402
+from pklib import common, targets, tools, verify_base  # noqa: E402
 
 
 @pytest.fixture
 def project(pk, tmp_path):
     assert pk("new", "rocket", "--vcs=none", "--deps=none")[0] == 0
     return tmp_path / "rocket"
+
+
+@pytest.fixture
+def pkg_config(tmp_path, monkeypatch):
+    """Puts a pkg-config that runs this Python code in front of the real one."""
+    def put(code):
+        program(tmp_path / "bin", "pkg-config", code)
+        monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setattr(common, "_VERSIONS", {})
+        tools.lookup.cache_clear()
+
+    yield put
+    tools.lookup.cache_clear()
 
 
 def target(project, name):
@@ -67,15 +80,25 @@ def test_git_is_asked_for_in_a_repository(project):
     assert "git" in target(project, "linux-x86_64").required_tools
 
 
-# Strawberry Perl's pkg-config, the first one on many a Windows PATH, takes a package's name and no file
-def test_pkg_config_takes_a_name(project, tmp_path, monkeypatch):
-    program(tmp_path / "bin", "pkg-config", "import os, sys\nname = sys.argv[-1] + '.pc'\n"
-            "folders = os.environ['PKG_CONFIG_PATH'].split(os.pathsep)\n"
-            "sys.exit(not any(os.path.isfile(os.path.join(folder, name)) for folder in folders))\n")
-    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
-    folder = tmp_path / ("a folder" if os.name == "nt" else "a:folder with") / "pkgconfig"
+# Strawberry Perl's pkg-config, the first one on many a Windows PATH, takes a package's name and no file, and
+# finds nothing in a folder whose letters Windows' code page doesn't have
+@pytest.mark.parametrize("folder", ["a folder" if os.name == "nt" else "a:folder with", "\u65e5\u672c\u8a9e"])
+def test_pkg_config_takes_a_name(project, tmp_path, pkg_config, folder):
+    pkg_config("import os, sys\nname = sys.argv[-1] + '.pc'\n"
+               "folders = os.environ['PKG_CONFIG_PATH'].split(os.pathsep) if os.getcwd().isascii() else []\n"
+               "sys.exit(not any(os.path.isfile(os.path.join(folder, name)) for folder in folders))\n")
+    folder = tmp_path / folder / "pkgconfig"
     folder.mkdir(parents=True)
     verify = verify_base.Verify(str(project))
     assert not verify.pkg_config_reads(str(folder))
     (folder / "rocket.pc").write_text("Name: rocket\n")
     assert verify.pkg_config_reads(str(folder))
+
+
+# It is a Perl script there, and Git Bash's own perl can't run it: that says nothing about the package
+@pytest.mark.parametrize("code, said", [("sys.exit(2)", "SKIP  pkg-config doesn't run here"),
+                                        ("sys.exit('--version' not in sys.argv)", "FAIL  pkg-config reads rocket.pc")])
+def test_pkg_config_that_does_not_run(project, tmp_path, pkg_config, capsys, code, said):
+    pkg_config(f"import sys\n{code}\n")
+    verify_base.Verify(str(project)).check_pkg_config(str(tmp_path))
+    assert said in capsys.readouterr().out

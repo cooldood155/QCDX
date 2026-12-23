@@ -95,6 +95,48 @@ def no_library(text: str, context: Context) -> Optional[Diagnosis]:
                  "or check the spelling")])
 
 
+# A crash of the compiler or another tool, in the words of GCC, Clang, cl.exe, the shell, Make, Ninja and samurai
+SIGNAL = r"(?:Segmentation fault|Bus error|Illegal instruction)"
+CRASH = re.compile(r"internal compiler error: (?!Killed)|PLEASE (?:submit|ATTACH)|\bfatal error C1001\b"
+                   rf"|unable to execute command: {SIGNAL}|terminated with signal (?:4|7|10|11)\b"
+                   rf"|^(?:\S*sh: .*|make(?:\[\d+\])?: \*\*\* \[.*\] )?{SIGNAL}(?: \(core dumped\))?$"
+                   r"|^FAILED: \[code=(?:132|135|138|139|3221225477)\] "
+                   r"|^ninja: job terminated due to signal (?:4|7|10|11):", re.MULTILINE)
+
+
+@reader("build", order=28)
+def crashed(text: str, context: Context) -> Optional[Diagnosis]:
+    found = CRASH.search(text)
+    if not found:
+        return None
+    compiler = re.match("internal|PLEASE|fatal|unable", found.group(0))
+    target = str(context.get("target") or "")
+    return Diagnosis("PK609", ("the compiler" if compiler else "a program the build runs") + " crashed"
+                     + (f" making {target}" if target else ""), [
+        fix_run(["pk", "build", "-j1"], "one at a time: a crash that is gone then was the machine's memory"),
+        fix_hint("the same crash again: another version of the compiler, or another one    (pk build --toolchain=NAME)"
+                 if compiler else "the same crash again: 'pk build -v' shows the command, run it by itself")])
+
+
+# An option the compiler doesn't take. GCC, its cc1, Clang and cl.exe say so without a file and line
+DRIVER = r"(?:\S*(?:cc1\w*|g\+\+|gcc|c\+\+|cc|clang(?:\+\+|-cl)?)(?:-[\d.]+)?(?:\.exe)?|<command-line>)"
+OPTION = re.compile(rf"^{DRIVER}: (?:fatal )?error: (?P<gcc>(?:'-|(?:unrecogni[sz]ed|unknown|unsupported|invalid) "
+                    r"|bad value|missing argument|command-line option|\S+ redefined)[^\n]*)"
+                    r"|^error: (?P<clang>unknown warning option [^\n]*)"
+                    r"|^cl : Command line error (?P<cl>[^\n]+)", re.MULTILINE)
+
+
+@reader("build", order=29)
+def bad_option(text: str, context: Context) -> Optional[Diagnosis]:
+    found = OPTION.search(text)
+    if not found:
+        return None
+    return Diagnosis("PK600", f"the compiler refuses an option: {next(filter(None, found.groups()))}", [
+        fix_hint("take it out where it is given: the target's options in its CMakeLists.txt, CMAKE_CXX_FLAGS in a "
+                 "preset or profile, or CXXFLAGS in the environment"),
+        fix_hint("or build with a compiler that has it    (pk build --toolchain=NAME)")])
+
+
 # One name defined in two places: ld, lld and mold, Apple's ld, link.exe
 TWICE = (re.compile(r"^(?:\S*ld(?:\.\w+)*: )?(?P<one>\S.*?): multiple definition of [`'](?P<name>.+?)'; "
                     r"(?P<two>\S.*?): first defined here", re.MULTILINE),
@@ -115,8 +157,13 @@ def source_of(place: str) -> str:
     return found.group(1) if found else place.split("(")[0].rstrip(":")
 
 
+# What an older binutils says about a newer Clang's debug information, in the middle of its other messages
+DWARF = re.compile(r"\S*\bld(?:\.\w+)*: DWARF error: [^\n]*\n?")
+
+
 @reader("build", order=48)
 def defined_twice(text: str, context: Context) -> Optional[Diagnosis]:
+    text = DWARF.sub("", text)
     found = next(filter(None, (pattern.search(text) for pattern in TWICE)), None)
     if not found:
         return None

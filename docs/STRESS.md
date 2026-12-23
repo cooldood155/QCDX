@@ -90,7 +90,8 @@ with the log is welcome.
 PowerShell, cmd, Git Bash and MSYS2) and in containers of other distributions.
 It starts by hand (Actions, stress, Run workflow) and once a week, never on a
 pull request: it is there to notice what a new CMake, compiler, shell or Python
-changes.
+changes. When GitHub has no machine for one of its jobs (macOS, mostly),
+`retry.yml` runs that job again until there is one.
 
 ## Adding a case
 

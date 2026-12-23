@@ -39,7 +39,8 @@ def test_doc_references_exist(doc):
 # Misspellings that made it into the docs or code once
 TYPOS = ("writting", "funtion", "corrosponds", "intalling", "conan profile detec ", "compiler.cpstd", "ompmiler",
          "of of ", "fom Xcode", "gloabl", "wehn", "pd dep", "teh ", "seperate", "occured", "recieve", "untill",
-         "enviroment", "dependancy", "dependancies", "neccessary", "succesful", "accross", "Coming Soon")
+         "enviroment", "dependancy", "dependancies", "neccessary", "succesful", "accross", "Coming Soon",
+         "rlease", "Piblish", "cheksum", "defualt", "deault", "prunned")
 TEXT_FILES = sorted(path for path in [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md"), *(ROOT / "src").rglob("*.py"),
                                       *(ROOT / "cmake").rglob("*"), *(ROOT / "template").rglob("*"),
                                       *(ROOT / "dev").rglob("*")]

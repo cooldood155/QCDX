@@ -425,6 +425,13 @@ linker can't write the new one: the app from an earlier 'pk run' is still open
 (also without a window: see the Task Manager), a debugger holds it, or a virus
 scanner is reading it. Close it and build again.""",
                    ("kit:PK.md#limits",)),
+    "PK609": Entry("a tool of the build crashed", """\
+The compiler, the linker or another program the build runs stopped with a crash
+of its own (a segmentation fault, an "internal compiler error") and not with an
+error in your code. At the same file every time it is a bug in that program,
+which another version of it or another compiler doesn't have. Somewhere else
+each time it is the machine: memory that runs out or is faulty.""",
+                   ("kit:PK.md#output-and-errors",)),
 
     # run and test
     "PK700": Entry("tests failed", """\
@@ -633,6 +640,7 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK606": "add the file with main() to the executable's sources",
     "PK607": "{pk} build -j1    (one compiler at a time)",
     "PK608": "close the program, then build again",
+    "PK609": "{pk} build -j1    (a crash that is gone then was the machine's memory)",
     "PK700": "{pk} test -- --rerun-failed",
     "PK701": "{pk} run NAME    (an executable the build made)",
     "PK702": "look at the first FAIL line above, and what is printed over it",

@@ -594,6 +594,64 @@ def test_defined_twice(said, name, one, two):
     assert ("one main()" in str(fixes[0])) is ("main" in name)
 
 
+# An older ld says what it can't read of a newer Clang's debug information in the middle of a message
+def test_defined_twice_with_a_dwarf_error():
+    said = ("[2/2] Linking CXX executable x\n/usr/bin/ld: apps/CMakeFiles/x.dir/more.cpp.o: in function `main':\n"
+            "more.cpp:(.text.main+0x0): multiple definition of `main'; /usr/bin/ld: DWARF error: invalid or unhandled "
+            "FORM value: 0x23\napps/CMakeFiles/x.dir/main.cpp.o:main.cpp:(.text.main+0x0): first defined here\n")
+    code, why, *_ = P.diagnose("build", "ninja", said)
+    assert code == "PK601" and why == "main is defined twice: in more.cpp and in main.cpp", why
+
+
+# samurai (Alpine's ninja) has the command on the line that says the job failed, and what it printed after it
+def test_samurai():
+    said = ("[1/9] c++ x.o\nninja: job failed with status 1: /usr/bin/g++ -DA=1 -o src/x.cpp.o -c src/x.cpp\n"
+            "src/x.cpp:3:1: error: 'y' does not name a type\n"
+            "ninja: job failed with status 1: /usr/bin/g++ -DA=1 -o src/z.cpp.o -c src/z.cpp\n"
+            "src/z.cpp:1:1: error: 'z' does not name a type\nninja: subcommands failed\n")
+    code, why, *_ = P.diagnose("build", "ninja", said)
+    assert code == "PK600" and why == "src/x.cpp:3: 'y' does not name a type", why
+    assert readers.read("build", "ninja", said, {})[1] == ["FAILED: src/x.cpp.o",
+                                                           "src/x.cpp:3:1: error: 'y' does not name a type"]
+
+
+# An option the compiler doesn't have, or a macro defined twice: no file and line, and no 'pk build -v' either
+@pytest.mark.parametrize("said, why", [
+    ("cc1plus: error: '-Wno-error=nonsense': no option '-Wnonsense'\n", "'-Wno-error=nonsense': no option"),
+    ("g++-13: error: unrecognized command-line option '-ffoo'\n", "unrecognized command-line option '-ffoo'"),
+    ("/usr/bin/clang++: error: unknown argument: '-ffoo'\n", "unknown argument: '-ffoo'"),
+    ("error: unknown warning option '-Wfoo' [-Werror,-Wunknown-warning-option]\n", "unknown warning option '-Wfoo'"),
+    ("cl : Command line error D8021 : invalid numeric argument '/Wfoo'\n", "D8021 : invalid numeric argument"),
+    ("<command-line>: error: \"_FORTIFY_SOURCE\" redefined [-Werror]\n", '"_FORTIFY_SOURCE" redefined'),
+])
+def test_an_option_the_compiler_refuses(said, why):
+    code, found, fixes, *_ = P.diagnose("build", "ninja", f"FAILED: [code=1] x.o\ng++ -c x.cpp\n{said}")
+    assert code == "PK600" and why in found and "CXXFLAGS" in str(fixes[0]), found
+
+
+# clang's last line after every link error isn't about an option
+def test_a_link_error_is_not_an_option():
+    said = "FAILED: x\nclang: error: linker command failed with exit code 1 (use -v to see invocation)\n"
+    assert P.diagnose("build", "ninja", said)[0] == "PK604"
+
+
+# The compiler, ar or a program of the project that crashes
+@pytest.mark.parametrize("tool, said, who", [
+    ("ninja", "FAILED: [code=139] lib/libx.a\n: && ar qc lib/libx.a x.o && :\nSegmentation fault (core dumped)\n",
+     "a program the build runs crashed making lib/libx.a"),
+    ("ninja", "FAILED: x.o\ng++ -c x.cpp\nx.cpp:3:1: internal compiler error: in f, at cp/b.cc:12\n", "the compiler"),
+    ("ninja", "FAILED: x.o\nclang++ -c x.cpp\nPLEASE submit a bug report to https://bugs.llvm.org/\n", "the compiler"),
+    ("ninja", "ninja: job terminated due to signal 11: /usr/bin/ar qc x.a x.o\n", "a program"),
+    ("make", "make[2]: *** [src/CMakeFiles/x.dir/build.make:97: lib/libx.a] Segmentation fault (core dumped)\n",
+     "a program"),
+    ("", "x.cpp(3): fatal error C1001: Internal compiler error.\n", "the compiler"),
+])
+def test_a_crash(tool, said, who):
+    code, why, fixes, *_ = P.diagnose("build", tool, said)
+    assert code == "PK609" and why.startswith(who), why
+    assert fixes[0]["run"] == ["pk", "build", "-j1"]
+
+
 # lld is the linker of FreeBSD and OpenBSD, and says it in its own way, as mold does
 @pytest.mark.parametrize("linker", ["ld.lld: error", "ld: error", "mold: error", "lld-link: error"])
 def test_undefined_with_lld(linker):

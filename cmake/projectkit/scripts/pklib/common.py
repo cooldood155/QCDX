@@ -733,7 +733,7 @@ _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$([A-Za-z
 
 class Config:
     """Light configuration parser that processes shell-like variable
-    assignments, deault fallbacks, and multi-line string expansions."""
+    assignments, default fallbacks, and multi-line string expansions."""
 
     def __init__(self, extra: Optional[Dict[str, str]] = None) -> None:
         """Initializes an empty configuration container with optional fallback

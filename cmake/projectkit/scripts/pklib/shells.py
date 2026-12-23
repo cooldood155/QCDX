@@ -34,8 +34,11 @@ _FIND = r"""__pk_script() (
         END { gsub(/["\r]/, "", v); gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' "$dir/.pk/tree.conf")
       scripts=${scripts:-scripts}
     fi
-    if [ -f "$dir/$scripts/pk.py" ]; then
-      printf '%s\n' "$dir/$scripts/pk.py"
+    script=$dir/$scripts/pk.py
+    if [ -f "$script" ]; then
+      # for Windows' Python: MSYS leaves a path with a ' in it as it is
+      if command -v cygpath >/dev/null 2>&1; then script=$(cygpath -m "$script"); fi
+      printf '%s\n' "$script"
       exit 0
     fi
     [ "$dir" != / ] || exit 1
@@ -95,8 +98,11 @@ function __pk_script
                 <"$dir/.pk/tree.conf")
             test -n "$given[-1]"; and set scripts $given[-1]
         end
-        if test -f "$dir/$scripts/pk.py"
-            echo "$dir/$scripts/pk.py"
+        set -l script "$dir/$scripts/pk.py"
+        if test -f "$script"
+            # for Windows' Python: MSYS leaves a path with a ' in it as it is
+            command -sq cygpath; and set script (cygpath -m "$script")
+            echo "$script"
             return 0
         end
         test "$dir" = /; and return 1

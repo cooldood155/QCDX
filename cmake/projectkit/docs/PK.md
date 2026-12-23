@@ -218,7 +218,9 @@ with the rest being different from one machine to the next:
   starts over until it gives up. pk dates them now, with a note, and makes a build
   tree of the future again. A clock that is behind is named (PK603).
 - **Little memory** (a Raspberry Pi, a container with a limit). A compiler the
-  system stopped is PK607, and `pk fix` builds again with half the jobs.
+  system stopped is PK607, and `pk fix` builds again with half the jobs. One that
+  crashes by itself is PK609: `pk fix` tries with one job, and when it crashes
+  again it is a bug in that compiler.
 - **A program that still runs** can't be replaced on Windows: PK608 says which one
   to close. One Smart App Control or a virus scanner blocks is PK216.
 - **A network drive** builds by its letter. `\\server\share` has none, and
@@ -548,7 +550,8 @@ the same checks as `verify.py`'s install and consumer stages:
 
 1. `stage/` is emptied and the tree is installed into it; every file is listed.
 2. The package files (Config, ConfigVersion, Targets, `.pc`) must exist, and `pkg-config` must read the `.pc` when it is
-   installed. Skipped when `<PREFIX>_LIBRARY_TYPE=NONE` or `<PREFIX>_INSTALL=OFF`.
+   installed and runs (Strawberry Perl's doesn't in Git Bash). Skipped when `<PREFIX>_LIBRARY_TYPE=NONE` or
+   `<PREFIX>_INSTALL=OFF`.
 3. verify's consumer project is built against `stage/` with `find_package` and
    run, with the tree's own compiler, generator and sanitizers. Its code is
    `scripts/helpers/verify/consumer.cpp`: change it with the headers and

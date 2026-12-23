@@ -65,10 +65,11 @@ runs:
       with:
         python-version: '3.12'
 
-    # A shared kit is named by its version (a QCDX release, installed from
-    # PyPI) or is a saved kit, which only exists where it was saved.
-    - name: Install the shared kit
-      if: inputs.kit-only == 'true'
+    # A project on a shared kit (.pk/kit.conf) has no kit in its tree. The kit
+    # is named by its version (a QCDX release, installed from PyPI) or is a
+    # saved kit, which only exists where it was saved.
+    - name: Find the shared kit
+      id: kit
       shell: bash
       run: |
         [ -f .pk/kit.conf ] || exit 0
@@ -77,8 +78,7 @@ runs:
           echo "::error::.pk/kit.conf names the saved kit '$ref', which CI cannot install: run 'pk kit pull --changes' where it is saved, and commit"
           exit 1
         fi
-        python -m pip install --disable-pip-version-check "qcdx==$ref"
-        python -m qcdx kit install "$ref"
+        echo "version=$ref" >> "$GITHUB_OUTPUT"
 
     # Windows Defender scans every file written and takes sooooo long,
     # off on this throwaway runner
@@ -243,34 +243,23 @@ runs:
       shell: msys2 {0}
       run: python -m pip install --disable-pip-version-check --break-system-packages "conan==${{ inputs.conan-version }}"
 
-    # A project on a shared kit (.pk/kit.conf) has no kit in its tree: the
-    # QCDX release of that version installs it. Saved kits only exist where
-    # they were saved.
     - name: Install the shared kit
-      if: inputs.kit-only != 'true' && runner.os != 'Windows'
+      if: steps.kit.outputs.version && (inputs.kit-only == 'true' || runner.os != 'Windows')
       shell: bash
+      env:
+        KIT: ${{ steps.kit.outputs.version }}
       run: |
-        [ -f .pk/kit.conf ] || exit 0
-        ref="$(sed -n 's/^[[:space:]]*kit[[:space:]]*=[[:space:]]*\\([^[:space:]#]*\\).*/\\1/p' .pk/kit.conf | tail -1)"
-        if ! printf '%s' "$ref" | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+'; then
-          echo "::error::.pk/kit.conf names the saved kit '$ref', which CI cannot install: run 'pk kit pull --changes' where it is saved, and commit"
-          exit 1
-        fi
-        python -m pip install --disable-pip-version-check "qcdx==$ref"
-        python -m qcdx kit install "$ref"
+        python -m pip install --disable-pip-version-check "qcdx==$KIT"
+        python -m qcdx kit install "$KIT"
 
     - name: Install the shared kit
-      if: inputs.kit-only != 'true' && runner.os == 'Windows'
+      if: steps.kit.outputs.version && inputs.kit-only != 'true' && runner.os == 'Windows'
       shell: msys2 {0}
+      env:
+        KIT: ${{ steps.kit.outputs.version }}
       run: |
-        [ -f .pk/kit.conf ] || exit 0
-        ref="$(sed -n 's/^[[:space:]]*kit[[:space:]]*=[[:space:]]*\\([^[:space:]#]*\\).*/\\1/p' .pk/kit.conf | tail -1)"
-        if ! printf '%s' "$ref" | grep -Eq '^[0-9]+\\.[0-9]+\\.[0-9]+'; then
-          echo "::error::.pk/kit.conf names the saved kit '$ref', which CI cannot install: run 'pk kit pull --changes' where it is saved, and commit"
-          exit 1
-        fi
-        python -m pip install --disable-pip-version-check --break-system-packages "qcdx==$ref"
-        python -m qcdx kit install "$ref"
+        python -m pip install --disable-pip-version-check --break-system-packages "qcdx==$KIT"
+        python -m qcdx kit install "$KIT"
 
     # -------------------------------------------------------------------------
     # Conan cache

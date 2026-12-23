@@ -21,6 +21,7 @@ def test_good_names(name):
     ("my__lib", "'__'"), ("test", "CMake/CTest"), ("install", "CMake/CTest"),
     ("class", "C++ keyword"), ("co_await", "C++ keyword"), ("std", "namespace name"),
     ("std2", "namespace name"), ("linux", "predefine"), ("con", "Windows"), ("com1", "Windows"),
+    ("pthread", "(-lpthread)"), ("util", "(-lutil)"),
 ])
 def test_bad_names(name, why):
     assert why in names.problem(name)

@@ -115,7 +115,7 @@ the cross toolchain and not the build machine.
 ### Linux
 
 A binary needs the newest `GLIBC_x.y` and `GLIBCXX_3.4.x` symbol versions it
-references. Those are dependant on the toolchain that built it, not on the
+references. Those are dependent on the toolchain that built it, not on the
 project, and must never be newer than that toolchain's glibc and libstdc++:
 
 - A binary linked against glibc 2.34 or newer needs at least glibc 2.34, which
@@ -161,6 +161,12 @@ libraries and import libraries from one cannot be linked by the other!
 | `windows-ucrt64`                  | `windows-2022` (MSYS2 UCRT64) |
 | `cross-x86_64-mingw-w64`          | `ubuntu-24.04`                |
 | `cross-aarch64-mingw-llvm-w64`    | `ubuntu-24.04`                |
+
+GitHub can have no Mac free for hours. A job that finds none in 15 minutes
+ends with `The job was not acquired by Runner of type hosted`. Your project has
+nothing to do with it: *Re-run failed jobs* asks for a Mac again. When you don't
+need macOS checked on every push, take the `macos-armv8` line out of
+`verify.yml`.
 
 ### Releases (`release.py`)
 

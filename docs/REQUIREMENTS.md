@@ -15,7 +15,7 @@ The machines and operating systems the **compiled code runs on** are listed in
 | Tool | Minimum | Maximum | Enforced by |
 | :-- | :-- | :-- | :-- |
 | Python | 3.9 | none declared | `pyproject.toml` `requires-python`; CI tests 3.9 and 3.13 |
-| CMake | 3.25 | none declared | `cmake_minimum_required`, `CMakePresets.json` `cmakeMinimumRequired`, `pk` before it runs CMake (PK502), `pk doctor` |
+| CMake | 3.25 | none declared | `cmake_minimum_required`, `CMakePresets.json` `cmakeMinimumRequired`, `pk` before it runs CMake (PK502), `pk doctor`; CI tests 3.25.0 |
 | Conan | 2.4, raised by systems compiler (see below) | < 3 | `pyproject.toml` `tools` extra; features used by the profiles and recipe |
 | Ninja | none declared | none declared | every profile sets `generator=Ninja` |
 | Git | none declared | none declared | `pk new`, `pk sync`, `pk tree apply`, `pk rename`, `pk format` use it in a git repository; a `pk new --vcs=none` project needs none, and `pk doctor` only asks for it inside a repository |
@@ -273,6 +273,7 @@ on MSVC are C17 (`pk new --c-std=17`, or `pk std 23 17`).
 | Conan | 2.33.0 | `.github/actions/pk-setup/action.yml` |
 | Python (pk-setup, Linux and macOS) | 3.12 | same |
 | Python (QCDX pytest) | 3.9 and 3.13 | `.github/workflows/ci.yml` |
+| CMake (QCDX pytest) | 3.25.0 next to Python 3.9, else the runner's own | same |
 | GCC (Linux runners) | 14 (`g++-14`) | `pk-setup` sets `CC=gcc-14` |
 | llvm-mingw | 20260616 (LLVM 22.1.8) | `pk-setup` |
 | CMake (Linux and macOS) | latest from `lukka/get-cmake` v4.4.2 | `pk-setup` |

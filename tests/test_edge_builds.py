@@ -72,17 +72,34 @@ def test_rebuild_keeps_the_flags(pk, project):
     assert option(project, "ROCKET_LIBRARY_TYPE") != "SHARED"
 
 
-# A compiler cache that can't compile here is left out, with a note, instead of failing every file
+# A compiler cache that can't compile here is left out, with a note, instead of failing every file. Another user's
+# still has the answer for a file it saw before
 @posix
-def test_a_compiler_cache_that_fails(pk, project, tmp_path, monkeypatch):
+@pytest.mark.parametrize("seen", ["", "grep -qsF 'int pk_check(void)' check.c* && exec \"$@\"\n"])
+def test_a_compiler_cache_that_fails(pk, project, tmp_path, monkeypatch, seen):
     folder = tmp_path / "bin"
     folder.mkdir()
     for name in ("ccache", "sccache"):
-        (folder / name).write_text("#!/bin/sh\necho 'ccache: error: Permission denied' >&2\nexit 1\n")
+        (folder / name).write_text(f"#!/bin/sh\n{seen}echo 'ccache: error: Permission denied' >&2\nexit 1\n")
         (folder / name).chmod(0o755)
     monkeypatch.setenv("PATH", os.pathsep.join([str(folder), os.environ["PATH"]]))
     code, out = pk("build", "--verbose", cwd=project)
     assert code == 0 and "it can't compile here" in out and "Permission denied" in out, out
+
+
+# Alpine's and Gentoo's GCC define _FORTIFY_SOURCE by themselves, before the kit does
+@posix
+def test_a_compiler_with_a_fortify_source(pk, project, tmp_path, monkeypatch):
+    for variable, name in (("CC", "gcc"), ("CXX", "g++")):
+        real, stand_in = shutil.which(name), tmp_path / "bin" / name
+        if not real:
+            pytest.skip(f"no {name}")
+        stand_in.parent.mkdir(exist_ok=True)
+        stand_in.write_text(f'#!/bin/sh\nexec {real} -D_FORTIFY_SOURCE=2 "$@"\n')
+        stand_in.chmod(0o755)
+        monkeypatch.setenv(variable, str(stand_in))
+    code, out = pk("build", "release", "--werror", cwd=project)
+    assert code == 0, out
 
 
 # pk stage checks the package it installed from any folder: with a space, a bracket
