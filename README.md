@@ -7,39 +7,35 @@
 
 [Documentation](#documentation)
 
-QCDX creates, builds, tests, packages and releases C and C++ projects with
-CMake and Conan. `pk new` makes a project that already has a working library,
-application, test and build-time tool, so it configures, builds, tests,
-installs and packages before you start writing code. `pk` then runs every
-day-to-day step for you.
+QCDX sets up C and C++ projects and runs them for you. `pk new game` gives you
+a project that already builds, runs, tests and installs. After that it's
+`pk build`, `pk run` and `pk test`, and later `pk package` and `pk release`.
 
-- **CMake 3.30+, Ninja and Conan 2**, with presets for native builds, host
-  tools and cross builds.
-- **One call per target**: `pk_create_library`, `pk_create_app`,
-  `pk_create_test` and `pk_create_tool` find their sources, headers and
-  settings by convention.
-- **C and C++**: C++ libraries, C libraries, and C interfaces implemented in
-  C++, each with a generated export header (`export.hpp` or `export.h`). The
-  standards are the project's choice (`pk std`).
-- **Static, shared or both** from one build, chosen per project or pinned per
-  library.
-- **Checks built in**: warnings, hardening, sanitizers, clang-tidy, cppcheck,
-  Valgrind and coverage, each one option away.
-- **Your tree**: put each part of the project where you want it, hide the
-  infrastructure in `.pk/` (`pk new --tree=minimal`), and add folders of your
-  own that CMake finds with `pk_tree_dir()`.
-- **Git or not**: `pk new --vcs=none` makes no repository, and `pk sync`,
-  `pk rename` and `pk tree apply` work without one.
-- **Your IDE**: `pk ide add vscode` (or `vs`) writes the tasks and debug
-  configurations VS Code (or Visual Studio) needs; CLion and Xcode open the
-  project as it is.
-- **Shared kits**: install the kit once per machine and keep none in your
-  projects (`pk new --kit=shared`, `pk kit share`); change any of its files
-  per project, or save your changes as a kit of your own for other projects.
-- **Any CMake project**: `pk adopt` brings pk to an existing one, `pk eject`
-  leaves a plain CMake project behind.
-- **`pk`**, one command line for all of it. Conan and CMake rarely have to be
-  typed by hand, and when something fails `pk` says why and how to fix it.
+It's plain CMake underneath. `cmake --preset native-debug` works on a machine
+that has never had pk, `pk adopt` puts pk on a CMake project you already have,
+and `pk eject` takes it out again if you stop liking it.
+
+What you get:
+
+- a small library, an application, a test and a build-time tool that already
+  work, in C++, C, or C++ behind a C interface
+- short CMake files: `pk_create_library(NAME game)` finds the sources, headers
+  and settings by itself, and so do `pk_create_app`, `pk_create_test` and
+  `pk_create_tool`
+- Linux, macOS, Windows and FreeBSD, with GCC, Clang, MSVC, clang-cl or Intel's
+  icx, and cross builds to ARM, musl, MinGW, Android, iOS and WebAssembly
+- packages from Conan, or from vcpkg, FetchContent, CPM, xrepo, conda, Spack or
+  the system, all listed in one `deps.json`
+- errors that say what went wrong and which command fixes it, and `pk fix`,
+  which runs that command
+- warnings as errors, hardening, sanitizers, clang-tidy, cppcheck, Valgrind and
+  coverage, each a flag or a command
+- your own folder layout: move any part, hide the infrastructure in `.pk/`
+  (`--tree=minimal`), or keep the kit out of the project (`--kit=shared`)
+- completion in bash, zsh, fish, nushell and PowerShell, and files for VS Code
+  and Visual Studio (`pk ide`)
+- [`dev/stress.py`](docs/STRESS.md), which tries hundreds of odd folders,
+  names, compilers, shells and half-broken setups on your own machine
 
 ## Install
 
@@ -61,23 +57,24 @@ how to make your shell find `pk`, is in
 | Tool | Version |
 | :-- | :-- |
 | Python | 3.9 or newer |
-| CMake | 3.30 or newer |
+| CMake | 3.25 or newer (an older one on `PATH` next to it is no problem) |
 | Conan | 2.4 or newer, below 3 (only when a package is on Conan, the default) |
 | Ninja | any recent (or make, with `--generator=make`) |
 | Git | any recent (not with `pk new --vcs=none`) |
 | Compiler | GCC 13+, Clang 18+, AppleClang 15+, MSVC (Visual Studio 2022+), clang-cl or Intel's icx |
 
-On Windows, the compiler comes from MSYS2: UCRT64 (GCC), CLANG64 or
-CLANGARM64 (Clang). `pk doctor` checks all of it, versions included, and
-prints the command that fixes what's missing. The details, and why each number
-is what it is: [`REQUIREMENTS.md`](docs/REQUIREMENTS.md).
+On Windows, the compiler comes from MSYS2 (UCRT64's GCC, CLANG64's or
+CLANGARM64's Clang) or Visual Studio (MSVC, clang-cl). `pk doctor` checks all
+of it, versions included, and prints the command that fixes what's missing.
+The details, and why each number is what it is:
+[`REQUIREMENTS.md`](docs/REQUIREMENTS.md).
 
 ## Quick start
 
 ```bash
 pk new myproject --description="What this project is" --license=MIT
 cd myproject
-pk doctor --fix
+pk doctor
 pk build
 pk run
 pk test
@@ -137,14 +134,19 @@ from PowerShell or cmd).
 ### Without pk
 
 `pk` only decides which of these steps are needed. They can always be run by
-hand:
+hand, here for a project with its packages on Conan:
 
 ```bash
-./scripts/package.py install --build_type=Debug
+conan install . -pr:a profiles/native -s build_type=Debug --build=missing
 cmake --preset native-debug
-cmake --build build/native-debug
-ctest --test-dir build/native-debug --output-on-failure
+cmake --build --preset native-debug
+ctest --preset native-debug
 ```
+
+Every new project's README has the ones for its own package manager (but for
+conda and Spack, whose environments pk makes). Which files pk writes, and what
+happens to your edits in them:
+[`PK.md`](cmake/projectkit/docs/PK.md#what-pk-writes-and-what-stays-yours).
 
 ## Adding code
 
@@ -255,7 +257,7 @@ This builds the Conan package, then builds a small consumer against it. Other
 projects use it like any Conan package:
 
 ```cmake
-find_package(myproject REQUIRED)
+find_package(myproject CONFIG REQUIRED)
 target_link_libraries(other PRIVATE myproject::myproject)
 ```
 
@@ -338,7 +340,7 @@ Where each part goes can be changed: [`TREE.md`](cmake/projectkit/docs/TREE.md).
 The kit is also a CMake package, for a project of your own layout:
 
 ```cmake
-find_package(QCDX 0.4 REQUIRED)    # 'pk cmake-dir' prints where it is
+find_package(QCDX X.Y REQUIRED)    # X.Y as in 'pk --version'; 'pk cmake-dir' prints where it is
 include(ProjectKit)
 ```
 
@@ -365,6 +367,19 @@ CMake modules as the project's own in `cmake/modules/`
 `pk new qcdx` creates, kept up to date on every release, for anyone who wants a
 GitHub template ("Use this template") instead.
 
+## When not to use it
+
+- For one `.cpp` file. `g++ main.cpp` is faster than any project.
+- When your team already builds with Bazel or Meson and is happy with it. QCDX
+  sits on top of CMake, it doesn't replace it.
+- In a big CMake repository with rules of its own, try `pk adopt` on a branch
+  first. It adds files and two lines in `CMakeLists.txt`, and `pk eject` takes
+  them away again.
+- When you need something that never changes. QCDX is still before 1.0
+  ([what that means](docs/DISTRIBUTION.md#before-100-now)). Your project keeps
+  the kit it was made with until you run `pk sync`. A new release can't break
+  it, and it would still build if there were never another one.
+
 ## Documentation
 
 | Document | Covers |
@@ -372,6 +387,7 @@ GitHub template ("Use this template") instead.
 | [`FROM_ZERO_TO_PROJECT.md`](docs/FROM_ZERO_TO_PROJECT.md) | from nothing installed to a packaged project, easiest way first: install, create, build, code, verify, package, cross build |
 | [`RUNNING_PK.md`](docs/RUNNING_PK.md) | installing pk, per-user defaults, checking it works, troubleshooting |
 | [`REQUIREMENTS.md`](docs/REQUIREMENTS.md) | the tools needed to develop a QCDX (`pk new`) project, and their versions |
+| [`STRESS.md`](docs/STRESS.md) | `dev/stress.py`: every edge case pk is tested against, on your own machine |
 | [`PLATFORMS.md`](docs/PLATFORMS.md) | every system a QCDX project's compiled code can be built for and run on |
 | [`BUILDING.md`](docs/BUILDING.md) | native and cross builds: toolchains, ABIs and runtimes |
 | [`PK.md`](cmake/projectkit/docs/PK.md) | every `pk` command, flag and setting |
@@ -391,7 +407,8 @@ GitHub template ("Use this template") instead.
 
 Work on QCDX from a clone installed as `pk_dev`, next to the released `pk`
 ([how](docs/RUNNING_PK.md#2-install-from-a-clone)). `python -m pytest` runs
-the tests. A change users would notice goes in [`CHANGELOG.md`](CHANGELOG.md)
+the tests, and [`python dev/stress.py --quick`](docs/STRESS.md) tries pk on
+your machine. A change users would notice goes in [`CHANGELOG.md`](CHANGELOG.md)
 under `## [Unreleased]`, in the same pull request. Issues and ideas:
 [GitHub issues](https://github.com/cooldood155/QCDX/issues).
 

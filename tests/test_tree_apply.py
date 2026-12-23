@@ -2,10 +2,12 @@
 whose parts live somewhere else than the classic tree."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 
+import pytest
 from conftest import ROOT, requires_git
 
 MINIMAL_ROOT = sorted([".clang-format", ".clang-tidy", ".gitattributes", ".github", ".gitignore", ".pk",
@@ -25,10 +27,12 @@ def project_pk(project, *args, scripts="scripts", env_dir=None):
 
 
 def files(root):
+    """The project's own: not what a build, or a failed command for 'pk fix', leaves in build/."""
     found = {}
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root).as_posix()
-        if path.is_file() and ".git/" not in relative + "/" and "__pycache__" not in relative:
+        if path.is_file() and ".git/" not in relative + "/" and "__pycache__" not in relative and \
+                not relative.startswith("build/"):
             found[relative] = path.read_bytes()
     return found
 
@@ -134,6 +138,7 @@ def test_apply_round_trip(pk, tmp_path):
     assert project_pk(project, "tree", "apply", "minimal", "--yes", env_dir=tmp_path)[0] == 0
     code, out = project_pk(project, "tree", "apply", "classic", "--yes", scripts=".pk/scripts", env_dir=tmp_path)
     assert code == 1 and "cannot bring its files back" in out
+    assert "fix  pk tree apply classic --omit=clangd,pre-commit,tools" in out, out
     code, out = project_pk(project, "tree", "apply", "classic", "--omit=tools,clangd,pre-commit", "--yes",
                            scripts=".pk/scripts", env_dir=tmp_path)
     assert code == 0, out
@@ -171,24 +176,31 @@ def test_a_broken_tree_changes_nothing_and_reset_brings_it_back(pk, tmp_path):
     assert project_pk(project, "tree", "check", scripts=".pk/scripts", env_dir=tmp_path)[0] == 0
 
 
-# pk sync updates a kit that lives in .pk/
-@requires_git
-def test_sync_follows_the_tree(pk, tmp_path):
-    """QCDX keeps the classic tree; a kit that lives in .pk/ still syncs."""
-    upstream = tmp_path / "upstream"
+@pytest.fixture
+def upstream(tmp_path):
+    """A repository with this checkout's kit as commit A: (its folder, git)."""
+    folder = tmp_path / "upstream"
     for relative in ("cmake/projectkit", "scripts", ".github/actions/pk-setup"):
         source = ROOT / relative
-        target = upstream / relative
         if source.is_dir():
-            shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
+            shutil.copytree(source, folder / relative, ignore=shutil.ignore_patterns("__pycache__"))
     env = dict(os.environ, GIT_CONFIG_GLOBAL=str(tmp_path / "gitconfig"))
 
-    def git(*args, cwd=upstream):
-        subprocess.run(["git", *args], cwd=str(cwd), env=env, check=True, capture_output=True)
+    def git(*args, cwd=folder, given=None):
+        result = subprocess.run(["git", *args], cwd=str(cwd), env=env, input=given, capture_output=True)
+        assert result.returncode == 0, f"git {args[0]}: " + result.stderr.decode("utf-8", "replace")
 
     git("init", "-q", "-b", "main")
     git("add", "-A")
     git("commit", "-q", "-m", "A")
+    return folder, git
+
+
+# pk sync updates a kit that lives in .pk/
+@requires_git
+def test_sync_follows_the_tree(pk, tmp_path, upstream):
+    """QCDX keeps the classic tree; a kit that lives in .pk/ still syncs."""
+    upstream, git = upstream
     assert pk("new", "probe", "--tree=minimal")[0] == 0
     project = tmp_path / "probe"
 
@@ -203,3 +215,50 @@ def test_sync_follows_the_tree(pk, tmp_path):
     assert (project / ".pk/projectkit/Layout.cmake").read_text().endswith("# B\n")
     assert (project / ".pk/projectkit/NEW.md").is_file()
     assert not (project / "cmake").exists()
+
+
+# After a commit or a fetch git packs the repository in the background, and on Windows the next command fails on it
+# now and then: not after pk's own
+@requires_git
+def test_nothing_is_packed_in_the_background(pk, tmp_path, upstream, monkeypatch):
+    upstream, git = upstream
+    (tmp_path / "gitconfig").write_text("[user]\n\tname = T\n\temail = t@t\n")
+    monkeypatch.setenv("GIT_TRACE", str(tmp_path / "trace.txt"))
+    assert pk("new", "probe")[0] == 0
+    (upstream / "cmake/projectkit/NEW.md").write_text("B\n")
+    git("add", "-A")
+    git("commit", "-q", "-m", "B")
+    code, out = project_pk(tmp_path / "probe", "sync", f"--from={upstream}", "--branch=main", env_dir=tmp_path)
+    assert code == 0, out
+    code, out = project_pk(tmp_path / "probe", "tree", "apply", "minimal", "--yes", env_dir=tmp_path)
+    assert code == 0 and "committed" in out, out
+    trace = (tmp_path / "trace.txt").read_text(encoding="utf-8", errors="replace")
+    assert trace.count("built-in: git commit") == 3 and "built-in: git fetch" in trace
+    assert not re.search(r"git (maintenance run|gc) .*--auto", trace)
+
+
+# A kit of a commit that was never pushed, with changes of its own: the nearest commit is its base
+@requires_git
+def test_sync_finds_the_base(pk, tmp_path, upstream, monkeypatch):
+    upstream, git = upstream
+    assert pk("new", "probe")[0] == 0
+    project = tmp_path / "probe"
+    with open(project / "cmake/projectkit/Layout.cmake", "a") as file:
+        file.write("# mine\n")
+    git("commit", "-q", "-a", "-m", "mine", cwd=project)
+    # thirty more commits in the upstream, by one git
+    content, commits = (upstream / "cmake/projectkit/Layout.cmake").read_bytes(), b""
+    for number in range(2, 32):
+        content += b"# %d\n" % number * number
+        commits += b"commit refs/heads/main\ncommitter T <t@t> %d +0000\ndata %d\nA%d\n%s" % (
+            2000000000 + number, len(b"A%d" % number), number, b"from refs/heads/main^0\n" if number == 2 else b"")
+        commits += b"M 100644 inline cmake/projectkit/Layout.cmake\ndata %d\n%s\n" % (len(content), content)
+    git("fast-import", "--quiet", given=commits)
+
+    monkeypatch.setenv("GIT_TRACE", str(tmp_path / "trace.txt"))
+    code, out = project_pk(project, "sync", "-n", f"--from={upstream}", "--branch=main", env_dir=tmp_path)
+    assert code == 0 and re.search(r"base: \w+ A$", out, re.MULTILINE), out
+    assert "1 line of the kit here differs" in out and "cmake/projectkit/Layout.cmake" in out
+    # not three processes for every commit and path: Windows takes its time to start each one
+    trace = (tmp_path / "trace.txt").read_text()
+    assert trace.count("built-in: git cat-file") < 10 and trace.count("built-in: git diff --numstat") <= 31

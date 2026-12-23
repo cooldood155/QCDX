@@ -36,8 +36,8 @@ from . import targets
 from . import tree as pktree
 from .problems import Problem
 from .problems import report as report_problem
-from .common import (BUILD_TYPES, C, capture, detect_project, entry, err, have, load_conf, out, remove,
-                     repo_root, run, has_file, setup_output, walk_files)
+from .common import (BUILD_TYPES, C, capture, detect_project, entry, err, have, load_conf, mend_times, out,
+                     remove, repo_root, run, has_file, setup_output, walk_files)
 
 CONF = "scripts/helpers/release/release.conf"
 WORK = os.path.join("build", "release")
@@ -153,7 +153,7 @@ SELF = "./scripts/release.py"
 
 def write_text(path: str, text: str) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(text)
 
 
@@ -265,7 +265,7 @@ def gh_output(**values: str) -> None:
     if not path:
         return
 
-    with open(path, "a", encoding="utf-8", newline="\n") as file:
+    with open(path, "a", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         for name, value in values.items():
             file.write(f"{name}={value}\n")
 
@@ -275,7 +275,7 @@ def gh_summary(text: str) -> None:
     if not path:
         return
 
-    with open(path, "a", encoding="utf-8", newline="\n") as file:
+    with open(path, "a", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(text.rstrip("\n") + "\n\n")
 
 
@@ -488,7 +488,7 @@ class Release:
         if not remove(stage):
             fail(f"cannot empty {stage}")
 
-        install = ["cmake", "--install", self.build_tree(target, build_type), "--prefix", stage]
+        install = ["cmake", "--install", self.build_tree(target, build_type), "--config", build_type, "--prefix", stage]
         if is_on(self.get("PK_RELEASE_STRIP")):
             install.append("--strip")
         if run(install, cwd=self.root) != 0:
@@ -501,7 +501,7 @@ class Release:
 
         notes = Portability(self, target, target_os, stage, cross).check()
         report = self.report(target, stage, notes)
-        with open(os.path.join(self.root, WORK, target, "report.md"), "w", encoding="utf-8",
+        with open(os.path.join(self.root, WORK, target, "report.md"), "w", encoding="utf-8", errors="surrogateescape",
                   newline="\n") as file:
             file.write(report)
 
@@ -749,7 +749,7 @@ class Release:
         template_path = os.path.join(self.root, self.get("PK_RELEASE_NOTES"))
         template = DEFAULT_NOTES
         if os.path.isfile(template_path):
-            with open(template_path, encoding="utf-8") as file:
+            with open(template_path, encoding="utf-8", errors="surrogateescape") as file:
                 template = file.read()
         notes = template
         for key, value in (("project", self.project), ("version", self.version), ("tag", tag),
@@ -757,7 +757,7 @@ class Release:
             notes = notes.replace("{" + key + "}", value)
 
         notes_path = os.path.join(self.root, WORK, "notes.md")
-        with open(notes_path, "w", encoding="utf-8", newline="\n") as file:
+        with open(notes_path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
             file.write(notes)
 
         readme = self.get("PK_RELEASE_README")
@@ -944,7 +944,8 @@ class Portability:
 
         found: List[str] = []
         if self.cross:
-            with open(pktree.profile(self.release.root, self.target[len("cross-"):]), encoding="utf-8") as file:
+            with open(pktree.profile(self.release.root, self.target[len("cross-"):]), encoding="utf-8",
+                      errors="surrogateescape") as file:
                 text = file.read()
             found += re.findall(r'"c":\s*"([^"]+)"', text)
             found += re.findall(r'detect_\w+_compiler\("([^"]+)"\)', text)
@@ -1138,6 +1139,7 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     root = repo_root(given_root, has_file("CMakeLists.txt", "CMakePresets.json"),
                      "no CMakeLists.txt + CMakePresets.json above {cwd}: set PK_REPO_ROOT")
     setup_output()
+    mend_times(root)
     os.chdir(root)
     command, args = (argv[0], argv[1:]) if argv else ("help", [])
 

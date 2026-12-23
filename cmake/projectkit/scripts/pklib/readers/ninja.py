@@ -1,16 +1,26 @@
 """ninja, the build tool: its progress lines, which step failed, and its own
-errors. What the compiler said in that step is compilers.py's."""
+errors. What the compiler said in that step is compilers.py's. Alpine's ninja
+is samurai, with words of its own."""
 
 from __future__ import annotations
 
 import re
 from typing import List, Optional, Tuple
 
-from ..problems import fix_run
+from ..problems import fix_hint, fix_run
 from . import Context, Diagnosis, excerpt, line_filter, reader
 from .cmake import CMakeFilter
 
 STATUS = re.compile(r"^\[\d+/\d+\] ")
+# ninja's own complaints about its files: half written, or not ninja's at all
+BROKEN = re.compile(r"^ninja: (?:error|fatal): (?:loading '|\S*(?:build|rules)\.ninja:\d+: "
+                    r"|(?:loading|opening) (?:build|deps) log|[^\n]*\.ninja_(?:log|deps))"
+                    r"|^ninja: build stopped: Error writing to (?:build|deps) log: Is a directory"
+                    r"|^ninja: (?:\S*\.ninja:\d+:\d+: |open \S*\.ninja(?:_log|_deps)?(?:\.tmp)?: )", re.MULTILINE)
+# what says nothing: samurai's are in lower case
+NOISE = ("ninja: build stopped", "ninja: no work to do", "ninja: Entering directory", "ninja: entering directory",
+         "ninja: nothing to do", "ninja: subcommand failed")
+FAILED = ("FAILED: ", "ninja: job failed: ")
 
 
 @line_filter("ninja")
@@ -23,10 +33,10 @@ class NinjaFilter(CMakeFilter):
         if STATUS.match(text):
             self.block = "ok"
             return False, text
-        if text.startswith("FAILED: "):
+        if text.startswith(FAILED):
             self.block = "failed"
             return False, ""
-        if text.startswith(("ninja: build stopped", "ninja: no work to do")):
+        if text.startswith(NOISE):
             return False, ""
         if text.startswith(("CMake ", "-- ", "The following files were")) or self.block in ("warning", "error",
                                                                                             "glob"):
@@ -39,15 +49,18 @@ def failed_step(text: str, context: Context, limit: int = 30) -> List[str]:
     """The output of the first failed step, without its (huge) command line
     unless verbose; its output file goes to context["target"]."""
     lines = text.splitlines()
-    start = next((index for index, line in enumerate(lines) if line.startswith("FAILED: ")), -1)
+    start = next((index for index, line in enumerate(lines) if line.startswith(FAILED)), -1)
     if start < 0:
-        return [line for line in lines if line.strip() and not STATUS.match(line)][-limit:]
-    target = re.match(r"FAILED: (?:\[code=\d+\] )?(\S+)", lines[start])
+        return [line for line in lines if line.strip() and not STATUS.match(line)
+                and not line.startswith(NOISE[2:4])][-limit:]
+    target = re.match(r"FAILED: (?:\[code=\d+\] )?(\S+)", lines[start]) or re.search(r" -o (\S+)", lines[start])
     context["target"] = target.group(1) if target else ""
     block = [lines[start]]
     skip_command = not context.get("verbose")
+    if skip_command and not lines[start].startswith("FAILED: "):  # samurai has the command on the same line
+        block, skip_command = [f"FAILED: {context['target']}"], False
     for line in lines[start + 1:]:
-        if STATUS.match(line) or line.startswith(("ninja: build stopped", "FAILED: ")):
+        if STATUS.match(line) or line.startswith((*NOISE, *FAILED)):
             break
         if skip_command:  # the command line ninja prints after FAILED:
             skip_command = False
@@ -60,7 +73,19 @@ def failed_step(text: str, context: Context, limit: int = 30) -> List[str]:
 
 @reader("build", "ninja", order=20)
 def build_files(text: str, context: Context) -> Optional[Diagnosis]:
-    if re.search(r"ninja: error: (?:loading 'build.ninja'|rebuilding 'build.ninja')", text):
+    if BROKEN.search(text) or "ninja: error: rebuilding 'build.ninja'" in text:
         return Diagnosis("PK603", "ninja could not load or regenerate build.ninja", [
-            fix_run(["pk", "configure", "--reset"], "configure the tree fresh")])
+            fix_run(["pk", "rebuild"], "make the tree again, with the flags it had")])
     return None
+
+
+@reader("build", "ninja", order=25)
+def no_archiver(text: str, context: Context) -> Optional[Diagnosis]:
+    found = re.search(r"CMAKE_(AR|RANLIB|LINKER)-NOTFOUND", text)
+    if not found:
+        return None
+    tool = found.group(1).lower().replace("linker", "ld")
+    return Diagnosis("PK300", f"the compiler has no '{tool}' next to it: CMake looked for {tool} and the "
+                              f"compiler's own (<target>-{tool}), and found neither", [
+        fix_hint("install binutils    (the package of ar, ld and ranlib)"),
+        fix_run(["pk", "rebuild"], "after installing it")])

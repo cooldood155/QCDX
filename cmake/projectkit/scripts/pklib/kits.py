@@ -31,6 +31,7 @@ import re
 import shutil
 import stat
 import sys
+import time
 from typing import Dict, Iterable, List, Optional, Tuple
 
 FORMAT = 1
@@ -206,6 +207,7 @@ def remove_tree(path: str) -> None:
 def copy_file(source: str, target: str) -> None:
     os.makedirs(os.path.dirname(target), exist_ok=True)
     shutil.copy2(source, target)
+    os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)  # a read-only QCDX (Nix, a module folder) too
 
 
 def copy_tree(source: str, target: str) -> None:
@@ -279,7 +281,7 @@ def store_kit(source: str, ref: str, extra: Dict[str, object], force: bool = Fal
         raise KitError(f"kit '{ref}' is already installed", fixes=[f"pk kit remove {ref}", "--force replaces it"],
                        code="PK211")
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    temporary = f"{target}.tmp-{os.getpid()}"
+    temporary = os.path.join(os.path.dirname(target), f".{ref}.new-{os.getpid()}")
     remove_tree(temporary)
     try:
         copy_tree(body(source), body(temporary))
@@ -298,9 +300,16 @@ def store_kit(source: str, ref: str, extra: Dict[str, object], force: bool = Fal
         data.update(extra)
         data["hash"] = tree_hash(temporary)
         write_manifest(temporary, data)
-        if os.path.exists(target):
-            remove_tree(target)
-        os.replace(temporary, target)
+        if force and os.path.exists(target):
+            old = os.path.join(os.path.dirname(target), f".{ref}.old-{os.getpid()}")
+            os.replace(target, old)
+            remove_tree(old)
+        try:
+            os.replace(temporary, target)
+        except OSError:  # another pk stored it meanwhile, and a project may be building with it already
+            if find(ref) is None:
+                raise
+            remove_tree(temporary)
     except BaseException:
         remove_tree(temporary)
         raise
@@ -324,10 +333,11 @@ def check(kit: str) -> List[str]:
 def read_conf(path: str) -> Dict[str, str]:
     values: Dict[str, str] = {}
     try:
-        with open(path, encoding="utf-8") as file:
-            text = file.read()
+        with open(path, "rb") as file:
+            data = file.read()
     except OSError:
         return values
+    text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
     for line in text.splitlines():
         if not line.strip() or line.strip().startswith("#"):
             continue
@@ -399,10 +409,17 @@ def compose(root: str, base: str, names: Optional[List[str]] = None) -> str:
     with open(os.path.join(temporary, STAMP), "w", encoding="utf-8", newline="\n") as file:
         file.write(stamp)
     remove_tree(target)
-    try:
-        os.replace(temporary, target)
-    except OSError:  # another pk made it at the same moment
-        remove_tree(temporary)
+    for wait in (0.01, 0.05, 0.1, 0.2, 0.4, 0):
+        try:
+            os.replace(temporary, target)
+            return target
+        except OSError:
+            if os.path.isdir(target):  # another pk made it at the same moment
+                break
+            if os.name != "nt" or not wait:
+                raise
+            time.sleep(wait)  # Windows, while an antivirus has a file of it open
+    remove_tree(temporary)
     return target
 
 

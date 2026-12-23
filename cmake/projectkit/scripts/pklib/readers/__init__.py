@@ -7,9 +7,12 @@ module here:
 
   cmake.py      CMake: configure, its errors (also when it re-runs in a build), install
   ninja.py      ninja, the build tool
+  make.py       GNU make (and MinGW's)
   compilers.py  GCC, Clang, MSVC and their linkers, whatever the build tool
   ctest.py      ctest, the test step
   conan.py      Conan, the deps step
+  machine.py    any of them, when the machine is in the way: no memory, a full
+                disk, a program that still runs
 
 A module registers what it knows with three decorators:
 
@@ -31,7 +34,7 @@ replace anything, e.g. explain an error of its own CMake code:
   from pklib.problems import fix_hint
   from pklib.readers import Diagnosis, reader
 
-  @reader("configure", order=5)
+  @reader("configure", order=0)
   def no_assets(text, context):
       if "assets/ is missing" in text:
           return Diagnosis("PK500", "the assets were not downloaded", [fix_hint("./get-assets.sh")])
@@ -68,13 +71,16 @@ EXCERPTS: Dict[str, Callable[[str, Context], List[str]]] = {}
 DOCS: Dict[str, List[str]] = {}  # code -> a tool's own documents, for 'pk explain'
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# clang's and clang-tidy's tallies, one to three lines per file whatever they found
+_TALLY = re.compile(r"^(?:\d+ (?:warnings?|errors?)(?: and \d+ errors?)? generated\.$|Suppressed \d+ warnings? \(|"
+                    r"Use -header-filter=)")
 _WARNING = re.compile(r": warning[: ]|\bwarning [A-Z]+\d+:|^CMake (?:Deprecation )?Warning")
 _loaded: List[str] = []
 
 
 def plain(text: str) -> str:
-    """`text` without colors and links."""
-    return _ANSI.sub("", text)
+    """`text` without colors, links and Windows' line ends."""
+    return _ANSI.sub("", text).replace("\r\n", "\n")
 
 
 def reader(steps: "str | Sequence[str]", tool: str = "", order: int = 50) -> Callable[[Reader], Reader]:
@@ -121,7 +127,8 @@ class LineFilter:
     def feed(self, text: str) -> Tuple[bool, str]:
         if self.warning.search(text):
             self.warnings += 1
-        return self.line(text)
+        keep, activity = self.line(text)
+        return keep and not _TALLY.match(text), activity
 
     def line(self, text: str) -> Tuple[bool, str]:
         return True, ""
@@ -150,6 +157,14 @@ def load(extra: Sequence[str] = ()) -> None:
 def filter_for(tool: str) -> LineFilter:
     load()
     return FILTERS.get(tool, LineFilter)()
+
+
+def broken_build_files(text: str) -> bool:
+    """The build tool could not read its own files (build.ninja, a Makefile)."""
+    from . import make, ninja
+
+    clean = plain(text)
+    return bool(ninja.BROKEN.search(clean) or make.BROKEN.search(clean))
 
 
 def read(step: str, tool: str, text: str, context: Context) -> Tuple[Optional[Diagnosis], List[str]]:

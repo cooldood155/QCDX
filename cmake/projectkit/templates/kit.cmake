@@ -8,6 +8,12 @@
 #                                folder holding cmake/projectkit/
 #   $PK_KITS, $PK_HOME/kits      what 'pk kit install' fills
 #   ~/.pk/kits                   (%USERPROFILE%\.pk\kits on Windows)
+#   GitHub                       a release's kit, downloaded into the build
+#                                tree once: plain CMake needs no pk for it
+#
+# PK_KIT_DOWNLOAD=OFF never downloads. PK_KIT_URL is a mirror: the folder with
+# v<version>.tar.gz in it, or an archive itself. Both are read from -D, else
+# from the environment.
 
 include_guard(GLOBAL)
 
@@ -25,6 +31,63 @@ function(_pk_kit_setting FILE KEY OUT_VAR)
   endif()
   string(REGEX REPLACE "^[\"']|[\"']$" "" value "${value}")
   set(${OUT_VAR} "${value}" PARENT_SCOPE)
+endfunction()
+
+function(_pk_kit_download VERSION OUT_VAR WHY_VAR)
+  set(${OUT_VAR} "" PARENT_SCOPE)
+  set(wanted ON)
+  set(url "https://github.com/cooldood155/QCDX/archive/refs/tags")
+  if(DEFINED PK_KIT_DOWNLOAD)
+    set(wanted "${PK_KIT_DOWNLOAD}")
+  elseif(DEFINED ENV{PK_KIT_DOWNLOAD})
+    set(wanted "$ENV{PK_KIT_DOWNLOAD}")
+  endif()
+  if(NOT "${PK_KIT_URL}" STREQUAL "")
+    set(url "${PK_KIT_URL}")
+  elseif(NOT "$ENV{PK_KIT_URL}" STREQUAL "")
+    set(url "$ENV{PK_KIT_URL}")
+  endif()
+  if(NOT url MATCHES "\\.(tar\\.gz|tgz|zip)$")
+    string(APPEND url "/v${VERSION}.tar.gz")
+  endif()
+
+  set(folder "${CMAKE_BINARY_DIR}/pk-kit-${VERSION}")
+  if(NOT EXISTS "${folder}/where.txt")
+    if(NOT wanted)
+      set(${WHY_VAR} "PK_KIT_DOWNLOAD is ${wanted}" PARENT_SCOPE)
+      return()
+    endif()
+    message(STATUS "Kit ${VERSION} is not installed here, downloading ${url}")
+    file(REMOVE_RECURSE "${folder}")
+    file(DOWNLOAD "${url}" "${folder}/kit.archive" TLS_VERIFY ON INACTIVITY_TIMEOUT 30 STATUS status)
+    list(GET status 0 code)
+    list(GET status 1 said)
+    set(start "")
+    if(code EQUAL 0)
+      file(READ "${folder}/kit.archive" start LIMIT 2 HEX)
+      set(said "what came back is not an archive")
+    endif()
+    if(NOT start MATCHES "^(1f8b|504b)$")
+      file(REMOVE_RECURSE "${folder}")
+      set(${WHY_VAR} "${url}: ${said}" PARENT_SCOPE)
+      return()
+    endif()
+    file(ARCHIVE_EXTRACT INPUT "${folder}/kit.archive" DESTINATION "${folder}" PATTERNS "*cmake/projectkit/*")
+    file(REMOVE "${folder}/kit.archive")
+    string(REGEX REPLACE "([[*?])" "[\\1]" glob "${folder}")
+    file(GLOB_RECURSE found RELATIVE "${folder}" "${glob}/ProjectKit.cmake")
+    list(FILTER found INCLUDE REGEX "(^|/)cmake/projectkit/ProjectKit\\.cmake$")
+    if(found STREQUAL "")
+      file(REMOVE_RECURSE "${folder}")
+      set(${WHY_VAR} "${url} has no cmake/projectkit/ProjectKit.cmake" PARENT_SCOPE)
+      return()
+    endif()
+    list(GET found 0 found)
+    get_filename_component(found "${found}" DIRECTORY)
+    file(WRITE "${folder}/where.txt" "${found}")
+  endif()
+  file(READ "${folder}/where.txt" found)
+  set(${OUT_VAR} "${folder}/${found}" PARENT_SCOPE)
 endfunction()
 
 _pk_kit_setting("${_pk_kit_root}/.pk/kit.conf" "[Kk][Ii][Tt]" _pk_kit_ref)
@@ -75,6 +138,11 @@ else()
       set(_pk_kit_base "${candidate}")
     endif()
   endforeach()
+  set(_pk_kit_why "")
+  if(_pk_kit_base STREQUAL "" AND _pk_kit_kind STREQUAL "stock")
+    _pk_kit_download("${_pk_kit_ref}" _pk_kit_base _pk_kit_why)
+    string(REGEX REPLACE "(.+)" ",\n        and could not be downloaded: \\1" _pk_kit_why "${_pk_kit_why}")
+  endif()
   if(_pk_kit_base STREQUAL "")
     list(JOIN _pk_kit_stores ", " _pk_kit_where)
     if(_pk_kit_kind STREQUAL "stock")
@@ -84,7 +152,7 @@ else()
     endif()
     message(FATAL_ERROR
       "error[PK206]: this project uses the shared kit '${_pk_kit_ref}', which is not installed here\n"
-      "   why  .pk/kit.conf names it, and it is in none of: ${_pk_kit_where}\n"
+      "   why  .pk/kit.conf names it, and it is in none of: ${_pk_kit_where}${_pk_kit_why}\n"
       "   fix  ${_pk_kit_fix}\n"
       "    or  -DPK_KIT=<a folder with the kit>\n"
       "  docs  pk explain PK206")
@@ -98,8 +166,9 @@ set(_pk_kit_pulled "${_pk_kit_root}/${_pk_kit_part}")
 # here; a changed pulled file does too. (No CONFIGURE_DEPENDS glob: it would
 # cost a CMake start on every build.)
 set(_pk_kit_files "")
+string(REGEX REPLACE "([[*?])" "[\\1]" _pk_kit_glob "${_pk_kit_pulled}")
 file(GLOB_RECURSE _pk_kit_found LIST_DIRECTORIES false
-  RELATIVE "${_pk_kit_pulled}" "${_pk_kit_pulled}/*")
+  RELATIVE "${_pk_kit_pulled}" "${_pk_kit_glob}/*")
 foreach(name IN LISTS _pk_kit_found)
   if(NOT name MATCHES "(^|/)(__pycache__|\\.pytest_cache|\\.ruff_cache|build)/" AND NOT name MATCHES "\\.py[co]$")
     list(APPEND _pk_kit_files "${name}")

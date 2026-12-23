@@ -25,10 +25,10 @@ import tempfile
 import zlib
 from typing import Callable, List, Optional, Tuple, Union
 
-from . import targets
+from . import generators, targets
 from . import tree as pktree
 from .common import (C, Config, capture, detect_project, err, exe_suffix, have, load_conf, native_path, out,
-                     remove, run, tee, walk_files)
+                     remove, run, tee, child_env, walk_files)
 
 CRITICAL_STAGES = ("environment", "workflow", "host_tools_for_cross", "cross_build")
 Action = Union[List[str], Callable[[], bool]]
@@ -39,6 +39,19 @@ def make_prefix(project: str) -> str:
     return prefix[:-1] if prefix.endswith("_") else prefix
 
 
+def linkable(path: str) -> bool:
+    """Whether another project can link what is in this folder, whatever its tools are."""
+    if "[" in path:  # CMake's own Targets.cmake globs in its folder, and finds nothing
+        return False
+    if os.name != "nt":
+        return True
+    try:  # MinGW's ld opens files through the code page
+        path.encode("mbcs")
+    except UnicodeEncodeError:
+        return False
+    return "%" not in path  # cmd, which Ninja links with, puts a variable's value in the place of %NAME%
+
+
 class Verify:
     def __init__(self, root: str, conf: Optional[Config] = None) -> None:
         layout = pktree.load_or_exit(root)
@@ -46,8 +59,11 @@ class Verify:
         self.root = root
         self.project = conf.get("PK_PROJECT") or detect_project(root)
         if not self.project:
-            err("cannot determine the project name: set PK_PROJECT or add a")
-            err(f"project() call to {os.path.join(root, 'CMakeLists.txt')}")
+            from .problems import Problem, fix_hint, report
+
+            report(Problem("PK202", "CMakeLists.txt has no project() call to take the project's name from",
+                           fixes=[fix_hint("project(NAME LANGUAGES CXX) in the root CMakeLists.txt"),
+                                  fix_hint("PK_PROJECT=NAME    (the environment, or verify.conf)")], status=2))
             raise SystemExit(2)
 
         self.package = conf.get("PK_PACKAGE", self.project)
@@ -56,9 +72,14 @@ class Verify:
         self.scratch_dir = conf.get("PK_SCRATCH_DIR", layout.path(root, "sources", self.project, "scratch"))
         self.prefix = make_prefix(self.project)
         # One per project folder: two projects of the same name never share it
-        place = zlib.crc32(os.path.normcase(os.path.abspath(root)).encode("utf-8"))
+        place = zlib.crc32(os.fsencode(os.path.normcase(os.path.abspath(root))))
+        from .readers.machine import cannot_run_from
+
+        temporary = tempfile.gettempdir()
+        if cannot_run_from(temporary):  # the consumer is run too
+            temporary = os.path.join(root, "build")
         self.consumer_dir = conf.get(
-            "PK_CONSUMER_DIR", os.path.join(tempfile.gettempdir(), f"{self.project}-consumer-{place:08x}"))
+            "PK_CONSUMER_DIR", os.path.join(temporary, f"{self.project}-consumer-{place:08x}"))
         self.platform_label = conf.get(
             "PK_PLATFORM_LABEL", f"{platform.system() or 'unknown'} {platform.machine() or 'unknown'}")
         self.build_profile = conf.get("PK_BUILD_PROFILE", layout.path(root, "profiles", "native"))
@@ -74,9 +95,13 @@ class Verify:
         self.type_stages = conf.get("PK_TYPE_STAGES", " ".join(targets.DEFAULT_TYPE_STAGES)).split()
         self.final_stages = conf.get("PK_FINAL_STAGES", "reset").split()
         self.skip_stages = conf.get("PK_SKIP_STAGES").split()
+        self.libdir = "lib"  # CMAKE_INSTALL_LIBDIR: lib64 on Fedora, RHEL and openSUSE without Conan's toolchain
         self.exe_suffix = conf.get("PK_EXE_SUFFIX") if conf.is_set("PK_EXE_SUFFIX") else exe_suffix()
 
         self.keep = False
+        # What 'pk stage' gives the consumer of its own tree: the generator, the compiler ...
+        self.generator = ""
+        self.consumer_args: List[str] = []
         self.target_name = "unknown"
         self.build_type = ""
         self.preset = ""
@@ -123,10 +148,10 @@ class Verify:
 
     def expected_install_files(self) -> List[str]:
         package = self.package
-        return [f"lib/cmake/{package}/{package}Config.cmake",
-                f"lib/cmake/{package}/{package}ConfigVersion.cmake",
-                f"lib/cmake/{package}/{package}Targets.cmake",
-                f"lib/pkgconfig/{package}.pc"]
+        return [f"{self.libdir}/cmake/{package}/{package}Config.cmake",
+                f"{self.libdir}/cmake/{package}/{package}ConfigVersion.cmake",
+                f"{self.libdir}/cmake/{package}/{package}Targets.cmake",
+                f"{self.libdir}/pkgconfig/{package}.pc"]
 
     def stage(self, title: str) -> None:
         tag = f"[{self.build_type}] " if self.build_type else ""
@@ -193,10 +218,10 @@ class Verify:
         return self.summary()
 
     def consumer_generator(self) -> str:
-        """The project's generator, single-config (the consumer is one small build)."""
-        from . import generators
-
-        return generators.conan_generator(generators.preset_generator(self.root, "native-debug") or "Ninja")
+        """The build tree's generator or else the project's, single-config (the
+        consumer is one small build)."""
+        return generators.conan_generator(self.generator or generators.preset_generator(self.root, "native-debug")
+                                          or "Ninja")
 
     def toolchain(self, build_type: str) -> str:
         return native_path(os.path.join(self.root, "build", build_type, "generators",
@@ -207,7 +232,14 @@ class Verify:
     # line, where a -D wins over the preset's value.
     def configure_host_tools(self) -> List[str]:
         return ["cmake", "--preset", self.host_tools_preset, f"-DCMAKE_BUILD_TYPE={self.build_type}",
+                *([f"-DCMAKE_CONFIGURATION_TYPES={self.build_type}"] if self.multi_config() else []),
                 f"-DCMAKE_TOOLCHAIN_FILE={self.toolchain(self.build_type)}"]
+
+    def multi_config(self) -> bool:
+        return generators.is_multi(generators.preset_generator(self.root, "native-debug"))
+
+    def build_command(self, preset: str) -> List[str]:
+        return ["cmake", "--build", f"build/{preset}", "--config", self.build_type]
 
     def stage_environment(self) -> bool:
         self.stage("Environment")
@@ -225,6 +257,10 @@ class Verify:
 
     def stage_clean_slate(self) -> bool:
         self.stage("Clean slate")
+        trees = [name for name in ("build", "stage") if os.path.isdir(os.path.join(self.root, name))]
+        if trees:
+            out(f"a run starts from nothing: {' and '.join(f'{name}/' for name in trees)} "
+                f"{'go' if len(trees) > 1 else 'goes'}, your own build trees too")
         self.cleanup()
         return self.ok("removed generated output")
 
@@ -246,6 +282,12 @@ class Verify:
             self.fail(f"{self.prefix}_BUILD_TESTS=OFF -- check tools.build:skip_test in your default profile")
         else:
             self.ok(f"{self.prefix}_BUILD_TESTS is ON")
+        with open(os.path.join(self.root, "CMakePresets.json"), encoding="utf-8", errors="surrogateescape") as file:
+            text = file.read()
+        generator = generators.preset_generator(self.root, self.preset)
+        if generators.is_multi(generator) and generators.fit_presets(text, generator) != text:
+            return self.fail(f"CMakePresets.json doesn't say which build type a {generator} tree builds; "
+                             f"fix: pk generator \"{generator}\"")
         return self.attempt(f"workflow {self.preset}", ["cmake", "--workflow", "--preset", self.preset])
 
     def stage_host_tools_for_cross(self) -> bool:
@@ -258,7 +300,7 @@ class Verify:
                             self.configure_host_tools()):
             return False
         return self.attempt(f"build {self.host_tools_preset} ({self.build_type})",
-                            ["cmake", "--build", f"build/{self.host_tools_preset}"])
+                            self.build_command(self.host_tools_preset))
 
     # Cross targets have no test preset and cannot run what they produce, so
     # they only configure and build.
@@ -268,7 +310,7 @@ class Verify:
             return False
         if not self.attempt(f"configure {self.preset}", ["cmake", "--preset", self.preset]):
             return False
-        return self.attempt(f"build {self.preset}", ["cmake", "--build", f"build/{self.preset}"])
+        return self.attempt(f"build {self.preset}", self.build_command(self.preset))
 
     # Relies on workflow (native) or cross_build (cross) having already run
     # conan install for this build type.
@@ -281,13 +323,13 @@ class Verify:
             if not self.attempt(f"configure {library_type}", [
                     "cmake", "--preset", self.preset, f"-D{self.prefix}_LIBRARY_TYPE={library_type}"]):
                 continue
-            if not self.attempt(f"build {library_type}", ["cmake", "--build", f"build/{self.preset}"]):
+            if not self.attempt(f"build {library_type}", self.build_command(self.preset)):
                 continue
             if self.host_profile:
                 self.skip(f"ctest {library_type} (cross target, binaries not runnable here)")
                 continue
-            self.attempt(f"ctest {library_type}",
-                         ["ctest", "--test-dir", f"build/{self.preset}", "--output-on-failure"])
+            self.attempt(f"ctest {library_type}", ["ctest", "--test-dir", f"build/{self.preset}", "-C", self.build_type,
+                                                   "--output-on-failure"])
         return True
 
     def stage_auto_discovery(self) -> bool:
@@ -296,7 +338,7 @@ class Verify:
         with open(os.path.join(self.scratch_dir, "probe.cpp"), "w", newline="\n") as file:
             file.write("int pk_scratch_probe() { return 1; }\n")
 
-        _code, log = capture(["cmake", "--build", f"build/{self.preset}"], merge=True)
+        _code, log = capture(self.build_command(self.preset), merge=True)
         out(log.rstrip("\n"))
         if "probe.cpp" in log:
             self.ok("new source compiled without editing CMake")
@@ -304,7 +346,7 @@ class Verify:
             self.fail("probe.cpp was not picked up -- CONFIGURE_DEPENDS is not working")
 
         remove(self.scratch_dir)
-        return self.attempt("rebuild after removing the probe", ["cmake", "--build", f"build/{self.preset}"])
+        return self.attempt("rebuild after removing the probe", self.build_command(self.preset))
 
     # Reconfigured from scratch when library_matrix left this tree set to its
     # last library type; without it the tree is already built and reused.
@@ -318,10 +360,11 @@ class Verify:
 
         if not self.attempt(f"configure {self.preset}", ["cmake", "--preset", self.preset]):
             return False
-        if not self.attempt(f"build {self.preset}", ["cmake", "--build", f"build/{self.preset}"]):
+        if not self.attempt(f"build {self.preset}", self.build_command(self.preset)):
             return False
         if not self.attempt(f"install {self.preset}", [
-                "cmake", "--install", f"build/{self.preset}", "--prefix", native_path(stage)]):
+                "cmake", "--install", f"build/{self.preset}", "--config", self.build_type, "--prefix",
+                native_path(stage)]):
             return False
 
         for path in sorted(walk_files(stage)):
@@ -332,24 +375,27 @@ class Verify:
             else:
                 self.fail(f"missing {expected}")
 
-        pc_dir = os.path.join(stage, "lib", "pkgconfig")
+        pc_dir = os.path.join(stage, self.libdir, "pkgconfig")
         pc = os.path.join(pc_dir, f"{self.package}.pc")
         if os.path.isfile(pc):
             with open(pc, encoding="utf-8", errors="replace") as file:
                 out(file.read().rstrip("\n"))
             if have("pkg-config"):
-                env = dict(os.environ, PKG_CONFIG_PATH=native_path(pc_dir))
-                self.attempt(f"pkg-config reads {self.package}.pc", lambda: run(
-                    ["pkg-config", "--cflags", "--libs", self.package], env=env) == 0)
+                self.attempt(f"pkg-config reads {self.package}.pc", lambda: self.pkg_config_reads(pc_dir))
             else:
                 self.skip("pkg-config not installed")
         return True
+
+    def pkg_config_reads(self, folder: str) -> bool:
+        # The file itself, from its folder: a ':' in the path can't be in PKG_CONFIG_PATH, a space not in the argument.
+        env = dict(child_env(), PKG_CONFIG_PATH=native_path(folder))
+        return run(["pkg-config", "--cflags", "--libs", f"{self.package}.pc"], cwd=folder, env=env) == 0
 
     # The consumer project only ever sees installed files.
     def stage_consumer(self) -> bool:
         self.stage("Consumer project")
         stage = os.path.join(self.root, "stage")
-        config = os.path.join(stage, "lib", "cmake", self.package, f"{self.package}Config.cmake")
+        config = os.path.join(stage, self.libdir, "cmake", self.package, f"{self.package}Config.cmake")
         if not os.path.isfile(config):
             self.skip(f"no {self.package}Config.cmake was installed")
             return True
@@ -357,10 +403,15 @@ class Verify:
         consumer = self.consumer_dir
         remove(consumer)
         os.makedirs(consumer, exist_ok=True)
+        build = os.path.join(consumer, "b")
+        if not linkable(config):  # from the build folder, CMake names the library without the folders above it
+            shutil.copytree(stage, os.path.join(build, "stage"), symlinks=True)
+            config = os.path.join(build, os.path.relpath(config, self.root))
         with open(os.path.join(consumer, "CMakeLists.txt"), "w", newline="\n") as file:
-            file.write("cmake_minimum_required(VERSION 3.30)\n"
+            file.write("cmake_minimum_required(VERSION 3.25)\n"
                        "project(consumer LANGUAGES CXX)\n"
-                       f"find_package({self.package} REQUIRED)\n"
+                       # CONFIG: 'threads' is CMake's own FindThreads where a disk ignores case
+                       f"find_package({self.package} CONFIG REQUIRED)\n"
                        "add_executable(consumer main.cpp)\n"
                        f"target_link_libraries(consumer PRIVATE {self.link_target})\n")
 
@@ -368,25 +419,35 @@ class Verify:
         if self.consumer_source:
             if not os.path.isfile(self.consumer_source):
                 return self.fail(f"PK_CONSUMER_SOURCE does not exist: {self.consumer_source}")
-            shutil.copyfile(self.consumer_source, main_cpp)
+            with open(self.consumer_source, "rb") as file:
+                code = file.read()
+            if code[:2] not in (b"\xff\xfe", b"\xfe\xff"):  # its errors name the file to correct, not this copy
+                mark = b"\xef\xbb\xbf" if code.startswith(b"\xef\xbb\xbf") else b""
+                line = f'#line 1 "{native_path(self.consumer_source)}"\n'.encode("utf-8", "surrogateescape")
+                code = mark + line + code[len(mark):]
+            with open(main_cpp, "wb") as file:
+                file.write(code)
         else:
             with open(main_cpp, "w", newline="\n") as file:
                 file.write("int main() { return 0; }\n")
 
-        build = os.path.join(consumer, "b")
         # Conan's toolchain when the project has one; a project on the fetch
         # or system manager has none, and its consumer needs none either.
         toolchain = self.toolchain(self.build_type)
         uses_toolchain = [f"-DCMAKE_TOOLCHAIN_FILE={toolchain}"] if os.path.isfile(toolchain) else []
         if not self.attempt(f"configure consumer ({self.build_type})", [
                 "cmake", "-S", native_path(consumer), "-B", native_path(build), "-G", self.consumer_generator(),
-                f"-DCMAKE_BUILD_TYPE={self.build_type}", *uses_toolchain,
-                f"-DCMAKE_PREFIX_PATH={native_path(stage)}"]):
+                f"-DCMAKE_BUILD_TYPE={self.build_type}", *uses_toolchain, *self.consumer_args,
+                # not CMAKE_PREFIX_PATH: CMake would take ninja or ar from stage/bin, when an app is called that
+                f"-D{self.package}_DIR={native_path(os.path.dirname(config))}"]):
             return False
         if not self.attempt(f"build consumer ({self.build_type})", ["cmake", "--build", native_path(build)]):
             return False
+        env = child_env()
+        if os.name == "nt":  # no rpath there: a shared library's DLL is found through PATH
+            env["PATH"] = os.path.join(stage, "bin") + os.pathsep + env.get("PATH", "")
         return self.attempt(f"run consumer ({self.build_type})",
-                            [os.path.join(build, f"consumer{self.exe_suffix}")])
+                            lambda: run([os.path.join(build, f"consumer{self.exe_suffix}")], env=env) == 0)
 
     def stage_cpack(self) -> bool:
         self.stage("CPack")
@@ -394,7 +455,7 @@ class Verify:
         if not os.path.isdir(build_dir):
             self.skip(f"no build tree for {self.preset}")
             return True
-        if (run(["cpack"], cwd=build_dir) == 0
+        if (run(["cpack", "-C", self.build_type], cwd=build_dir) == 0
                 and run(["cpack", "--config", "CPackSourceConfig.cmake"], cwd=build_dir) == 0):
             self.ok(f"cpack binary and source packages ({self.preset})")
             for package in sorted(glob.glob(os.path.join(build_dir, "*.tar.gz"))
@@ -411,7 +472,7 @@ class Verify:
                             self.configure_host_tools()):
             return False
         return self.attempt(f"build {self.host_tools_preset} ({self.build_type})",
-                            ["cmake", "--build", f"build/{self.host_tools_preset}"])
+                            self.build_command(self.host_tools_preset))
 
     def stage_reset(self) -> bool:
         self.stage("Reset")

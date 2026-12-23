@@ -1,7 +1,9 @@
 import re
 import sys
 
-from conftest import ROOT
+import pytest
+
+from conftest import ROOT, requires_cmake
 
 sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 
@@ -95,6 +97,12 @@ def test_std_command(pk, tmp_path):
     code, out = pk("std", "--c=17", "-n", cwd=project)
     assert code == 0 and "would set C++20 and C17" in out, out
     assert standards.from_profile(str(project / "profiles" / "standards")) == ("20", "11")
+    # a line of yours in the profile stays
+    path = project / "profiles" / "standards"
+    path.write_text(read(path) + "&:compiler.libcxx=libstdc++11\n", encoding="utf-8")
+    mine = read(path)
+    assert pk("std", "17", "99", cwd=project)[0] == 0
+    assert read(path) == mine.replace("cppstd=20", "cppstd=17").replace("cstd=11", "cstd=99")
     code, out = pk("std", "19", cwd=project)
     assert code == 2 and "PK105" in out, out
     code, out = pk("std", "--cx=20", cwd=project)
@@ -150,3 +158,40 @@ def test_compiler_too_old():
     assert standards.newest_for("gcc", 10, wanted) == ("20", "23")
     assert standards.newest_for("gcc", 13, standards.Standards("26", "23")) == ("23", "23")
     assert standards.newest_for("clang", 18, wanted) == wanted
+
+
+# An adopted project sets its standards itself: pk std reads and writes those lines, line endings kept
+def test_std_of_an_adopted_project(pk, tmp_path):
+    cmake = tmp_path / "CMakeLists.txt"
+    cmake.write_bytes(b"cmake_minimum_required(VERSION 3.20)\r\nproject(own)\r\nset(CMAKE_CXX_STANDARD 17)\r\n"
+                      b"add_executable(own main.cpp)\r\n")
+    (tmp_path / "main.cpp").write_text("int main() {}\n")
+    assert pk("adopt", "--yes", "--kit=shared")[0] == 0
+    before = cmake.read_bytes()
+    code, out = pk("std")
+    line = before.split(b"set(CMAKE_CXX")[0].count(b"\n") + 1
+    assert code == 0 and out.strip() == f"C++17   from CMakeLists.txt line {line}", out
+    code, out = pk("doctor")
+    assert "C++17 in CMakeLists.txt" in out and "C++23" not in out, out
+    code, out = pk("std", "20", "17")
+    assert code == 0 and "C++20 and C17" in out, out
+    assert cmake.read_bytes() == before.replace(b"set(CMAKE_CXX_STANDARD 17)",
+                                                b"set(CMAKE_C_STANDARD 17)\r\nset(CMAKE_CXX_STANDARD 20)")
+    assert "already C++20" in pk("std", "20")[1]
+    cmake.write_bytes(before.replace(b"set(CMAKE_CXX_STANDARD 17)\r\n", b""))
+    assert "sets no standard" in pk("std")[1]
+    code, out = pk("std", "20")
+    assert code == 2 and "put set(CMAKE_CXX_STANDARD 20) in it, after project()" in out, out
+
+
+# -O in a new tree wins over pk_project_setup(), also when it says what an older kit's default was
+@requires_cmake
+@pytest.mark.slow
+def test_a_standard_for_one_tree(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=none", "--cxx-std=17")[0] == 0
+    project = tmp_path / "rocket"
+    cache = project / "build" / "native-debug" / "CMakeCache.txt"
+    for flags, value in ((("-O", "CXX_STANDARD=23"), "23"), ((), "23"), (("--reset",), "17")):
+        code, out = pk("configure", *flags, cwd=project)
+        assert code == 0, out
+        assert f"ROCKET_CXX_STANDARD:STRING={value}\n" in cache.read_text(encoding="utf-8"), flags

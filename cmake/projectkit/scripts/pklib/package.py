@@ -10,8 +10,8 @@ import shutil
 from typing import Callable, Dict, List, Optional
 
 from . import tree as pktree
-from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, load_conf, native_path, out,
-                     repo_root, run, setup_output, shown)
+from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, load_conf, mend_times,
+                     native_path, out, repo_root, run, setup_output, shown)
 
 USAGE = """\
 usage: {self} <command> [flag...] [-- conan args...]
@@ -133,6 +133,7 @@ def _main(
                      or os.path.isfile(os.path.join(d, "conanfile.txt")),
                      "no conanfile.py found above {cwd}: set PK_REPO_ROOT")
     setup_output()
+    mend_times(root)
     pk = Package(root)
     pk.runner = runner
     self_name = "./scripts/package.py"

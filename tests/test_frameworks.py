@@ -67,3 +67,21 @@ def test_no_packages_builds_and_tests(pk, tmp_path):
     assert code == 0 and "100% tests passed" in out, out
     code, out = pk("stage", cwd=project)
     assert code == 0 and "failed: 0" in out, out
+
+
+# A test that names no framework takes the project's own, not always Catch2
+@requires_cmake
+@requires_ninja
+@pytest.mark.slow
+def test_a_second_test_takes_the_same_framework(pk, tmp_path):
+    assert pk("new", "rocket", "--no-git", "--deps=none", "--omit=apps,tools")[0] == 0
+    project = tmp_path / "rocket"
+    for path, text in (("src/more/more.cpp", "int more() { return 1; }\n"), ("include/more/more.hpp", "int more();\n"),
+                       ("tests/more/tests.cpp", "int main() { return 0; }\n")):
+        (project / path).parent.mkdir(parents=True)
+        (project / path).write_text(text, encoding="utf-8")
+    for lists, call in (("src", "pk_create_library(NAME more)"), ("tests", "pk_create_test(NAME more)")):
+        with open(project / lists / "CMakeLists.txt", "a", encoding="utf-8") as file:
+            file.write(f"\n{call}\n")
+    code, out = pk("test", cwd=project)
+    assert code == 0 and "100% tests passed out of 2" in out, out

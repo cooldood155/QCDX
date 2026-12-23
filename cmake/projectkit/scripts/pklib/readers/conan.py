@@ -93,7 +93,7 @@ def wxwidgets_mingw_names(library: str, context: Context) -> Diagnosis:
     that control is left out (stc=False), in the same rebuild."""
     root = str(context.get("root", "."))
     try:
-        with open(os.path.join(root, "deps.json"), encoding="utf-8") as file:
+        with open(os.path.join(root, "deps.json"), encoding="utf-8", errors="surrogateescape") as file:
             manifest = file.read()
     except OSError:
         manifest = ""
@@ -110,7 +110,7 @@ def wxwidgets_mingw_names(library: str, context: Context) -> Diagnosis:
     profile = profiles[0] if profiles else ""
     if debug and profile:
         try:
-            with open(os.path.join(root, profile), encoding="utf-8") as file:
+            with open(os.path.join(root, profile), encoding="utf-8", errors="surrogateescape") as file:
                 pinned = "wxwidgets/*:build_type" in file.read()
         except OSError:
             pinned = True
@@ -163,7 +163,8 @@ def conan_errors(text: str, context: Context) -> Optional[Diagnosis]:
         pattern = rf"^([ \t]*compiler\.{setting}[ \t]*=[ \t]*){re.escape(value)}[ \t]*(?=\r?$)"
         for profile in context.get("profiles", []):  # type: ignore[union-attr]
             try:
-                with open(os.path.join(str(context.get("root", ".")), profile), encoding="utf-8") as file:
+                with open(os.path.join(str(context.get("root", ".")), profile), encoding="utf-8",
+                          errors="surrogateescape") as file:
                     found = re.search(pattern, file.read(), re.MULTILINE)
             except OSError:
                 found = None
@@ -182,7 +183,14 @@ def conan_errors(text: str, context: Context) -> Optional[Diagnosis]:
     if re.search(r"Unable to connect to remote|Could not connect|ConnectionError|Max retries exceeded"
                  r"|Name or service not known|SSLError|certificate verify failed", text):
         remote = re.search(r"Unable to connect to remote (\S+?)=", text)
-        return Diagnosis("PK402", f"Conan could not reach the remote{' ' + remote.group(1) if remote else ''}", [
+        name = f" {remote.group(1)}" if remote else ""
+        if re.search(r"SSLError|certificate verify failed", text):
+            return Diagnosis("PK402", f"the remote{name} answered with a certificate Conan doesn't trust: a proxy "
+                                      "between you and it has its own", [
+                fix_hint("core.net.http:cacert_path=FILE.pem in Conan's global.conf    (the proxy's certificate)"),
+                fix_hint("conan config home    (the folder global.conf is in)")],
+                docs=(f"{CONAN}/reference/config_files/global_conf.html",))
+        return Diagnosis("PK402", f"Conan could not reach the remote{name}", [
             fix_hint("check the network or proxy, then run the command again"),
             fix_run(["pk", "deps", "--", "--no-remote"], "when every package is in the Conan cache already",
                     rerun=False),

@@ -1,4 +1,5 @@
 #include <cstdio>
+
 #include <qcdx/core.hpp>
 
 int main() {

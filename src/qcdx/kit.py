@@ -20,7 +20,8 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from . import errors, registry, resources
+from . import errors, registry, resources, system
+from .readme import share_docs
 
 USAGE = """\
 usage: pk kit [COMMAND] [ARG...]
@@ -81,7 +82,7 @@ def say(text: str) -> None:
 def short(path) -> str:
     """A path with the home folder as ~."""
     text = str(path)
-    home = str(Path.home())
+    home = os.path.expanduser("~")
     if text == home or text.startswith(home + os.sep):
         text = "~" + text[len(home):]
     return text.replace(os.sep, "/")
@@ -136,7 +137,7 @@ def ask_name(prompt: str) -> str:
 
 def write_lf(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(text)
 
 
@@ -148,7 +149,13 @@ def own() -> str:
 
 def install_own(force: bool = False) -> str:
     source = resources.real_kit_root()
-    return K().store_kit(str(source), own(), {"origin": f"QCDX {own()}", "commit": resources.commit()}, force)
+    try:
+        return K().store_kit(str(source), own(), {"origin": f"QCDX {own()}", "commit": resources.commit()}, force)
+    except (OSError, K().KitError):
+        found = K().find(own())
+        if found and not force:  # another pk installed it at the same moment
+            return found
+        raise
 
 
 def ensure(ref: str) -> str:
@@ -391,7 +398,7 @@ def cmd_install(args: List[str]) -> int:
                 path = extract(path, work / "x")
             elif (path / "CMakePresets.json").is_file() and kits.layout_of(str(path)) is None:
                 raise Fail("PK208", f"{source} is a project", fixes=[f"cd {source} && pk kit save NAME"])
-            extra: Dict[str, object] = {"origin": str(Path(source).resolve())}
+            extra: Dict[str, object] = {"origin": str(system.full_path(Path(source)))}
         else:
             say(f"downloading QCDX {version} from {os.environ.get('PK_KIT_INDEX') or INDEX}")
             path = extract(download(version, work), work / "x")
@@ -583,7 +590,7 @@ def rewrite_cmakelists(root: Path, shared: bool) -> Optional[str]:
     shared kit ('${PK_KIT_DIR}', set by .pk/kit.cmake). Returns the new text,
     or None when it already is that way; raises when it can't tell where."""
     path = root / "CMakeLists.txt"
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8", errors="surrogateescape")
     rel = K().kit_part(str(root))
     in_tree = f'"${{CMAKE_CURRENT_LIST_DIR}}/{rel}"'
     if shared:
@@ -610,7 +617,7 @@ def rewrite_exports(root: Path, shared: bool) -> Optional[str]:
     shared kit ('conan create' builds from them), not otherwise."""
     path = root / "conanfile.py"
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="surrogateescape")
     except OSError:
         return None
     match = re.search(r"^([ \t]*)exports_sources[ \t]*=[ \t]*\(([^)]*)\)", text, re.MULTILINE)
@@ -702,6 +709,15 @@ def git_hint(root: Path) -> None:
         say("review with 'git status', then commit")
 
 
+def rewrite_readme(root: Path, version: str, shared: bool) -> None:
+    """README.md's links to the kit's docs, which a shared kit keeps out of the project."""
+    readme = root / "README.md"
+    text = system.read_text(readme) if readme.is_file() else ""
+    changed = share_docs(text, kit_folder(root).relative_to(root).as_posix(), version, shared)
+    if changed != text:
+        write_lf(readme, changed)
+
+
 def share(root: Path, ref: str = "", decision: str = "", save_as: str = "", assume_yes: bool = False,
           quiet: bool = False) -> int:
     """The project's kit in its tree becomes the shared kit `ref` (default:
@@ -782,6 +798,7 @@ def share(root: Path, ref: str = "", decision: str = "", save_as: str = "", assu
     text = rewrite_cmakelists(root, True)
     if text is not None:
         write_lf(root / "CMakeLists.txt", text)
+    rewrite_readme(root, kits.version_of(kits.body(kit)), True)
     exports = rewrite_exports(root, True)
     if exports is not None:
         write_lf(root / "conanfile.py", exports)
@@ -1149,6 +1166,7 @@ def vendor(root: Path, quiet: bool = False) -> int:
     text = rewrite_cmakelists(root, False)
     if text is not None:
         write_lf(root / "CMakeLists.txt", text)
+    rewrite_readme(root, "", False)
     exports = rewrite_exports(root, False)
     if exports is not None:
         write_lf(root / "conanfile.py", exports)
@@ -1261,5 +1279,4 @@ def main(argv: List[str], project: Optional[Path]) -> int:
         errors.report(error.code, f"pk kit {command}: {error.message}", error.why, error.fixes)
         return 1
     except OSError as error:
-        errors.report("PK210", f"pk kit {command}: {error}")
-        return 1
+        return errors.crashed(error, ["kit", *argv])

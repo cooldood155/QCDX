@@ -29,6 +29,7 @@ because they drift; search for the variable name in the named file.
   - [HostTools.cmake and cross builds](#hosttoolscmake-and-cross-builds)
   - [AppPaths.cmake](#apppathscmake)
   - [The template project](#the-template-project)
+  - [A shared kit](#a-shared-kit-pkkitcmake)
   - [The QCDX package (find_package(QCDX))](#the-qcdx-package-find_packageqcdx)
   - [test_package](#test_package)
   - [Standard CMake variables the kit reacts to](#standard-cmake-variables-the-kit-reacts-to)
@@ -146,7 +147,10 @@ From strongest to weakest, for the kit's cache variables (`<PREFIX>_*`):
    `FORCE`, so it only fills in a value that isn't cached yet
    (`<PREFIX>_BUILD_TESTS`, `BUILD_SHARED_LIBS`).
 6. **The kit's own default** in `option()`/`set(... CACHE ...)`, used only when
-   nothing above set it.
+   nothing above set it. The three that `pk_project_setup`'s arguments set
+   (`_CXX_STANDARD`, `_C_STANDARD`, `_LIBRARY_TYPE`) follow the argument when it
+   changes later (`pk std 20`), as long as the cache only has the earlier
+   default and no `-D` of yours.
 
 Two exceptions are worth knowing:
 
@@ -264,8 +268,9 @@ pk_project_setup(CXX_STANDARD 23 C_STANDARD 23 LIBRARY_TYPE STATIC)
   `<name>_static` and `<name>_shared` targets.
 - **Set by:** `pk --lib`, `verify.py`'s matrix, the `host-tools` preset (`NONE`).
 - **Note:** `LOCKED_STATIC` / `LOCKED_SHARED` / `LOCKED_STATIC_SHARED` on a
-  library ignore this variable. MinnesotaCardboard's `mncb` library is
-  `LOCKED_STATIC`.
+  library ignore this variable, and the configure says so when it asks for
+  another kind. Projects made before QCDX 0.6 have a `LOCKED_STATIC` in
+  `src/CMakeLists.txt`: delete it for `--lib` to decide.
 
 ### `<PREFIX>_CXX_STANDARD` and `<PREFIX>_C_STANDARD`
 
@@ -296,7 +301,7 @@ creator links through the default links (unless `NO_DEFAULT_LINKS`).
 | `<PREFIX>_COVERAGE`         | cache BOOL   | OFF     | `--coverage -g -O0` (GNU-like) or `/Zi /Od` + `/DEBUG` (MSVC). `pk --coverage`. |
 | `<PREFIX>_REPRODUCIBLE`     | cache BOOL   | OFF     | Maps `PROJECT_SOURCE_DIR` to `.` (`-ffile-prefix-map`, `/pathmap`), `-fno-ident`, `/experimental:deterministic`, `/PDBALTPATH:%_PDB%`. |
 | `<PREFIX>_LTO`              | cache BOOL   | OFF     | Checks IPO support, then sets `CMAKE_INTERPROCEDURAL_OPTIMIZATION` TRUE in the top-level scope (so every target below gets it). Stops configure if unsupported. `pk --lto`. |
-| `<PREFIX>_CCACHE`           | cache BOOL   | ON      | Looks for `ccache` or `sccache` and sets `CMAKE_C_COMPILER_LAUNCHER`/`CMAKE_CXX_COMPILER_LAUNCHER` to it, unless you already set a launcher. Turn off with `CCACHE_DISABLE=1` in the environment for one build (ccache's own switch), or `-O CCACHE=OFF` for the tree. |
+| `<PREFIX>_CCACHE`           | cache BOOL   | ON      | Looks for `ccache` or `sccache` and sets `CMAKE_C_COMPILER_LAUNCHER`/`CMAKE_CXX_COMPILER_LAUNCHER` to it, unless you already set a launcher or it can't compile here, which the configure says. Turn off with `CCACHE_DISABLE=1` in the environment for one build (ccache's own switch), or `-O CCACHE=OFF` for the tree. |
 | `<PREFIX>_COMPILER_CACHE`   | cache FILEPATH (`find_program`) | found path | The ccache/sccache found. Preset it to choose a specific program; to stop using one, turn `<PREFIX>_CCACHE` off instead. |
 | `<PREFIX>_REDUCE_SIZE`      | cache BOOL   | ON      | `-ffunction-sections -fdata-sections` + linker `--gc-sections` (GNU-like) or `/Gy /OPT:REF /OPT:ICF` (MSVC). This is where the `-Wl,--gc-sections` in your link line comes from. |
 
@@ -307,14 +312,15 @@ creator links through the default links (unless `NO_DEFAULT_LINKS`).
 Builds one clang-tidy command and one cppcheck command, stores them as kit
 state, and `pk_enable_static_analysis` puts them on every library, app, test
 and tool target as `C_/CXX_CLANG_TIDY` and `C_/CXX_CPPCHECK`. Generated files
-(`app_paths`, `pk_add_generated_source` output) are skipped through `SKIP_LINTING`.
+(`app_paths`, `pk_add_generated_source` output) are skipped through `SKIP_LINTING`
+(CMake 3.27 or newer; an older one lints them too).
 
 | Variable                       | Kind | Default | What it does |
 |--------------------------------|------|---------|--------------|
 | `<PREFIX>_SA_ALL`              | cache BOOL | OFF | Both analysers. `pk analyze`, `--analyze`. The `host-tools` preset sets it OFF. |
 | `<PREFIX>_SA_CLANG_TIDY`       | cache BOOL | OFF | clang-tidy only. |
 | `<PREFIX>_SA_CPPCHECK`         | cache BOOL | OFF | cppcheck only. |
-| `<PREFIX>_SA_OUTPUT`           | cache STRING | `console` | `console`, or `files` to also write per-source reports. See the [launcher problem](#problems-found-while-documenting): `files` with clang-tidy currently fails to configure. |
+| `<PREFIX>_SA_OUTPUT`           | cache STRING | `console` | `console`, or `files` to also write per-source reports. |
 | `<PREFIX>_SA_OUTPUT_DIR`       | cache PATH | `${PROJECT_BINARY_DIR}/analysis` | Report folder for `files` (`clang-tidy/` and `cppcheck/` below it). |
 | `<PREFIX>_SA_MESSAGE_FORMAT`   | cache STRING | `default` | cppcheck `--template=`: `default`, `gcc`, `vs`. |
 | `<PREFIX>_SA_LAUNCHER`         | cache STRING | `<python>;<kit>/scripts/analyser_launcher.py` | The wrapper used in `files` mode. A list, not a path. |
@@ -401,6 +407,7 @@ yours to change.
 | Variable                        | Where                         | What it does |
 |---------------------------------|-------------------------------|--------------|
 | `CMAKE_BUILD_TYPE`              | presets `debug-base` ... `minsizerel-base`; pk `-t` | Required: `pk_require_conan_build_dir` stops without it, accepts any case, and picks the matching Conan output. |
+| `CMAKE_CONFIGURATION_TYPES`     | the same presets, written by `pk generator` for a multi-config generator; pk itself | The one type a Ninja Multi-Config, Visual Studio or Xcode tree builds. The build and test presets have it as `"configuration"`. |
 | `CMAKE_EXPORT_COMPILE_COMMANDS` | preset `base`: ON             | `compile_commands.json`, linked into the source root by `pk_link_compile_commands` for clangd. |
 | `CMAKE_TOOLCHAIN_FILE`          | preset `toolchainFile`        | Conan's `build/<Type>/generators/conan_toolchain.cmake` (cross presets: `build/<os>-<arch>-<type>/...`). Its folder also locates `<project>_intent.cmake` and the Conan output. |
 | `<PREFIX>_BUILD_TYPE`           | top-level `CMakeLists.txt`, `OUT_BUILD_TYPE` of `pk_require_conan_build_dir` | The build type spelled canonically (`Debug`, ...). **Set but never read.** Free for your own use. |
@@ -411,6 +418,21 @@ yours to change.
 `conanfile.py` options `shared` and `fPIC` become `BUILD_SHARED_LIBS` and
 `CMAKE_POSITION_INDEPENDENT_CODE` through Conan's toolchain; `shared` is also
 written to `<project>_intent.cmake` (see `<PREFIX>_TOOLCHAIN_SHARED`).
+
+---
+
+## A shared kit (`.pk/kit.cmake`)
+
+Read before the kit itself is there, in a project on a shared kit
+(`pk new --kit=shared`). The full story: [`KIT.md`](../cmake/projectkit/docs/KIT.md#where-a-shared-kit-comes-from).
+
+| Variable          | Kind | What it does |
+|-------------------|------|--------------|
+| `PK_KIT`          | `-D` | A folder with a kit, used as it is. |
+| `PK_KITS`, `PK_HOME` | environment | Where installed kits are (`$PK_KITS`, else `$PK_HOME/kits`, else `~/.pk/kits`). |
+| `PK_KIT_DOWNLOAD` | `-D`, else environment; ON | OFF stops CMake from downloading a release's kit that isn't installed. |
+| `PK_KIT_URL`      | `-D`, else environment | Where to download it from instead of GitHub: a folder with `v<version>.tar.gz` in it, or an archive. |
+| `PK_KIT_DIR`      | normal, output | The kit's folder, put on `CMAKE_MODULE_PATH` by the top-level `CMakeLists.txt`. |
 
 ---
 
@@ -510,7 +532,10 @@ internals that may change between releases.
 | `<project>_has_c_<flag>` | cache INTERNAL (`check_cxx_compiler_flag`) | `pk_try_compile_option` | One per probed compile flag, for example `mncb_has_c__fstack_protector_strong`. Cached, so each flag is tested once per tree. |
 | `<project>_has_l_<flag>` | cache INTERNAL (`check_linker_flag`) | `pk_try_link_option` | Same for link flags, for example `mncb_has_l_LINKER__z_relro` (fails on MinGW). |
 | `<PREFIX>_HAS_SANITIZE_<list>` | cache INTERNAL | `pk_add_options_target` | Whether the toolchain can build and link with the requested sanitizers. |
+| `<PREFIX>_HAS_COVERAGE` | cache INTERNAL | `pk_add_options_target` | Whether the toolchain can build and link with `--coverage`. |
 | `<PREFIX>_HAS_LIBFUZZER` | cache INTERNAL | `pk_setup_tooling` | Whether a libFuzzer program links. |
+| `PK_COMPILER_CACHE_CHECKED`, `PK_COMPILER_CACHE_WORKS` | cache INTERNAL | `pk_compiler_cache_works` | The cache and compiler tried, and whether that cache can compile here. |
+| `<PREFIX>_CXX_STANDARD_DEFAULT`, `<PREFIX>_C_STANDARD_DEFAULT`, `<PREFIX>_LIBRARY_TYPE_DEFAULT` | cache INTERNAL | `pk_cached_setting` | What `pk_project_setup` asked for last time, to tell an earlier default from a `-D` of yours. |
 | `<PREFIX>_LIBRARY_TYPE_FOLLOWS_BUILD_SHARED_LIBS` | normal (top-level scope) | `pk_project_setup` | TRUE when `<PREFIX>_LIBRARY_TYPE` was empty and derived from `BUILD_SHARED_LIBS`. `pk_check_shared_intent` only checks the Conan intent in that case. |
 | `<PREFIX>_TOOLCHAIN_SHARED` | normal | `include()` of `<generators>/<project>_intent.cmake`, written by `conanfile.py` `generate()` | Conan's `shared` option (`ON`/`OFF`) at the last `conan install`. `pk_check_shared_intent` stops configure when it differs from the cached `BUILD_SHARED_LIBS`, because CMake never overwrites a cached `BUILD_SHARED_LIBS` and the tree would link the wrong binaries. |
 
@@ -786,18 +811,10 @@ for the macros) variables listed above.
 
 ## Problems found while documenting
 
-1. **`<PREFIX>_SA_OUTPUT=files` with clang-tidy fails to configure.**
-   `<PREFIX>_SA_LAUNCHER` is a two-item list (`<python>;<launcher.py>`), but
-   `pk_setup_static_analysis` checks it with `EXISTS` as if it were one path,
-   which is always false, and then would prepend `sh` to it. Reproduced:
-   `-D<PREFIX>_SA_CLANG_TIDY=ON -D<PREFIX>_SA_OUTPUT=files` stops with
-   "the launcher script is missing". It looks like a leftover from the bash
-   launcher; checking only the second item and dropping the `sh` prefix would
-   fix it. cppcheck's `files` mode doesn't use the launcher and is unaffected.
-2. **`<PREFIX>_FUZZ_SECONDS` is never read**, and nothing creates fuzz targets
+1. **`<PREFIX>_FUZZ_SECONDS` is never read**, and nothing creates fuzz targets
    or links `<project>::fuzzing`. The state `PK_<project>_TOOLING_LABELS` is
    also written and never read.
-3. **`PK_PACKAGE_DEPENDENCIES`** is set for `PackageConfig.cmake.in` but the
+2. **`PK_PACKAGE_DEPENDENCIES`** is set for `PackageConfig.cmake.in` but the
    template doesn't use it.
 4. **`<PREFIX>_BUILD_TYPE`** (the template's `OUT_BUILD_TYPE`) is set and never
    read, and `CONAN_BUILD_DIR` is cached but never read by the kit.

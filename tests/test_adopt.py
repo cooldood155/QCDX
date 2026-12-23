@@ -153,6 +153,9 @@ def test_eject_a_new_project(pk, tmp_path):
     assert '"${CMAKE_CURRENT_LIST_DIR}/cmake/modules"' in cmake and "projectkit" not in cmake
     readme = (root / "README.md").read_text()
     assert "## Building" in readme and "conan install . -pr:a profiles/native" in readme
+    assert not [word for word in ("pk build", "pk dep", "pk sync", "projectkit", "release.conf", "## Build\n")
+                if word in readme]
+    assert "| `cmake/modules/` |" in readme and "Created with [QCDX]" in readme
     code, out = pk("build", cwd=root)
     assert code == 2 and "needs a project" in out  # pk is gone
 
@@ -228,3 +231,19 @@ def test_adopt_vcpkg_and_eject(pk, tmp_path):
     assert snapshot(root) == before
     code, out = pk("adopt", "--yes", "--deps=npm", cwd=root)
     assert code != 0 and "--deps is system, conan, vcpkg" in out, out
+
+
+# pk run without a name: the program an adopted project's build makes, wherever it puts it
+@requires_cmake
+@pytest.mark.slow
+def test_run_the_only_executable(pk, tmp_path):
+    root = plain_project(tmp_path)
+    assert pk("adopt", "--yes", "--kit=shared", cwd=root)[0] == 0
+    code, out = pk("run", cwd=root)
+    assert code == 0 and "plain ok" in out, out
+    with open(root / "CMakeLists.txt", "a") as file:
+        file.write("add_executable(second src/main.cpp)\n")
+    code, out = pk("run", cwd=root)
+    assert code == 2 and "PK107" in out and "several executables: plain second" in out, out
+    code, out = pk("run", "second", cwd=root)
+    assert code == 0 and "plain ok" in out, out

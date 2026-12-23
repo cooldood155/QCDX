@@ -180,6 +180,13 @@ function(pk_create_test)
       "pk_create_test (func): unrecognized arguments for '${ARG_NAME}': "
       "${ARG_UNPARSED_ARGUMENTS}")
   endif()
+  # Without a FRAMEWORK: the one the project's first test named, else Catch2
+  get_property(project_framework GLOBAL PROPERTY ${prefix}_TEST_FRAMEWORK)
+  if(NOT ARG_FRAMEWORK)
+    set(ARG_FRAMEWORK "${project_framework}")
+  elseif(NOT project_framework)
+    set_property(GLOBAL PROPERTY ${prefix}_TEST_FRAMEWORK "${ARG_FRAMEWORK}")
+  endif()
   if(NOT ARG_FRAMEWORK)
     set(ARG_FRAMEWORK catch2)
   endif()

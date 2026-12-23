@@ -1,5 +1,7 @@
 import re
 
+import pytest
+
 
 def config_file(tmp_path):
     return tmp_path / "pk-home" / "config"
@@ -70,3 +72,31 @@ def test_config_inside_a_project(pk, tmp_path):
     assert pk("new", "rocket", "--no-git")[0] == 0
     code, out = pk("config", "path", cwd=tmp_path / "rocket")
     assert code == 0 and out.strip().endswith("config"), out
+
+
+# A value nothing can use is refused where it is typed, not blamed on a flag by a later pk new
+@pytest.mark.parametrize("key, value, good", [
+    ("new.tree", "nosuch", "minimal"), ("new.kit", "nosuch", "shared"), ("new.omit", "tools,nosuch", "tools,.clangd"),
+    ("new.generator", "nosuch", "make"), ("new.ide", "vscode,nosuch", "vscode,vs")])
+def test_config_checks_the_value(pk, tmp_path, key, value, good):
+    code, out = pk("config", "set", key, value)
+    assert code == 2 and "PK906" in out and value in out, out
+    code, out = pk("config", "set", key, good)
+    assert code == 0 and f"{key}={good}" in out, out
+    text = config_file(tmp_path).read_text(encoding="utf-8")
+    config_file(tmp_path).write_text(text.replace(good, value), encoding="utf-8")
+    code, out = pk("new", "rocket", "--no-git")
+    assert code == 0 and f"warning: {config_file(tmp_path)}: {key}" in out and "ignored" in out, out
+
+
+# A tree file is kept with its whole path, a compiler that isn't here is said to be missing
+def test_config_values_of_this_machine(pk, tmp_path):
+    (tmp_path / "mine.conf").write_text("tools = helpers\n")
+    code, out = pk("config", "set", "new.tree", "mine.conf")
+    assert code == 0 and f"new.tree={tmp_path / 'mine.conf'}" in out, out
+    code, out = pk("config", "set", "build.toolchain", "nosuch-cc")
+    assert code == 0 and "note: no C compiler 'nosuch-cc'" in out and "pk config unset build.toolchain" in out, out
+    code, out = pk("config", "set", "new.kit", "0.4.9")
+    assert code == 0, out
+    code, out = pk("new", "rocket", "--no-git")
+    assert code == 1 and "new.kit: kit '0.4.9' is not installed" in out and "--kit" not in out, out

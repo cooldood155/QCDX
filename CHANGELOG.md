@@ -33,7 +33,76 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+In short:
+
+- pk runs in more places: CMake from 3.25 on, every common shell, MSVC and
+  clang-cl without a Developer Prompt, Alpine, FreeBSD, and the hundreds of odd
+  setups `dev/stress.py` tries.
+- Packages can come from vcpkg, CPM, xrepo, conda and Spack too, also from
+  several of them in one project.
+- Cross builds for musl, WebAssembly, Android and iOS, and installers for
+  releases.
+- `pk ide`, `pk new --vcs=none`, folders of your own in a tree, and an error
+  code with a fix for far more of what can go wrong.
+- Projects build without pk: the presets build the right type with every
+  generator, and CMake downloads a shared kit it doesn't find.
+
+Moving a project over from 0.5.0: upgrade QCDX and run `pk sync` in it, which
+updates the kit and the scripts. The rest is the project's own. Change it when
+you want what it gives you (`pk new NAME ../new` makes a fresh project to copy
+from):
+
+| Change | Gives you |
+| :-- | :-- |
+| `cmake_minimum_required(VERSION 3.25...3.30)`, and minor 25 in `CMakePresets.json` | CMake 3.25 to 3.29 |
+| a new project's `profiles/native` | MSVC, clang-cl, icx, FreeBSD, Alpine |
+| the end of `_pk_deps()` in `conanfile.py` | packages from several managers (pk warns when it matters) |
+| the new profiles, `cmake/toolchains/` files and presets | the new cross targets |
+| no `LOCKED_STATIC` in `src/CMakeLists.txt` | `pk build --lib=shared` |
+| `pk generator NAME` once more | plain CMake and `pk verify` with Visual Studio, Xcode or Ninja Multi-Config |
+
+A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
+
 ### Added
+
+- CMake downloads a release's kit by itself, for a project on a shared kit that
+  isn't on the machine: `cmake --preset native-debug` works where pk never was.
+  `PK_KIT_URL` names a mirror and `PK_KIT_DOWNLOAD=OFF` turns it off.
+- A new project's `README.md` has the commands that build it without pk, and the
+  docs say which files pk writes and what happens to your edits in them
+  (`PK.md`), and what to set behind a proxy, with a mirror or offline
+  (`PK_DEP.md`).
+- `pk shell-init` for zsh, fish, nushell and plain `sh` (dash, ksh, mksh,
+  BusyBox), next to bash and PowerShell. Without a name it takes the shell it
+  is started from, and `--install` saves the script in `~/.pk/shell` and adds
+  the one line that loads it to the shell's own file. The `pk` it defines runs
+  the installed pk when there is one and a project's `scripts/pk.py` when there
+  isn't, so it is completion for both. It works outside a project too.
+- CMake 3.25 is enough for a new project (it was 3.30), and an older `cmake` or
+  `conan` in front of one that is new enough is passed over, so Ubuntu 22.04's
+  own CMake can stay installed. With only an old one pk says so before it runs
+  anything (PK502), and `pk fix` installs CMake, Ninja or Conan the way this
+  Python allows it: pip, pipx or uv.
+- `dev/stress.py` stress-tests pk on the machine it runs on: more than 500 cases
+  of real projects in odd folders, with odd names, environments, homes, shells,
+  Pythons, compilers and broken files, held to a few rules (no traceback, no
+  hang, an error code and a fix for every failure). A `stress` workflow runs it
+  on every runner and in seven distributions, once a week and by hand
+  ([`docs/STRESS.md`](docs/STRESS.md)).
+- Install hints for Gentoo, Void, NixOS, Solus, Termux, OpenBSD, NetBSD,
+  DragonFly, MacPorts, winget, Scoop and Chocolatey, with each one's own package
+  names, and none that don't exist (Debian has no `conan` package).
+- Error codes for what used to be a traceback or a tool's own message: a deleted
+  current folder (PK213), a folder CMake can't build in (PK214), a file the
+  system refuses (PK215), a `deps.json` that isn't JSON (PK414), a failed check
+  of `pk stage` (PK702) and a bug in pk itself (PK999, with a log to attach).
+- And for a machine that is in the way: a compiler that got no more memory
+  (PK607, `pk fix` builds with half the jobs), a full disk or a drive nothing may
+  run from (PK215), a program that still runs, which Windows doesn't replace
+  (PK608), and one Smart App Control or a virus scanner blocks (PK216).
+- `pk run` says when the program crashed, as a shell would (`segmentation fault`,
+  or on Windows which DLL is missing: PK703), how to find the line, and ends with
+  the same exit code as the shell: it said nothing before.
 
 - `pk ide add vscode|vs` (and `pk new --ide=vscode,vs`) writes the files an IDE
   needs to build the project with pk and debug each application: VS Code's
@@ -69,7 +138,9 @@ and/or fixes that directly impact users and is not logged in this document.
   `--entry KEY=VALUE` writes its entry for its manager, and `pk dep ls` shows
   where each package comes from.
 - `pk dep switch` without a manager gives the presets the toolchain
-  `deps.json` needs and writes `vcpkg.json`, after a hand edit.
+  `deps.json` needs and writes `vcpkg.json`, after a hand edit. An edit in
+  `vcpkg.json` itself (`vcpkg add port zlib`) is never written over: pk stops,
+  names what only that file has, and says how to keep it (PK413).
 - A CI job builds a project with fmt from each of vcpkg, cpm, conda, xrepo and
   Spack (`tests/test_managers_real.py`, `QCDX_REAL_MANAGERS`).
 - MSVC, clang-cl and Intel's icx: `--toolchain=msvc` (or `cl`), `clang-cl`,
@@ -100,6 +171,62 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ### Changed
 
+- A build tree keeps the options given to it when it has to be made again: by
+  `pk rebuild`, another compiler or generator, or because the project moved.
+  `--reset` forgets them, as before.
+- `pk new` refuses more names that can't work: those of the C library (`time`,
+  `random`, `index`), `main`, CMake's own words (`off`, `debug`, `general`), the
+  kit's targets (`options`, `warnings`), `windows.h`'s macros (`small`, `near`)
+  and folders `.gitignore` leaves out (`build`, `release`). `pk adopt` calls a
+  project with such a name (`project(time)`) `time_project`; `--name=NAME` picks
+  another.
+- `pk new --force` keeps a file of yours that is in the project's way as
+  `NAME.old`; it was replaced without a word. The questions of `pk new` check
+  the folder with the name, not after the last one.
+- A new project's `README.md` says what the project has: its test framework,
+  package manager and parts (`--tests`, `--deps`, `--omit`), and with
+  `--kit=shared` its links lead to the docs on GitHub. After `pk eject` nothing
+  in it is about pk any more.
+- A new project's library isn't locked to static any more. `pk build --lib=shared`
+  or `--lib=both` decides, and `-DBUILD_SHARED_LIBS=ON` with plain CMake. An older
+  project has a `LOCKED_STATIC` in `src/CMakeLists.txt` to delete for that.
+- A Windows whose only compiler is an installed Visual Studio builds with it
+  without `--toolchain=msvc`.
+- The first build makes Conan's default profile when there is none. A missing
+  Conan is PK300 with the command that installs it, not a failed install.
+- `pk verify`, `pk package` and `pk release` work in a project without a package
+  on Conan.
+- `pk std` and `pk doctor` read an adopted project's own
+  `set(CMAKE_CXX_STANDARD ...)`, and `pk std 20` changes that line: they showed
+  and changed settings such a project doesn't use. `pk run` there runs the only
+  program without its name.
+- `pk config set` refuses a tree, kit, part, generator or IDE there is none of;
+  `pk new` stopped on it later and blamed a flag nobody typed.
+- `pk_create_test()` without a `FRAMEWORK` takes the one of the project's first
+  test. It took Catch2, which a GoogleTest project doesn't have.
+- `pk list` and `pk verify` call a cross target ready when all of its toolchain is
+  here: the C++ compiler too, Android's NDK, iOS's SDK.
+- `pk verify` says that it removes `build/` and `stage/` first.
+- `pk rename` refuses to rename away from a word only when the project's own
+  files can have it with another meaning. `server` or `engine` aren't such
+  words any more, `client` and `author` are. A project's own `scripts/pk.py`,
+  without an installed pk, still refuses them.
+- `pk stage` builds its consumer with the tree's own compiler, generator and
+  sanitizers.
+- `pk test` ends with exit code 1 when a test failed, like every other step; it
+  passed on ctest's own 8.
+- `--prefix`, `sync --from`, `--toolchain` and `pk new`'s folder and `--tree`
+  take a path as the shell means it: `~/apps`, or relative to the folder pk is
+  started in.
+- A second pk in the same build tree waits for the first, so an IDE's build task
+  and a test run in a terminal no longer write the same files.
+- `--lib=shared` on a library that is `LOCKED_STATIC` says that it changes
+  nothing.
+- `pk tree NAME` draws that tree inside a project too, and `pk tree reset` finds
+  the minimal tree again without git.
+- `pk dep`, `pk tree`, `pk rename` and `pk ide` report every wrong argument and
+  every problem like the rest of pk, with a code and a fix.
+
 - Spack no longer builds CMake, Ninja and GNU make before a project's first
   package: pk puts the ones it uses into `build/spack/spack.yaml` as externals.
 - Every `pk dep` command works on every manager, not only Conan: `lock` and
@@ -126,6 +253,129 @@ and/or fixes that directly impact users and is not logged in this document.
   Python PyPI has no CMake or Ninja for.
 
 ### Fixed
+
+- With Ninja Multi-Config, Visual Studio or Xcode as the project's generator,
+  `cmake --build --preset native-release` built Debug, `ctest --preset` failed
+  and so did `pk verify`. `pk generator` writes the build type into the
+  presets now; in an older project, run it once more.
+- Without a network, or behind a proxy that isn't set, a package from fetch or
+  cpm was blamed on `deps.json` (PK500). It is PK402 now, with the name of the
+  server, and it says when a proxy's own certificate is what is in the way.
+- `pk std` threw away what you had added to `profiles/standards`.
+- On Windows `pk sync` could fail at its commit now and then: newer versions of
+  git pack a repository in the background after a fetch or a commit, and the
+  next command ran into it. pk's own no longer start that.
+- `pk format --check` found fault with a new project whose name comes before
+  `cstdio` in the alphabet (`api`) or is long, and with every file where
+  clang-format can't read `.clang-format`: Ubuntu 22.04's and Debian 12's
+  clang-format 14 is too old for it. pk takes a newer `clang-format-NN` that is
+  there too, or says what to install.
+- A project whose files are dated in the future (a zip made in another time zone,
+  a clock that was ahead) never finished building: Ninja ran CMake 100 times and
+  gave up. pk dates them now. A build tree of the future is made again: what was
+  changed after it wasn't built.
+- On Windows a project on a network drive or one of `subst` was built in what is
+  behind the drive, where cmd can't work (`\\server\share`) or which is too long.
+  It is built by its letter now, and a network folder without one says how to
+  give it one (PK214).
+- `pk clean`, `rebuild` and `full-clean` said "removed" and ended with 0 when a
+  file couldn't be deleted. That is an error now, which says who has the file:
+  a program that runs, or root after `sudo pk`, with the `chown` to undo it.
+- `pk shell-init`'s PowerShell function: `pk run -- --help` printed pk's help,
+  because PowerShell keeps a `--` to itself, `-DSIZE=1.5` lost what is behind the
+  dot, input piped into `pk run` didn't arrive, and on Linux and macOS `pk` outside
+  a project never ended. An alias named `pk` or zsh's `ksh_arrays` broke the
+  other shells' function.
+- `pk std` had no effect on a build tree that was configured before, in a
+  project without Conan: CMake's cache kept the first standard and the compiler
+  went on getting it. It reaches every tree now, and so does a changed
+  `LIBRARY_TYPE` in `pk_project_setup()`.
+- A first configure that failed left what it failed on in CMake's cache, so it
+  failed again after the cause was gone (a wrong `CMAKE_TOOLCHAIN_FILE`, a
+  library installed since).
+- A project that was moved or copied after a build failed, or built the
+  original's sources, until `--reset`; so did one whose CMake, Ninja or compiler
+  was gone after an upgrade, and a tree whose files a crash left half written.
+  pk makes the tree again and says why.
+- Folders with `[`, `?` or `*` in their path (no sources were found), with a
+  space (`pk stage`'s pkg-config check) or a `:` in it, and on Windows with a `%`
+  or with letters its code page doesn't have (`pk stage`'s consumer didn't link).
+- A library the linker can't find (`cannot find -lssl`, `LNK1104`) was reported
+  with the linker's line alone (PK604). It is PK601 now, with what to do, and so
+  is a function or `main()` defined twice, with both files; lld's and mold's
+  undefined symbols, musl's messages and samurai's (Alpine's ninja) are read too.
+- A mistake in a `CMakeLists.txt` (a missing `)`, an unknown command, merge
+  conflict markers) came with `pk configure --reset` as its fix. It names the file
+  and the line to correct.
+- `pk fix` could act on an older error: many commands didn't record theirs. Every
+  one does now. A mistyped word is only corrected to one that is close (`pk build
+  --release` offered `--reset`, and is `pk build release` now).
+- `pk test -R nosuch` ended with 0 without running a test (PK701 now), and
+  `pk clean` of a tree that isn't there said "removed". A test that hangs is the
+  one on the status line and the one Ctrl-C names.
+- `pk stage` and `pk verify` failed where libraries go to `lib64/` (Fedora, RHEL,
+  openSUSE) in a project without Conan, with a temporary folder nothing runs
+  from, on Windows with a shared library (its DLL wasn't found), and for a
+  project called like one of CMake's own modules (`threads`).
+  When the library no longer has what the sample program uses, they name that
+  program: `scripts/helpers/verify/consumer.cpp`.
+- With CMake 3.25 to 3.27 the fetch manager built all of a package, and
+  `pk install` installed it with the project. CMake before 3.29 listed the
+  preset's variables in every configure.
+- `-O CXX_STANDARD=23` in a new tree of a C++17 project without Conan built C++17.
+- On Windows: a drive whose clock is ahead (a NAS) left edits unbuilt, `.EXE` in
+  `PATHEXT` made CMake throw its cache away with every `--toolchain`, a tool Scoop
+  had updated counted as the old one, what pip installs for the Microsoft Store's
+  Python wasn't found, and Git Bash got MSYS2's `pacman` commands.
+- `pk shell-init --install` reaches the shells it missed: login shells on macOS
+  and Git Bash (`~/.bash_profile`), macOS' ksh, both PowerShells side by side, and
+  a PowerShell 5.1 whose user has an accent in the name. Where pk is installed
+  PowerShell runs it directly, without a function in between.
+- A new project made by a QCDX that is read-only itself (Nix, a cluster's module)
+  had read-only files. A dead `python3.12` of pyenv's in `PATH` stopped an old
+  Python's `scripts/pk.py`.
+- `pk new x | head` and the like ended with an error of Python's when nobody read
+  the rest.
+- Install hints that named packages which don't exist or need a repository first
+  on RHEL (CRB, EPEL), the BSDs, NixOS and MSYS2.
+- A compiler that can't build an empty program (Apple's after a macOS update, a
+  flag in `LDFLAGS`, a gcc without the C library's files) was reported with
+  CMake's whole output in one paragraph. PK501 now has the compiler's own words
+  and what usually causes them; it also says when `CC` alone gives C and C++ two
+  compilers that don't go together on Windows.
+- Settings saved as UTF-16 (PowerShell 5.1's `>`), with a byte order mark
+  (Notepad) or in the system's code page: `~/.pk/config`, tree drawings,
+  `deps.json`, `.pk/*.conf` and the profiles are read, and saved as UTF-8 where
+  CMake and Conan read them too.
+- Empty, broken or half-written files of pk's own (its registry, caches, logs,
+  `build/pk-*.json`) stopped commands with a traceback. The registry survives
+  many pk's at once, and a broken one is kept as `projects.json.broken`.
+- No home folder, or one that can't be written (`docker run --user`), stopped
+  pk, Conan and ccache. A compiler cache that can't compile fails no build.
+- `pk new` from a git hook committed into the hook's repository. A repository
+  another user owns (a container's volume) counted as no version control at
+  all; pk builds in it and says how to trust it.
+- GCC's messages in another language weren't recognized, so an error in a German
+  shell had no explanation.
+- A compiler too old for the project's standard, or for the C++ library it finds
+  (Clang 14 next to GCC 14), stopped with CMake's words or 700 lines of
+  templates: PK401 says so and `pk fix` sets a standard that works. A missing
+  runtime library for `--coverage` or `--sanitize` is named, with its package, and
+  so are the Windows SDK that LLVM's clang needs on a Windows without Visual
+  Studio, and the linker plugin of `--lto`.
+- A damaged `.pk/tree.conf` in a minimal tree made pk say that there is no
+  project, and a deleted kit ended in a traceback.
+- Two pk's installing the same shared kit at once: one of them failed, or
+  replaced the kit another project was just building with.
+- Ctrl-D stops `pk new`'s questions (it answered each with its default), and a
+  double quote in the description no longer throws all the answers away.
+- pk works with stdin, stdout or stderr closed (cron, daemons).
+- `scripts/pk.py` on Python 3.8 and older ended in a syntax error or traceback;
+  it runs in a newer Python that is there too, or says what it needs.
+- `pk new` that fails leaves no half-made project behind.
+- `pk sync` in a project whose QCDX commit isn't in QCDX's history (a kit from an
+  unpushed one) ran git three times for each commit and path to find the nearest
+  one, which took minutes on Windows. It takes seconds.
 
 - A build from PowerShell or cmd (outside MSYS2, no `--toolchain`) failed with
   `Invalid setting '23' is not a valid 'settings.compiler.cstd' value` where

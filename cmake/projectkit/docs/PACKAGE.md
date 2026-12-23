@@ -5,10 +5,10 @@ publish. The recipe is the single source of truth. Name and version come from
 `conan inspect`, so nothing in the script is tied to a project.
 
 ```text
-cmake/projectkit/scripts/package.py       entry point, kit side
-cmake/projectkit/test_package/            generic test package
-scripts/package.py                        wrapper, project side
-scripts/helpers/package/package.conf      project settings
+scripts/package.py                          the command (or 'pk package')
+scripts/helpers/package/package.conf        the project's settings
+cmake/projectkit/scripts/pklib/package.py   the kit's side of it
+cmake/projectkit/test_package/              generic test package
 ```
 
 ## 1. CRUD, in Conan terms

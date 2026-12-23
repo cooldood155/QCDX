@@ -15,6 +15,18 @@ function(pk_main_language OUT_VAR)
   endif()
 endfunction()
 
+# How a language's compiler takes its options, GNU or MSVC. CMake before 3.26
+# only says so for the compilers that can be either (Clang, IntelLLVM).
+function(pk_frontend_variant LANG OUT_VAR)
+  set(variant "${CMAKE_${LANG}_COMPILER_FRONTEND_VARIANT}")
+  if(variant STREQUAL "" AND CMAKE_${LANG}_COMPILER_ID STREQUAL "MSVC")
+    set(variant MSVC)
+  elseif(variant STREQUAL "" AND CMAKE_${LANG}_COMPILER_ID)
+    set(variant GNU)
+  endif()
+  set(${OUT_VAR} "${variant}" PARENT_SCOPE)
+endfunction()
+
 function(pk_register_targets KIND)
   cmake_parse_arguments(ARG "" "" "TARGETS" ${ARGN})
 
@@ -95,6 +107,30 @@ function(pk_link_targets)
   endforeach()
 endfunction()
 
+# A setting of pk_project_setup() as a cache variable. CMake keeps the first
+# value for good, so a tree would never notice that CMakeLists.txt says
+# something else now ('pk std 20'): as long as the cached value is only the
+# earlier default (EARLIER in a tree of an older kit), it follows the new one.
+# A value of your own (-D) stays.
+function(pk_cached_setting NAME DEFAULT EARLIER HELP)
+  set(before "${EARLIER}")
+  set(given FALSE)
+  if(DEFINED CACHE{${NAME}_DEFAULT})
+    set(before "$CACHE{${NAME}_DEFAULT}")
+  elseif(DEFINED CACHE{${NAME}})
+    get_property(help CACHE ${NAME} PROPERTY HELPSTRING)
+    if(help MATCHES "specified on the command line")
+      set(given TRUE)  # a -D of this first configure, not an older kit's default
+    endif()
+  endif()
+  if(NOT given AND DEFINED CACHE{${NAME}} AND "$CACHE{${NAME}}" STREQUAL "${before}")
+    set(${NAME} "${DEFAULT}" CACHE STRING "${HELP}" FORCE)
+  else()
+    set(${NAME} "${DEFAULT}" CACHE STRING "${HELP}")
+  endif()
+  set(${NAME}_DEFAULT "${DEFAULT}" CACHE INTERNAL "")
+endfunction()
+
 macro(pk_project_setup)
   set(_pk_one_value_args CXX_STANDARD C_STANDARD LIBRARY_TYPE)
   cmake_parse_arguments(_PK "" "${_pk_one_value_args}" "" ${ARGN})
@@ -129,7 +165,7 @@ macro(pk_project_setup)
   option(${PK_PREFIX}_WERROR "Treat warnings as errors" OFF)
 
   set(_pk_library_types STATIC SHARED "STATIC+SHARED" NONE)
-  set(${PK_PREFIX}_LIBRARY_TYPE "${_PK_LIBRARY_TYPE}" CACHE STRING
+  pk_cached_setting(${PK_PREFIX}_LIBRARY_TYPE "${_PK_LIBRARY_TYPE}" ""
     "STATIC, SHARED, STATIC+SHARED or NONE; empty follows BUILD_SHARED_LIBS")
   set_property(CACHE ${PK_PREFIX}_LIBRARY_TYPE
     PROPERTY STRINGS "" ${_pk_library_types})
@@ -156,10 +192,10 @@ macro(pk_project_setup)
     set(_PK_C_STANDARD 23)
   endif()
 
-  set(${PK_PREFIX}_CXX_STANDARD "${_PK_CXX_STANDARD}" CACHE STRING
+  pk_cached_setting(${PK_PREFIX}_CXX_STANDARD "${_PK_CXX_STANDARD}" 23
     "C++ standard the project requires")
   set_property(CACHE ${PK_PREFIX}_CXX_STANDARD PROPERTY STRINGS 17 20 23 26)
-  set(${PK_PREFIX}_C_STANDARD "${_PK_C_STANDARD}" CACHE STRING
+  pk_cached_setting(${PK_PREFIX}_C_STANDARD "${_PK_C_STANDARD}" 23
     "C standard the project requires")
   set_property(CACHE ${PK_PREFIX}_C_STANDARD PROPERTY STRINGS 99 11 17 23)
 

@@ -44,6 +44,14 @@ def kit_problems():  # -> module pklib.problems, or None
     return _loaded or None
 
 
+def kit_module(name: str):  # -> module pklib.<name>, or None
+    if kit_problems() is None:
+        return None
+    import importlib
+
+    return importlib.import_module(f"pklib.{name}")
+
+
 def report(code: str, message: str, why: str = "", fixes: Sequence[str] = (), details: Sequence[str] = ()) -> None:
     """Prints an error; `fixes` are what to do, one line each. Outside a
     project nothing is recorded, so there is no 'pk fix' here."""
@@ -64,6 +72,24 @@ def report(code: str, message: str, why: str = "", fixes: Sequence[str] = (), de
                                      docs=docs))
 
 
+def begin(project, argv: Sequence[str]) -> None:
+    """What fails from here on is the project's last error, for its 'pk fix'."""
+    problems = kit_problems()
+    if problems is not None:
+        problems.begin(str(project), argv)
+
+
+def crashed(error: BaseException, argv: Sequence[str]) -> int:
+    """An exception nothing handled: the system refused a file (a full disk, a
+    folder that can't be written), or a bug in pk. See the kit's problems.py."""
+    problems = kit_problems()
+    if problems is None:
+        report("PK999", f"pk itself failed: {type(error).__name__}: {error}",
+               fixes=["report it: https://github.com/cooldood155/QCDX/issues"])
+        return 1
+    return problems.crashed(error, argv, None, "pk")
+
+
 def explain(argv: List[str]) -> int:
     _ensure_utf8()
     problems = kit_problems()
@@ -74,7 +100,11 @@ def explain(argv: List[str]) -> int:
 
 
 def closest(word: str, choices: Sequence[str]) -> str:
+    """The choice `word` most likely meant (a typo), or ""."""
     import difflib
 
-    found = difflib.get_close_matches(word, list(choices), n=1, cutoff=0.6)
-    return found[0] if found else ""
+    names = {choice.lstrip("-"): choice for choice in reversed(choices)}
+    word = word.lstrip("-")
+    # rnu is run, and remove isn't rename
+    found = difflib.get_close_matches(word, list(names), n=1, cutoff=0.6 if len(word) < 5 else 0.7)
+    return names[found[0]] if found else ""

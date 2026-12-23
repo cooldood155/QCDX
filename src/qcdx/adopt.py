@@ -16,13 +16,13 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from . import errors, kit, new, registry, resources
+from . import errors, kit, new, registry, resources, system
+from .readme import ejected
 
 ADOPT_USAGE = """\
 usage: pk adopt [DIR] [flag...]
@@ -38,6 +38,7 @@ functions (pk_create_library, ...) in new code.
 
   --name=NAME       QCDX's name for it: the prefix of its cache variables
                     (NAME_BUILD_TESTS) and presets; default project()'s, lower case
+                    (time_project for project(time), which pk can't use)
   --deps=MANAGER    system (default: CMake finds what the system has, as it does
                     now), conan, vcpkg, fetch, cpm, xrepo, conda or spack; 'pk
                     dep switch' changes it later
@@ -82,21 +83,22 @@ ARTIFACTS = ("build", "stage", "_install", "compile_commands.json", "CMakeUserPr
 
 
 def read_exact(path: Path) -> str:
-    """A text file as it is on disk: its line endings untouched."""
-    with open(path, encoding="utf-8", newline="") as file:
+    """A text file as it is on disk: its line endings untouched, and the bytes
+    that are not UTF-8 (an old file in Windows' code page) too."""
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as file:
         return file.read()
 
 
 def write_exact(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
         file.write(text)
 
 
 def digest(text: str) -> str:
     import hashlib
 
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def newline_of(text: str) -> str:
@@ -105,7 +107,7 @@ def newline_of(text: str) -> str:
 
 def lf(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(text)
 
 
@@ -168,7 +170,7 @@ def has_tests(root: Path) -> bool:
 
 def git_dirty(root: Path) -> bool:
     try:
-        result = subprocess.run(["git", "status", "--porcelain"], cwd=str(root), capture_output=True, text=True)
+        result = system.git(["status", "--porcelain"], root)
     except OSError:
         return False
     return result.returncode == 0 and bool(result.stdout.strip())
@@ -187,7 +189,7 @@ def ask(prompt: str, yes: bool) -> bool:
 
 def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, ci: bool, cmake: bool,
           dry_run: bool, yes: bool) -> int:
-    root = directory.resolve()
+    root = system.full_path(directory)
     lists = root / "CMakeLists.txt"
     if not lists.is_file():
         raise kit.Fail("PK908", f"no CMakeLists.txt in {root}", "pk adopt works on a CMake project",
@@ -201,8 +203,11 @@ def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, 
         raise kit.Fail("PK908", "the project has a CMakePresets.json", "pk builds through presets of its own, "
                        "in CMakePresets.json", [fix])
     text = read_exact(lists)
-    name = name or qcdx_name(text)
     names = new.kit_names()
+    if not name:
+        name = qcdx_name(text)
+        if name and names.problem(name):  # project(time): fine there, but pk's own files can't be called that
+            name = f"{name}_project"
     if not name:
         raise kit.Fail("PK908", "no project() name in CMakeLists.txt to take the name from", fixes=["--name=NAME"])
     if names.problem(name):
@@ -436,8 +441,7 @@ def classic_tree(root: Path) -> None:
         lf(Path(conf), tree_module.Tree(None, tree.omit, "classic").to_conf())
         script = root.joinpath(*tree.rel("scripts", "pk.py").split("/"))
         env = dict(os.environ, PK_REPO_ROOT=str(root), PK_SELF_NAME="pk", NO_COLOR="1")
-        result = subprocess.run([sys.executable, str(script), "tree", "apply", conf, "--yes", "--no-commit"],
-                                cwd=str(root), env=env, capture_output=True, text=True)
+        result = system.run([sys.executable, str(script), "tree", "apply", conf, "--yes", "--no-commit"], root, env)
     finally:
         os.remove(conf)
     if result.returncode != 0:
@@ -474,7 +478,7 @@ def drop_exports(root: Path) -> None:
     """The recipe's exports_sources without the .pk/ files (there is no .pk/)."""
     recipe = root / "conanfile.py"
     try:
-        text = recipe.read_text(encoding="utf-8")
+        text = recipe.read_text(encoding="utf-8", errors="surrogateescape")
     except OSError:
         return
     match = re.search(r"^([ \t]*)exports_sources[ \t]*=[ \t]*\(([^)]*)\)", text, re.MULTILINE)
@@ -688,7 +692,7 @@ def eject(root: Path, into: str, dry_run: bool, yes: bool, force: bool) -> int:
     print("removes:")
     for rel in eject_plan(root):
         print(f"  {rel}")
-    print("README.md: a 'Building' section with the commands that build without pk")
+    print("README.md: a 'Building' section with the commands that build without pk, in the place of pk's")
     if dry_run:
         print("dry run: nothing changed")
         return 0
@@ -710,7 +714,7 @@ def eject(root: Path, into: str, dry_run: bool, yes: bool, force: bool) -> int:
         copy_modules(source, staged, kits.version_of(str(source)))
 
         lists = root / "CMakeLists.txt"
-        text = lists.read_text(encoding="utf-8")
+        text = lists.read_text(encoding="utf-8", errors="surrogateescape")
         text = re.sub(r"^[ \t]*" + re.escape(kit.LOCATOR_LINE) + r"[ \t]*\r?\n", "", text, count=1,
                       flags=re.MULTILINE)
         new_path = f'"${{CMAKE_CURRENT_LIST_DIR}}/{modules}"'
@@ -740,8 +744,7 @@ def eject(root: Path, into: str, dry_run: bool, yes: bool, force: bool) -> int:
     readme = root / "README.md"
     section = building_section(manager, "profiles")
     if readme.is_file():
-        if "## Building" not in readme.read_text(encoding="utf-8"):
-            lf(readme, readme.read_text(encoding="utf-8").rstrip("\n") + "\n" + section)
+        lf(readme, ejected(system.read_text(readme), section, modules))
     else:
         lf(readme, f"# {root.name}\n" + section)
     registry.forget([str(root)])

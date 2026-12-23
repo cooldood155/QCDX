@@ -24,13 +24,14 @@ works afterwards forgets it.
 from __future__ import annotations
 
 import datetime
+import errno
 import json
 import os
 import re
 import sys
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from . import readers
+from . import crash, readers
 from .common import KIT_DIR, C, confirm, err, flush, link, out, run, shown
 
 LAST_ERROR = "build/pk-last-error.json"
@@ -119,14 +120,15 @@ no toolchainFile; compare CMakePresets.json with the template's.""",
                    (f"{CMAKE}/manual/cmake-presets.7.html",)),
     "PK205": Entry("part left out of the tree", """\
 This project's tree leaves out the part the command needs (the tests, for
-example). 'pk tree' shows the tree; 'pk tree apply' can bring the part
-back.""",
+example). 'pk tree' shows the tree. TREE.md says how to bring a part back.""",
                    ("kit:TREE.md",)),
     "PK206": Entry("shared kit not installed", """\
 The project is on a shared kit (.pk/kit.conf names it) and this machine does
 not have it in ~/.pk/kits (PK_KITS, PK_HOME move it). A stock kit, named by its
 version, installs anywhere: 'pk kit install VERSION', or on CI 'pip install
 qcdx==VERSION' then 'python -m qcdx kit install VERSION' (pk-setup does that).
+CMake run by itself downloads a stock kit from GitHub; from CMake this error
+means that it could not, and it says why (PK_KIT_URL names a mirror).
 A saved kit is only where it was saved: 'pk kit export' it there and 'pk kit
 import' it here, or 'pk kit pull --changes' there, which puts its changes in
 the project and moves it onto the stock kit they were made on.""",
@@ -166,6 +168,41 @@ a disk problem). Kits in the store are shared, so they are never edited:
 'pk kit pull' brings files into one project to change them. 'pk kit install
 --force VERSION' writes a stock kit again.""",
                    ("kit:KIT.md#the-kits-on-this-machine",)),
+    "PK213": Entry("the current folder is gone", """\
+The folder this shell is in was deleted, or replaced by a new one of the same
+name (a git checkout, 'rm -rf' in another window), so there is no folder to
+look for a project in. 'cd' to a folder that exists; 'cd "$PWD"' enters the new
+one of the same name.""",
+                   ("kit:PK.md#limits",)),
+    "PK214": Entry("CMake can't build in this folder", """\
+A folder on the way to the project has a character in its name that CMake or
+Ninja reads as something else: ';' separates CMake's lists, '<' and '>' are its
+generator expressions, '"' and '\\' its quoting, '|' is Ninja's. Rename that
+folder or move the project. Spaces, accents, other alphabets, brackets and
+every other sign are fine.
+On Windows a network folder (\\\\server\\share, and WSL's disks: \\\\wsl.localhost)
+needs a drive letter: cmd, which every build tool starts, can't work in one
+without.""",
+                   ("kit:PK.md#limits",)),
+    "PK215": Entry("the system refused a file", """\
+The operating system would not let pk read or write a file: it belongs to
+another user, the disk is full or read-only, the path is too long, or (Windows)
+another program has it open. The message names the file and the system's own
+reason.""",
+                   ("kit:PK.md#limits",)),
+
+    "PK216": Entry("Windows does not let the program run", """\
+Something on this computer decides which programs may run, and a program you
+have just built is one it has never seen. On Windows 11 that is Smart App
+Control, which blocks unknown, unsigned programs, the compiler's own too at
+times. It is in Settings > Privacy & security > Windows Security > App & browser
+control > Smart App Control settings; it has no exceptions, only on and off, so
+weigh what it protects you from. A virus scanner can take a new program for a
+virus: exclude the project's build folder (Windows Security > Virus & threat
+protection > Manage settings > Exclusions). On a computer of your work or
+school, ask IT.""",
+                   ("https://learn.microsoft.com/windows/apps/develop/smart-app-control/overview",
+                    "kit:PK.md#limits")),
 
     # tools and the machine
     "PK300": Entry("tool missing", """\
@@ -200,19 +237,20 @@ a profile the compiler does not fit, or a package that failed to build from
 source.""",
                    ("kit:PK_DEP.md",)),
     "PK401": Entry("C or C++ standard not supported by the compiler", """\
-The package manager checks a profile's C and C++ standards against the
-compiler, and a profile asks for one this compiler does not have (for Conan,
-gcc 13 has no compiler.cstd=23, gcc 14 does). Either lower the standard in
-the profile, which 'pk fix' does, or use a newer compiler. The project's own
-standards are in <profiles>/standards ('pk std'), set for the project only,
-which Conan does not check this way: a plain compiler.cppstd or compiler.cstd
-line is what the dependencies build with.""",
+The compiler is older than a standard the project asks for, or than the C++
+library it uses. 'pk std CXX C' lowers the project's standards, which 'pk fix'
+does; or take a newer compiler ('pk build --toolchain=NAME'). The project's
+standards are in <profiles>/standards, set for the project only. A plain
+compiler.cppstd or compiler.cstd line in a profile is what the dependencies
+build with, and Conan checks that one itself (gcc 13 has no compiler.cstd=23,
+gcc 14 does): lower it in that profile.""",
                    ("kit:PK_DEP.md",)),
     "PK402": Entry("package remote not reachable", """\
-The package manager could not reach a remote (a server it downloads packages
-from) to look up or download a package. Check the network or proxy, and its
-list of remotes. When every package is already in its cache, it can install
-without asking any remote.""",
+The package manager, git or CMake could not reach a server they download from,
+or don't trust its certificate. Check the network and the proxy
+(HTTPS_PROXY), and Conan's list of remotes. When every package is already in
+Conan's cache, it can install without asking any remote. PK_DEP.md has what
+each tool reads behind a proxy.""",
                    ("kit:PK_DEP.md",)),
     "PK403": Entry("package or version not found", """\
 No remote has a package matching the name and version (range) in deps.json,
@@ -270,11 +308,22 @@ where every package comes from.""",
     "PK413": Entry("a package manager can't use a deps.json entry", """\
 Each manager gets deps.json's packages in its own words: a conda MatchSpec, a
 Spack spec, vcpkg.json. Some Conan version ranges have no such words (two
-sets of conditions with '||', an upper bound Spack can't say), and a
-vcpkg.json pk did not write would be overwritten. The message says which
-package; give the manager's own spelling in the package's entry for it
-("conda": {"spec": ...}, "spack": {"spec": ...}).""",
-                   ("kit:PK_DEP.md#package-managers",)),
+sets of conditions with '||', an upper bound Spack can't say). The message
+says which package; give the manager's own spelling in the package's entry
+for it ("conda": {"spec": ...}, "spack": {"spec": ...}).
+
+It is also what a vcpkg.json with something of yours in it gets: pk writes
+that file from deps.json, and stops instead of writing over a port you added
+or took out there ('vcpkg add port zlib'). 'pk dep add zlib/VERSION --manager
+vcpkg --cmake-package ZLIB --target ZLIB::ZLIB' puts it into deps.json;
+'pk dep switch' writes the file again without it.""",
+                   ("kit:PK_DEP.md#package-managers", "kit:PK_DEP.md#vcpkg")),
+    "PK414": Entry("deps.json can't be read", """\
+deps.json lists the project's packages and the managers they come from, and it
+is not a JSON object pk can read: a comma or quote too many or too few, a merge
+conflict left in it, or the wrong file. The message says where reading it
+stopped. git has the last one that worked: 'git diff deps.json'.""",
+                   ("kit:PK_DEP.md",)),
 
     # configure (CMake)
     "PK500": Entry("configure failed", """\
@@ -283,10 +332,11 @@ CMake stopped while configuring. Its 'CMake Error' block above says where
 --verbose' shows everything CMake prints.""",
                    (f"{CMAKE}/manual/cmake.1.html",)),
     "PK501": Entry("no compiler found", """\
-CMake found no working C or C++ compiler. Install one (the fix line has the
-usual way here) and make sure it is on PATH in this shell; 'pk doctor' checks
-it. After installing, the old tree must forget its failed search: 'pk fix'
-reconfigures from scratch.""",
+CMake found no C or C++ compiler, or one that can't build an empty program: a
+part of it is missing, or a flag in CFLAGS, CXXFLAGS or LDFLAGS breaks it.
+Install one (the fix line has the usual way here) and make sure it is on PATH
+in this shell; 'pk doctor' checks it. After installing, the old tree must
+forget its failed search: 'pk fix' reconfigures from scratch.""",
                    (f"{CMAKE}/variable/CMAKE_LANG_COMPILER.html",)),
     "PK502": Entry("CMake too old", """\
 The project needs a newer CMake than the one on PATH. pip and pipx install
@@ -303,6 +353,10 @@ The build tree's CMakeCache.txt was written for another source directory or
 another generator (the project moved, or the tree was configured by hand). A
 fresh configure fixes it, which 'pk fix' runs ('pk configure --reset').""",
                    (f"{CMAKE}/manual/cmake.1.html#cmdoption-cmake-fresh",)),
+    "PK505": Entry("toolchain file missing", """\
+The preset's toolchain file is written by the deps step, and it is gone
+(build/ was cleaned by hand). 'pk fix' installs the dependencies again.""",
+                   ("kit:PK.md#what-pk-decides-for-you",)),
     "PK506": Entry("a target has none of its files", """\
 pk_create_library (or another pk_create_*) was told the target needs source
 files or public headers (REQUIRE_SOURCES, REQUIRE_PUBLIC_HEADERS) and found
@@ -317,10 +371,6 @@ sha256 in its "fetch" entry in deps.json. The archive downloaded from its
 was replaced. Check the url; when the new archive is the one you want, put
 its hash (the 'actual' one in the message) in deps.json.""",
                    ("kit:PK_DEP.md#package-managers",)),
-    "PK505": Entry("toolchain file missing", """\
-The preset's toolchain file is written by the deps step, and it is gone
-(build/ was cleaned by hand). 'pk fix' installs the dependencies again.""",
-                   ("kit:PK.md#what-pk-decides-for-you",)),
 
     # build
     "PK600": Entry("compile error", """\
@@ -330,9 +380,10 @@ it. 'pk build --verbose' shows the full compiler command lines.""",
                    ("kit:PK.md#output-and-errors",)),
     "PK601": Entry("link error", """\
 Everything compiled but the linker found no definition for a function or
-variable that is used. Usually the definition is missing, its source file is
-not in the target, or the library that has it is not linked
-(target_link_libraries, or a deps.json package with its CMake target).""",
+variable that is used, or not even the library it was told to link. Usually
+the definition is missing, its source file is not in the target, or the
+library that has it is not linked (target_link_libraries, or a deps.json
+package with its CMake target).""",
                    ("kit:PK_DEP.md", f"{CMAKE}/command/target_link_libraries.html")),
     "PK602": Entry("header not found", """\
 A #include names a header the compiler cannot find: a typo, a header of a
@@ -347,6 +398,10 @@ configure fixes it, which 'pk fix' runs.""",
 The build stopped. The failing step's output is printed above; the whole
 output is in the log.""",
                    ("kit:PK.md#output-and-errors", f"{CMAKE}/manual/cmake.1.html#build-a-project")),
+    "PK605": Entry("install failed", """\
+'cmake --install' stopped: the destination is not writable, or the tree was
+not built. The log has the whole output.""",
+                   (f"{CMAKE}/manual/cmake.1.html#install-a-project",)),
     "PK606": Entry("no main function", """\
 An executable was linked without a main(). Usually the file that has it is
 not in the target, main is inside a namespace, or it is misspelled. When it
@@ -356,10 +411,20 @@ already linked uses, and nothing calls main. Keep it in the app's sources. MinGW
 then reports a missing WinMain, MSVC a missing main or WinMain referenced in
 invoke_main, Linux an undefined main in _start: all the same cause.""",
                    ("kit:PK.md#output-and-errors", "https://en.cppreference.com/w/cpp/language/main_function")),
-    "PK605": Entry("install failed", """\
-'cmake --install' stopped: the destination is not writable, or the tree was
-not built. The log has the whole output.""",
-                   (f"{CMAKE}/manual/cmake.1.html#install-a-project",)),
+    "PK607": Entry("not enough memory", """\
+The system stopped a compiler or linker, or did not start one, because memory
+(or the number of processes allowed) ran out. A C++ compiler takes up to a few
+hundred MB, some headers and LTO much more, and the build tool starts as many
+as there are processors, so a small machine, a Raspberry Pi, a virtual machine
+or a container with a limit runs out first. Fewer at once ('pk build -j2')
+builds the same, only slower: 'pk fix' runs it with half the jobs.""",
+                   ("kit:PK.md#limits",)),
+    "PK608": Entry("a program is still running", """\
+Windows does not let anyone replace a program or DLL while it runs, so the
+linker can't write the new one: the app from an earlier 'pk run' is still open
+(also without a window: see the Task Manager), a debugger holds it, or a virus
+scanner is reading it. Close it and build again.""",
+                   ("kit:PK.md#limits",)),
 
     # run and test
     "PK700": Entry("tests failed", """\
@@ -368,8 +433,22 @@ the failed ones again. 'pk test -R NAME' runs the tests matching NAME.""",
                    (f"{CMAKE}/manual/ctest.1.html",)),
     "PK701": Entry("nothing to run", """\
 pk did not find the executable to run: no app directories, or the build made
-no executable by that name. The message lists what the build did make.""",
+no executable by that name. The message lists what the build did make. For
+'pk test': no test matches the filter.""",
                    ("kit:PK.md#commands",)),
+    "PK702": Entry("the installed package failed a check", """\
+'pk stage' installs the project into stage/ and uses it the way another project
+would: its files, its pkg-config file, and a small program that finds it with
+find_package and links it. One of those checks failed; what the tool said is
+printed above, next to its FAIL line.""",
+                   ("kit:VERIFY.md",)),
+    "PK703": Entry("the program crashed", """\
+Your program was started and the system stopped it: a signal on Linux and
+macOS, an exception code on Windows. The message says which and what it usually
+means. AddressSanitizer (GCC and Clang, not MinGW's GCC) names the line and the
+memory: 'pk run --variant=asan --sanitize=address,undefined' builds with it in a
+tree of its own. A debugger stops where it happens: 'bt' in gdb and lldb.""",
+                   ("kit:PK.md#commands", "https://github.com/google/sanitizers/wiki/AddressSanitizer")),
 
     # sync and git
     "PK800": Entry("repository not ready for sync", """\
@@ -424,6 +503,11 @@ anything when the repository has uncommitted changes (git is how to undo it;
 --force goes on anyway), when the folder the CMake modules move to is not
 empty (--into=DIR), or when a shared kit it needs is not installed.""",
                    ("kit:KIT.md#adopting-and-ejecting",)),
+    "PK999": Entry("a bug in pk", """\
+pk stopped on something it does not handle. It is pk's fault, not your
+project's: please report it, with the log the message names (it says where in
+pk it happened). PK_DEBUG=1 prints the same on the terminal.""",
+                   (f"{REPO_URL}/issues",)),
 
 }
 
@@ -501,7 +585,7 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK202": "fix the value or delete the line (pk.conf, or the environment variable)",
     "PK203": "{pk} list    (the cross targets this project has)",
     "PK204": "compare CMakePresets.json with the template's (git show, or {pk} sync)",
-    "PK205": "{pk} tree apply TREE    (a tree with the part in it)",
+    "PK205": "copy the part from a new project that has it    (TREE.md says how)",
     "PK206": "pk kit install VERSION",
     "PK207": "--save=NAME, --keep or --discard    (pk kit diff: what changed)",
     "PK208": "pk kit list    (the kits installed here)",
@@ -509,6 +593,10 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK210": "pk kit --help",
     "PK211": "--force replaces it",
     "PK212": "pk kit install --force VERSION",
+    "PK213": "cd to a folder that exists",
+    "PK214": "rename the folder, or move the project out of it",
+    "PK215": "look at the file the message names, then run it again",
+    "PK216": "allow the program in Windows Security    (pk explain PK216 says where)",
     "PK300": "{pk} doctor    (every tool, and how to install the missing ones)",
     "PK301": "run it on a system that has it",
     "PK302": "--yes answers yes",
@@ -527,6 +615,7 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK411": "{pk} help package",
     "PK412": "{pk} dep set NAME --manager MANAGER    (one side's packages elsewhere)",
     "PK413": "{pk} dep check    (every entry a manager can't use)",
+    "PK414": "correct deps.json where the message says    (git diff deps.json: what changed)",
     "PK500": "{pk} configure -v    (everything CMake prints)",
     "PK501": "{pk} doctor    (installs a compiler: the fix line there)",
     "PK502": "pip install -U cmake",
@@ -542,8 +631,12 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK604": "{pk} build -v    (the failing step's whole output)",
     "PK605": "{pk} build first; check the destination is writable",
     "PK606": "add the file with main() to the executable's sources",
+    "PK607": "{pk} build -j1    (one compiler at a time)",
+    "PK608": "close the program, then build again",
     "PK700": "{pk} test -- --rerun-failed",
     "PK701": "{pk} run NAME    (an executable the build made)",
+    "PK702": "look at the first FAIL line above, and what is printed over it",
+    "PK703": "{pk} run --variant=asan --sanitize=address,undefined    (names the line)",
     "PK800": "commit or stash, then {pk} sync",
     "PK801": "{pk} sync --from /path/to/QCDX",
     "PK802": "{pk} sync --base COMMIT",
@@ -558,6 +651,7 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK907": "{pk} std    (the standards; '{pk} std CXX C' sets both)",
     "PK908": "pk adopt --help",
     "PK909": "pk eject --help",
+    "PK999": f"report it, with the log: {REPO_URL}/issues",
 }
 
 
@@ -580,7 +674,7 @@ def doc_target(doc: str, online: bool = False) -> Tuple[str, str]:
         relative = os.path.relpath(path)
         if not relative.startswith(".."):
             shown_path = relative
-    except ValueError:
+    except (OSError, ValueError):
         pass
     shown_path = shown_path.replace(os.sep, "/")
     return shown_path + (f"#{anchor}" if anchor else ""), path
@@ -643,9 +737,34 @@ def render(problem: Problem, self_name: str = "pk") -> List[str]:
     return lines
 
 
+# The project and the command line of this run, for the errors reported without them
+_RUN: Dict[str, object] = {}
+
+
+def begin(root: str, argv: Sequence[str]) -> None:
+    """From here on every error of this run is the project's last one: 'pk fix'
+    never works on an older command's."""
+    _RUN.update(root=root, argv=list(argv), older=_recorded_at(root))
+
+
+def _recorded_at(root: str) -> int:
+    try:
+        return os.stat(os.path.join(root, *LAST_ERROR.split("/"))).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def end(status: int) -> None:
+    """After a command that failed and recorded nothing, an older error isn't the last one any more."""
+    if _RUN and status not in (0, 130, 141) and _recorded_at(str(_RUN["root"])) == _RUN["older"]:
+        forget(str(_RUN["root"]))
+
+
 def report(problem: Problem, root: Optional[str] = None, argv: Sequence[str] = (), self_name: str = "pk") -> None:
     """Prints the problem (the tool's own lines first) and, inside a project,
     records it for 'pk fix' and 'pk explain'."""
+    if not root and _RUN:
+        root, argv = str(_RUN["root"]), _RUN["argv"]  # type: ignore[assignment]
     flush()
     for line in problem.details:
         err(line)
@@ -660,14 +779,109 @@ def report(problem: Problem, root: Optional[str] = None, argv: Sequence[str] = (
 def record(root: str, problem: Problem, argv: Sequence[str]) -> None:
     path = os.path.join(root, *LAST_ERROR.split("/"))
     data = problem.to_json()
-    data.update(argv=list(argv), cwd=os.getcwd(), time=datetime.datetime.now().isoformat(timespec="seconds"))
     try:
+        data.update(argv=list(argv), cwd=os.getcwd(), time=datetime.datetime.now().isoformat(timespec="seconds"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as file:
             json.dump(data, file, indent=2)
             file.write("\n")
     except OSError:
         pass
+
+
+# What the system's reasons mean, and what to do about them.
+REFUSED = {
+    errno.EACCES: ("you may not {do} it", "check who owns it and its permissions, or use a folder of your own"),
+    errno.EPERM: ("you may not {do} it", "check who owns it and its permissions, or use a folder of your own"),
+    errno.EROFS: ("it is on a read-only disk", "use a folder on a disk that can be written"),
+    errno.ENOSPC: ("the disk is full", "free some space ('pk full-clean' deletes what this project built), then run "
+                                       "it again"),
+    errno.ENAMETOOLONG: ("the path is too long for this system", "move the project to a shorter path"),
+    errno.EMFILE: ("this shell may open too few files", "ulimit -n 4096    (then run it again)"),
+}
+if hasattr(errno, "EDQUOT"):
+    REFUSED[errno.EDQUOT] = ("your disk quota is used up", "free some space, then run it again")
+if os.name == "nt":
+    REFUSED[errno.EACCES] = REFUSED[errno.EPERM] = (
+        "another program has it open, or you may not {do} it",
+        "close what uses it (a running build, an editor, a virus scanner), then run it again")
+
+
+def owner_of(path: str) -> Tuple[str, str]:
+    """(the owner, you) by name when `path`, or the folder it would be in,
+    belongs to another user; ("", "") when it is yours."""
+    try:
+        import pwd
+    except ImportError:
+        return "", ""
+
+    def named(user: int) -> str:
+        try:
+            return pwd.getpwuid(user).pw_name
+        except KeyError:
+            return str(user)
+
+    while path:
+        try:
+            owner = os.lstat(path).st_uid
+            return (named(owner), named(os.getuid())) if owner != os.getuid() else ("", "")
+        except OSError:
+            parent = os.path.dirname(path)
+            path = parent if parent != path else ""
+    return "", ""
+
+
+def refused(error: OSError, root: Optional[str] = None, message: str = "") -> Problem:
+    """PK215: a file the system did not let pk have, why, and what to do."""
+    name = error.filename2 or error.filename
+    path = os.fsdecode(name) if isinstance(name, (str, bytes)) else ""
+    do = "read" if path and os.path.exists(path) and not os.access(path, os.R_OK) else "write"
+    why, hint = REFUSED.get(error.errno or 0, ("", ""))
+    owner, me = owner_of(path) if error.errno in (errno.EACCES, errno.EPERM) else ("", "")
+    if owner:
+        why = f"it belongs to {owner}, and you are {me}" + (" (pk ran with sudo, or in a container?)"
+                                                            if owner in ("root", "0") else "")
+        build = os.path.join(root, "build") if root else ""
+        hint = f"sudo chown -R {me} {shown([build if build and path.startswith(build) else path])}" \
+            "    (makes it yours; pk never needs sudo)"
+    if os.name == "nt" and len(path) > 247 and error.errno in (errno.ENOENT, errno.EINVAL, errno.ENAMETOOLONG):
+        why = f"the path is {len(path)} characters long, and Windows stops at 260 (a folder at 248)"
+        hint = "a shorter folder for the project    (or Windows' long paths: LongPathsEnabled=1 in " \
+            "HKLM\\SYSTEM\\CurrentControlSet\\Control\\FileSystem)"
+    said = f"{error.strerror or error}" + (f": {path}" if path else "")
+    return Problem("PK215", f"{message}: {said}" if message else said, why.format(do=do),
+                   [fix_hint(hint)] if hint else [], status=1)
+
+
+def crashed(error: BaseException, argv: Sequence[str], root: Optional[str], self_name: str = "pk") -> int:
+    """An exception no command handled: the system refusing a file (PK215), or
+    a bug in pk (PK999), whose traceback goes to a log instead of the terminal."""
+    import tempfile
+    import traceback
+
+    trace = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    if os.environ.get("PK_DEBUG", "0") not in ("", "0"):
+        err(trace)
+    if isinstance(error, OSError) and error.errno is not None:
+        report(refused(error, root), None, argv, self_name)
+        return 1
+    if isinstance(error, MemoryError):
+        report(Problem("PK607", "pk itself got no more memory"), None, argv, self_name)
+        return 1
+    log = ""
+    for folder in ([os.path.join(root, "build", "pk-logs")] if root else []) + [tempfile.gettempdir()]:
+        try:
+            os.makedirs(folder, exist_ok=True)
+            log = os.path.join(folder, "pk-crash.log")
+            with open(log, "w", encoding="utf-8", newline="\n") as file:
+                file.write(f"pk {kit_version()}, Python {sys.version.split()[0]}, {sys.platform}\n"
+                           f"$ {shown([self_name, *argv])}\n\n{trace}")
+            break
+        except OSError:
+            log = ""
+    report(Problem("PK999", f"pk itself failed: {type(error).__name__}: {error}",
+                   "this is a bug in pk, not in your project", log=log), None, argv, self_name)
+    return 1
 
 
 def last(root: str) -> Optional[Dict[str, object]]:
@@ -741,7 +955,7 @@ def apply_fix(root: str, pk_argv: Sequence[str], assume_yes: bool, dry_run: bool
     `pk_argv` is how to run this project's pk (python + scripts/pk.py)."""
     recorded = last(root)
     if recorded is None:
-        out(f"{C.green}nothing to fix{C.reset}: no error since the last command that worked")
+        out(f"{C.green}nothing to fix{C.reset}: the last command left no error pk can work on")
         return 0
     problem = Problem.from_json(recorded)
     failed = [str(word) for word in recorded.get("argv", [])]  # type: ignore[union-attr]
@@ -813,8 +1027,11 @@ def closest(word: str, choices: Sequence[str]) -> str:
     """The choice `word` most likely meant (a typo), or ""."""
     import difflib
 
-    found = difflib.get_close_matches(word, list(choices), n=1, cutoff=0.6)
-    return found[0] if found else ""
+    names = {choice.lstrip("-"): choice for choice in reversed(choices)}
+    word = word.lstrip("-")
+    # rnu is run, and remove isn't rename
+    found = difflib.get_close_matches(word, list(names), n=1, cutoff=0.6 if len(word) < 5 else 0.7)
+    return names[found[0]] if found else ""
 
 
 def short_path(path: str) -> str:
@@ -823,7 +1040,7 @@ def short_path(path: str) -> str:
         return path
     try:
         relative = os.path.relpath(path)
-    except ValueError:
+    except (OSError, ValueError):
         return path
 
     return path if relative.startswith("..") else relative.replace(os.sep, "/")
@@ -840,7 +1057,13 @@ def diagnose(step: str, tool: str, text: str, context: Optional[Dict[str, object
     recognizes it, the step's own code and the tool's last lines."""
     found, lines = readers.read(step, tool, text, dict(context or {}))
     if found is None:
-        said = next((line.strip() for line in lines if line.strip()), "")
-        return STEP_CODES.get(step, "PK604"), said, [], lines, []
+        status = (context or {}).get("status")
+        how = crash.explain(crash.of_a_tool(status))[0] if isinstance(status, int) else ""
+        said = [line.strip() for line in lines if line.strip()]
+        # a line that says what went wrong, not only which step did
+        words = [line for line in said if re.search(r"\b(?:error|fatal|cannot|can't)\b", line, re.IGNORECASE)
+                 and not line.startswith("FAILED: ")] or said
+        why = f"{tool} itself crashed: {how}" if how else words[0] if words else ""
+        return STEP_CODES.get(step, "PK604"), why, [], lines, []
     details = list(lines if found.details is None else found.details)
     return found.code, found.why, list(found.fixes), details, list(found.docs)

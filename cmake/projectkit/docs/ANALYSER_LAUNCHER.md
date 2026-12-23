@@ -69,8 +69,8 @@ status:  3
 warning: something in core.cpp
 ```
 
-It is POSIX `sh` with no bashisms, since MSYS2, Linux and macOS all have to run
-it, and CMake invokes it through whatever `sh` is found.
+It is Python with nothing but its standard library, since MSYS2, Linux and macOS
+all have to run it, and CMake invokes it with the `Python3` it finds.
 
 ## 3. Controlling it from CMake
 

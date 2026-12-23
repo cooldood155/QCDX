@@ -227,9 +227,15 @@ def test_quiet_filters():
     lines, warnings = kept("ninja", NINJA_COMPILE)
     assert lines == ["src/demo/other.cpp:3:9: warning: unused variable 'z' [-Wunused-variable]"]
     assert warnings == 1
+    lines, _ = kept("ninja", "[1/2] Building CXX object a.o\na.cpp:1:5: warning: unused [x]\n1 warning generated.\n"
+                             "58323 warnings generated.\nSuppressed 58323 warnings (58323 in non-user code).\n"
+                             "Use -header-filter=.* to display errors from all non-system headers.\n")
+    assert lines == ["a.cpp:1:5: warning: unused [x]"]
     lines, _ = kept("cmake", "-- The CXX compiler identification is GNU 13\nCMake Warning at x.cmake:1 (message):\n"
                              "  careful\n\nhello from the project\n-- Configuring done\n" + CMAKE_FIND_PACKAGE)
     assert lines == ["CMake Warning at x.cmake:1 (message):", "  careful", "", "hello from the project"]
+    lines, _ = kept("cmake", 'Preset CMake variables:\n\n  CMAKE_BUILD_TYPE="Debug"\n\nmy project says hello\n')
+    assert lines == ["my project says hello"]  # CMake before 3.29 lists the preset's variables every time
     lines, _ = kept("ctest", CTEST)
     assert "2/2 Test #2: core_breaks ......................***Failed    0.02 sec" in lines
     assert "  REQUIRE( demo::answer() == 42 )" in lines
@@ -358,7 +364,7 @@ def test_global_explain(pk):
     assert code == 0 and out.startswith("PK401") and "docs.conan.io" in out
     code, out = pk("explain", "--list")
     assert code == 0 and all(code in out for code in P.CATALOG)
-    code, out = pk("explain", "PK999")
+    code, out = pk("explain", "PK998")
     assert code == 2 and "no error code" in out
 
 
@@ -369,3 +375,321 @@ def test_every_code_has_a_default_fix():
         assert text.strip() and text.format(pk="pk"), code
     lines = P.render(P.Problem("PK604", "it broke"), "pk")
     assert any("fix" in line and "pk build -v" in line for line in lines), lines
+
+
+CMAKE_OLD_COMPILER = """\
+-- The CXX compiler identification is GNU 9.5.0
+CMake Error in /demo/build/CMakeFiles/CMakeScratch/TryCompile-RWYHIG/CMakeLists.txt:
+  Target "cmTC_2376c" requires the language dialect "CXX23" .  But the
+  current compiler "GNU" does not support this, or CMake does not know the
+  flags to enable it.
+"""
+CLANG_AND_A_NEWER_LIBRARY = """\
+[1/4] Building CXX object src/CMakeFiles/demo.dir/demo/core.cpp.o
+FAILED: src/CMakeFiles/demo.dir/demo/core.cpp.o
+In file included from /demo/src/demo/core.cpp:1:
+/usr/include/c++/14/bits/iterator_concepts.h:1013:13: error: no matching function for call to '__begin'
+/usr/include/c++/14/bits/ranges_base.h:595:5: note: in instantiation of template type alias 'x' requested here
+"""
+
+
+# A compiler older than the project's standard: the newest standards it has, as a fix pk runs
+def test_a_compiler_too_old_for_the_standard(tmp_path):
+    (tmp_path / "CMakeLists.txt").write_text("pk_project_setup(CXX_STANDARD 23 C_STANDARD 23)\n")
+    code, why, fixes, _details, _docs = P.diagnose("configure", "cmake", CMAKE_OLD_COMPILER, {"root": str(tmp_path)})
+    assert code == "PK401" and why == "gcc 9 has no C++23"
+    assert fixes[0]["run"] == ["pk", "std", "20", "23"] and "gcc 11 or newer" in fixes[1]["say"]
+
+
+# A compiler older than the C++ library it finds; a template used wrongly fails in the same headers, but names your line
+def test_a_library_newer_than_the_compiler(tmp_path):
+    (tmp_path / "CMakeLists.txt").write_text("pk_project_setup(CXX_STANDARD 23 C_STANDARD 23)\n")
+    code, why, fixes, _details, _docs = P.diagnose("build", "ninja", CLANG_AND_A_NEWER_LIBRARY,
+                                                   {"root": str(tmp_path)})
+    assert code == "PK401" and "libstdc++ 14" in why and fixes[0]["run"] == ["pk", "std", "20"]
+    yours = CLANG_AND_A_NEWER_LIBRARY + "/demo/src/demo/core.cpp:12:5: note: in instantiation of 'y' requested here\n"
+    assert P.diagnose("build", "ninja", yours, {"root": str(tmp_path)})[0] == "PK600"
+
+
+# The compiler's libraries for coverage and sanitizers are packages of their own
+@pytest.mark.parametrize("step, tool, text", [
+    ("build", "ninja", "FAILED: bin/demo\n/usr/bin/ld: cannot find /usr/lib/llvm-18/lib/clang/18/lib/linux/"
+                       "libclang_rt.profile-x86_64.a: No such file or directory\n"),
+    ("build", "ninja", "FAILED: bin/demo\n/usr/bin/ld: cannot find -lasan: No such file or directory\n"),
+    ("configure", "cmake", "-- The CXX compiler identification is Clang 18.1.3\nCMake Error at x.cmake:1 (message):\n"
+                           "  This toolchain cannot build with --coverage; the runtime library is\n"
+                           "  probably not installed\n"),
+])
+def test_a_missing_runtime_library(step, tool, text, tmp_path):
+    code, why, fixes, _details, _docs = P.diagnose(step, tool, text, {"root": str(tmp_path)})
+    assert code == "PK300" and "runtime library" in why and "--no-sanitize" in fixes[-1]["say"], why
+
+
+# Build files a crash or a full disk left broken, which pk makes again by itself
+def test_broken_build_files():
+    for text in ("ninja: error: build.ninja:3: expected '=', got ':'\n",
+                 "ninja: error: loading 'build.ninja': No such\n", "Makefile:12: *** missing separator.  Stop.\n",
+                 "ninja: build stopped: Error writing to deps log: Is a directory.\n"):
+        assert readers.broken_build_files(text), text
+    for text in ("ninja: build stopped: subcommand failed.\n", "ninja: error: unknown target 'x'\n",
+                 "ninja: build stopped: Error writing to deps log: No space left on device.\n"):
+        assert not readers.broken_build_files(text), text
+
+
+# An environment variable that names no toolchain file, before the errors that follow from it
+def test_a_toolchain_file_from_the_environment(monkeypatch):
+    text = ("CMake Error at CMakeDetermineSystem.cmake:167 (message):\n  Could not find toolchain file:\n\n"
+            "    /nowhere/x.cmake\n\n"
+            "CMake Error: CMake was unable to find a build program corresponding to \"Ninja\".\n")
+    assert P.diagnose("configure", "cmake", text, {"root": "."})[0] == "PK505"
+    monkeypatch.setenv("CMAKE_TOOLCHAIN_FILE", "/nowhere/x.cmake")
+    code, why, _fixes, _details, _docs = P.diagnose("configure", "cmake", text, {"root": "."})
+    assert code == "PK202" and "CMAKE_TOOLCHAIN_FILE" in why
+
+
+# LLVM's clang on a Windows without Visual Studio: neither rc nor any library is there
+@pytest.mark.parametrize("said", [
+    "CMake Error at C:/cmake/Modules/Platform/Windows-Clang.cmake:156 (enable_language):\n"
+    "  No CMAKE_RC_COMPILER could be found.\n",
+    "CMake Error at C:/cmake/Modules/CMakeTestCCompiler.cmake:65 (message):\n  The C compiler is not able to compile a "
+    "simple test program.\n\n    lld-link: error: could not open 'msvcrtd.lib': no such file or directory\n"])
+def test_clang_without_visual_studio(said):
+    text = f"-- The C compiler identification is Clang 21.1.8 with GNU-like command-line\n{said}"
+    code, why, fixes, *_ = P.diagnose("configure", "cmake", text)
+    assert code == "PK501" and "Windows SDK" in why
+    assert "BuildTools" in str(fixes[0]) and "pacman" in str(fixes[1])
+    code, why, *_ = P.diagnose("configure", "cmake", text.replace("Clang 21.1.8", "GNU 16.2.0"))
+    assert "Windows SDK" not in why
+
+
+@pytest.mark.parametrize("line,name", [
+    ("/usr/bin/ld: cannot find -lnosuch: No such file or directory", "nosuch"),
+    ("/usr/bin/ld: cannot find -lnosuch", "nosuch"),
+    ("/usr/lib64/ld.gold: cannot find -lnosuch", "nosuch"),
+    ("mold: fatal: library not found: nosuch", "nosuch"),
+    ("C:/msys64/ucrt64/bin/ld.exe: cannot find C:/my libs/libnosuch.a: No such file or directory",
+     "C:/my libs/libnosuch.a"),
+    ("ld.lld: error: unable to find library -lnosuch", "nosuch"),
+    ("ld: library not found for -lnosuch", "nosuch"),
+    ("ld: library 'nosuch' not found", "nosuch"),
+    ("LINK : fatal error LNK1104: cannot open file 'nosuch.lib'", "nosuch.lib"),
+    ("LINK : fatal error LNK1181: cannot open input file 'nosuch.lib'", "nosuch.lib"),
+    ("lld-link: error: could not open 'nosuch.lib': no such file or directory", "nosuch.lib"),
+    ("clang++: error: no such file or directory: '/opt/x/libnosuch.a'", "/opt/x/libnosuch.a")])
+def test_a_library_that_is_not_there(line, name):
+    text = f"[2/2] Linking CXX executable app\n{line}\nninja: build stopped: subcommand failed.\n"
+    code, why, fixes, *_ = P.diagnose("build", "ninja", text)
+    assert code == "PK601" and why.replace("\\", "/") == f"the linker finds no library {name}"
+    assert "deps.json" in str(fixes[0])
+
+
+def test_a_path_the_code_page_does_not_have():
+    line = "C:/mingw/bin/ld.exe: cannot find C:/Users/???/.conan2/p/fmt/lib/libfmt.a: Invalid argument"
+    code, why, fixes, *_ = P.diagnose("build", "ninja", line)
+    assert code == "PK601" and "code page" in why and "CONAN_HOME" in str(fixes[0])
+
+
+def test_two_compilers_that_do_not_go_together():
+    code, why, fixes, *_ = P.diagnose("configure", "cmake", """\
+CMake Error at C:/cmake/share/Modules/Platform/Windows-Clang.cmake:194 (message):
+  The current configuration mixes Clang and MSVC or some other CL compatible
+  compiler tool.  This is not supported.  Use either Clang or MSVC as the
+  compiler for all of C, C++, and/or HIP.
+""")
+    assert code == "PK501" and "CC or CXX" in why and "--toolchain" in str(fixes[0])
+
+
+BROKEN = """\
+CMake Error at /usr/share/cmake/Modules/CMakeTestCXXCompiler.cmake:71 (message):
+  The C++ compiler
+
+    "/usr/bin/c++"
+
+  is not able to compile a simple test program.
+
+  It fails with the following output:
+
+    Change Dir: '/p/build/native-debug/CMakeFiles/CMakeScratch/TryCompile-HLKzvx'
+
+    Run Build Command(s): /usr/bin/ninja -v cmTC_774f4
+    [1/2] /usr/bin/c++ -Werror -o CMakeFiles/cmTC_774f4.dir/testCXXCompiler.cxx.o -c /p/testCXXCompiler.cxx
+    FAILED: [code=1] cmTC_774f4
+    /usr/bin/c++ -Werror -o CMakeFiles/cmTC_774f4.dir/testCXXCompiler.cxx.o -c /p/testCXXCompiler.cxx
+    {said}
+    ninja: build stopped: subcommand failed.
+
+
+  CMake will not be able to correctly generate this project.
+Call Stack (most recent call first):
+  CMakeLists.txt:2 (project)
+"""
+
+
+@pytest.mark.parametrize("said,flags,fix", [
+    ("/usr/bin/ld: cannot find Scrt1.o: No such file or directory", "", "install the compiler again"),
+    ("xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun", "",
+     "xcode-select --install"),
+    ("You have not agreed to the Xcode license agreements.", "", "xcodebuild -license"),
+    ("c++: error: unrecognized command-line option '-fuse-ld=nosuch'", "-fuse-ld=nosuch", "LDFLAGS=-fuse-ld=nosuch")])
+def test_a_compiler_that_compiles_nothing(said, flags, fix, monkeypatch):
+    for name in ("CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"):
+        monkeypatch.delenv(name, raising=False)
+    if flags:
+        monkeypatch.setenv("LDFLAGS", flags)
+    code, why, fixes, *_ = P.diagnose("configure", "cmake", BROKEN.replace("{said}", said))
+    assert code == "PK501" and why.endswith(said) and "c++" in why and fix in str(fixes[0])
+
+
+def test_a_toolchain_without_lto():
+    code, why, fixes, *_ = P.diagnose("configure", "cmake", """\
+-- The CXX compiler identification is Clang 18.1.3
+CMake Error at cmake/projectkit/ProjectOptions.cmake:290 (message):
+  ROCKET_LTO is on but this toolchain cannot do it: Change Dir:
+  '/p/build/native-release/CMakeFiles/_CMakeLTOTest-CXX/bin'
+
+  Run Build Command(s): /usr/bin/ninja -v
+
+  [4/4] : && /usr/bin/clang++ -g -flto=thin CMakeFiles/boo.dir/main.cpp.o -o
+  boo libfoo.a && :
+
+  FAILED: [code=1] boo
+
+  : && /usr/bin/clang++ -g -flto=thin CMakeFiles/boo.dir/main.cpp.o -o boo
+  libfoo.a && :
+
+  /usr/bin/ld: /usr/lib/llvm-18/bin/../lib/LLVMgold.so: error loading plugin:
+  /usr/lib/llvm-18/bin/../lib/LLVMgold.so: cannot open shared object file
+
+  clang++: error: linker command failed with exit code 1
+
+Call Stack (most recent call first):
+  CMakeLists.txt:23 (pk_project_setup)
+""")
+    assert code == "PK300" and "clang can't link with --lto" in why and why.endswith("open shared object file")
+    assert "LLVMgold" in str(fixes[0]) and "--no-lto" in str(fixes[1])
+
+
+# The same name twice, in every linker's words
+@pytest.mark.parametrize("said, name, one, two", [
+    ("/usr/bin/ld: apps/CMakeFiles/one.dir/one/b.cpp.o: in function `main':\n"
+     "/p/apps/one/b.cpp:1: multiple definition of `main'; apps/CMakeFiles/one.dir/one/main.cpp.o:/p/apps/one/main.cpp"
+     ":3: first defined here\ncollect2: error: ld returned 1 exit status\n", "main", "/p/apps/one/b.cpp:1",
+     "/p/apps/one/main.cpp:3"),
+    ("/usr/bin/ld: src/CMakeFiles/x.dir/b.cpp.o:(.data+0x0): multiple definition of `size'; "
+     "src/CMakeFiles/x.dir/a.cpp.o:(.data+0x0): first defined here\n", "size", "b.cpp", "a.cpp"),
+    ("ld.lld: error: duplicate symbol: twice()\n>>> defined at b.cpp:1 (/p/src/b.cpp:1)\n"
+     ">>>            CMakeFiles/x.dir/b.cpp.o:(twice())\n>>> defined at a.cpp:4 (/p/src/a.cpp:4)\n", "twice()",
+     "b.cpp:1", "a.cpp:4"),
+    ("mold: error: duplicate symbol: CMakeFiles/x.dir/b.cpp.o: CMakeFiles/x.dir/a.cpp.o: twice()\n", "twice()",
+     "b.cpp", "a.cpp"),
+    ("duplicate symbol '_main' in:\n    CMakeFiles/x.dir/a.cpp.o\n    CMakeFiles/x.dir/b.cpp.o\n"
+     "ld: 1 duplicate symbols for architecture arm64\n", "_main", "a.cpp", "b.cpp"),
+    ("b.cpp.obj : error LNK2005: main already defined in a.cpp.obj\nx.exe : fatal error LNK1169: one or more multiply "
+     "defined symbols found\n", "main", "b.cpp.obj", "a.cpp.obj"),
+    ('b.cpp.obj : error LNK2005: "int __cdecl twice(void)" (?twice@@YAHXZ) already defined in a.cpp.obj\n',
+     "int __cdecl twice(void)", "b.cpp.obj", "a.cpp.obj")])
+def test_defined_twice(said, name, one, two):
+    code, why, fixes, *_ = P.diagnose("build", "ninja", f"[2/2] Linking CXX executable x\n{said}ninja: build stopped\n")
+    assert code == "PK601" and why == f"{name} is defined twice: in {one} and in {two}", why
+    assert ("one main()" in str(fixes[0])) is ("main" in name)
+
+
+# lld is the linker of FreeBSD and OpenBSD, and says it in its own way, as mold does
+@pytest.mark.parametrize("linker", ["ld.lld: error", "ld: error", "mold: error", "lld-link: error"])
+def test_undefined_with_lld(linker):
+    said = f"[2/2] Linking CXX executable x\n{linker}: undefined symbol: f(int)\n" \
+        ">>> referenced by main.cpp:3 (/p/main.cpp:3)\n"
+    code, why, *_ = P.diagnose("build", "ninja", said)
+    assert code == "PK601" and why == "nothing defines f(int) (used in main.cpp:3)"
+    assert P.diagnose("build", "ninja", said.replace("f(int)", "main"))[0] == "PK606"
+
+
+# link.exe's names without the mangled ones
+def test_undefined_with_msvc():
+    said = ('[2/2] Linking CXX executable x.exe\nmain.cpp.obj : error LNK2019: unresolved external symbol "int __cdecl '
+            'nobody(void)" (?nobody@@YAHXZ) referenced in function main\nx.exe : fatal error LNK1120: 1 unresolved '
+            "externals\n")
+    code, why, *_ = P.diagnose("build", "ninja", said)
+    assert code == "PK601" and why == "nothing defines int __cdecl nobody(void)", why
+
+
+# Mistakes in a CMakeLists.txt of yours: the line to correct, not another configure
+@pytest.mark.parametrize("said, fix", [
+    ('CMake Error at apps/CMakeLists.txt:5 (pk_create_ap):\n  Unknown CMake command "pk_create_ap".  Did you mean:\n'
+     '  "pk_create_app"?\n', "correct apps/CMakeLists.txt line 5"),
+    ('CMake Error at apps/CMakeLists.txt:7:\n  Parse error.  Function missing ending ")".  End of file reached.\n',
+     "correct apps/CMakeLists.txt line 7"),
+    ('CMake Error at apps/CMakeLists.txt:5:\n  Parse error.  Expected a command name, got unquoted argument with text\n'
+     '  "<<<<<<<".\n', "settle the merge conflict in apps/CMakeLists.txt"),
+    ("CMake Error at cmake/projectkit/ApplicationCreator.cmake:211 (message):\n  pk_create_app (func): No sources "
+     "found for 'two' in its folders (it has no\n  'DEFAULT_DIRS' and no 'SOURCE_DIR') and none were given via "
+     "'SOURCES'.\nCall Stack (most recent call first):\n  apps/CMakeLists.txt:5 (pk_create_app)\n",
+     "NAME two DEFAULT_DIRS")])
+def test_mistakes_in_cmakelists(said, fix):
+    code, _why, fixes, *_ = P.diagnose("configure", "cmake", said)
+    assert code in ("PK500", "PK506") and fix in str(fixes[0]) and "--reset" not in str(fixes), fixes
+
+
+# What the kit says about packages is not a mistake in the line that uses them
+@pytest.mark.parametrize("said, code, fix", [
+    ("packages on xrepo need xmake, and it is not on PATH:\n  install it (https://xmake.io), or give it with "
+     "-DXMAKE_CMD=/path/to/xmake.", "PK300", "xmake"),
+    ("https://example.com/x.git is fetched with git, and git is not on\n  PATH: install git.", "PK300", "git"),
+    ("/p/deps.json: package 'fmt': 'cmake.targets' must be an array of strings.", "PK500", "correct deps.json, or")])
+def test_mistakes_with_packages(said, code, fix):
+    text = (f"CMake Error at cmake/projectkit/Dependencies.cmake:500 (message):\n  {said}\nCall Stack (most recent "
+            "call first):\n  tests/CMakeLists.txt:1 (pk_deps_find)\n")
+    found, _why, fixes, *_ = P.diagnose("configure", "cmake", text)
+    assert found == code and fix in str(fixes[0]), fixes
+
+
+# No network, a proxy that is off, a proxy with a certificate of its own: PK402 with the server's name,
+# not a mistake in deps.json
+@pytest.mark.parametrize("step, tool, said, why, fix", [
+    ("configure", "cmake", "CMake Error at cmake/projectkit/Dependencies.cmake:415 (message):\n  could not fetch "
+     "https://github.com/cpm-cmake/CPM.cmake.git at v0.43.2 (git\n  fetch;origin):\n\n  fatal: unable to access "
+     "'https://github.com/cpm-cmake/CPM.cmake.git/': Failed\n  to connect to 127.0.0.1 port 9 after 0 ms: Couldn't "
+     "connect to server\n", "no connection to github.com", "HTTPS_PROXY"),
+    ("configure", "cmake", "CMake Error at x.cmake:1 (message):\n  fatal: unable to access "
+     "'https://example.com/a.git/': SSL certificate problem:\n  unable to get local issuer certificate\n",
+     "example.com answered with a certificate this machine doesn't trust: a proxy between you and it has its own",
+     "http.sslCAInfo"),
+    ("deps", "conan", "ERROR: Package 'fmt/11.0.2' not resolved: Unable to connect to remote "
+     "conancenter=https://center2.conan.io\nHTTPSConnectionPool(host='center2.conan.io', port=443): Max retries "
+     "exceeded (Caused by SSLError(...))\n",
+     "the remote conancenter answered with a certificate Conan doesn't trust: a proxy between you and it has its own",
+     "cacert_path"),
+    ("deps", "conan", "ERROR: Package 'fmt/11.0.2' not resolved: Unable to connect to remote "
+     "conancenter=https://center2.conan.io\n", "Conan could not reach the remote conancenter", "check the network")])
+def test_no_network(step, tool, said, why, fix):
+    code, told, fixes, *_ = P.diagnose(step, tool, said)
+    assert (code, told) == ("PK402", why) and fix in str(fixes[0]), fixes
+
+
+# A download that failed with a warning isn't why the configure failed
+def test_a_warning_about_the_network():
+    said = ("-- fetching the sample data\nCMake Warning at data.cmake:4 (message):\n  no sample data: Couldn't resolve "
+            "host name (https://example.com/data.zip)\nCall Stack (most recent call first):\n  CMakeLists.txt:9 "
+            "(include)\n\n-- status: Could not connect to https://example.com\n")
+    code, why, *_ = P.diagnose("configure", "cmake", said + "CMake Error at CMakeLists.txt:12 (add_subdirectory):\n  "
+                               "add_subdirectory given source \"nosuch\" which is not an existing directory.\n")
+    assert code != "PK402" and "example.com" not in why, why
+
+
+# Windows' tools end their lines with \r\n: every reader finds the same in them
+@pytest.mark.parametrize("step, tool, said", [
+    ("build", "ninja", "FAILED: x\nld.lld: error: undefined symbol: WinMain\n>>> referenced by libmingw32.a(x.o)\n"),
+    ("build", "ninja", "FAILED: x.exe\nC:/m/bin/ld.exe: cannot find -lnosuch: No such file or directory\n"),
+    ("build", "ninja", "FAILED: x.exe\nb.cpp.obj : error LNK2005: main already defined in a.cpp.obj\n"),
+    ("build", "ninja", "FAILED: a.obj\nas.exe: memory exhausted\n"), ("test", "ctest", CTEST),
+    ("build", "ninja", NINJA_COMPILE), ("configure", "cmake", CMAKE_FIND_PACKAGE)])
+def test_line_ends_of_windows(step, tool, said):
+    assert P.diagnose(step, tool, said.replace("\n", "\r\n")) == P.diagnose(step, tool, said)
+
+
+# musl's and the BSDs' own words for a machine in the way
+@pytest.mark.parametrize("said, code", [
+    ("cc1plus: error: a.o: Out of memory", "PK607"), ("ld: a.o: No file descriptors available", "PK215"),
+    ("as: a.o: Quota exceeded", "PK215"), ("ld: error: a.o: Disc quota exceeded", "PK215")])
+def test_the_machine_in_other_words(said, code):
+    assert P.diagnose("build", "ninja", f"[1/2] Building CXX object a.o\nFAILED: a.o\n{said}\n")[0] == code

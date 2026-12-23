@@ -6,8 +6,9 @@ from __future__ import annotations
 import os
 import re
 import sys
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
+from .. import systems, tools
 from ..problems import fix_hint, fix_run, short_path
 from . import Context, Diagnosis, LineFilter, documents, excerpt, line_filter, reader
 
@@ -44,6 +45,11 @@ class CMakeFilter(LineFilter):
             self.block = "glob"  # the globs noticed a change; the error says so when it matters
             return False, ""
         if self.block == "glob" and (not text.strip() or re.match(r"\s+[-+]", text)):
+            return False, ""
+        if re.match(r"Preset (?:CMake|environment) variables:$", text):
+            self.block = "preset"  # which CMake lists again with every --preset
+            return False, ""
+        if self.block == "preset" and (not text.strip() or text.startswith("  ")):
             return False, ""
         self.block = ""
         if text.startswith("-- "):
@@ -147,13 +153,110 @@ def glob_changes(text: str) -> Tuple[List[str], List[str]]:
     return removed, added
 
 
+def program_fix(tool: str) -> Dict[str, object]:
+    argv = tools.python_install(tool)
+    return fix_run(argv, f"installs the newest {tool}") if argv else fix_hint(f"pipx install {tool}")
+
+
 def compiler_hint() -> str:
-    if sys.platform == "win32" or os.environ.get("MSYSTEM"):
-        prefix = os.environ.get("MINGW_PACKAGE_PREFIX") or "mingw-w64-ucrt-x86_64"
-        return f"pacman -S {prefix}-toolchain    (MSYS2; or install Visual Studio Build Tools)"
-    if sys.platform == "darwin":
-        return "xcode-select --install"
-    return "sudo apt install build-essential    (or your distribution's compiler package)"
+    return systems.hint("gcc") + ("    (or Visual Studio's Build Tools)" if sys.platform == "win32" else "")
+
+
+def tools_words(said: List[str]) -> Tuple[str, List[str]]:
+    """What the compiler and the linker said in a test build of CMake's, without the commands around it: the line
+    that says what is wrong, and all of them."""
+    words = [line for line in map(str.strip, said) if line and " -o " not in line and not re.match(
+        r"It fails with|is not able|Change Dir|Run Build|FAILED|\[\d+/\d+\]|ninja: build stopped", line)]
+    error = next((line for line in words
+                  if re.search(r"error|fatal|cannot |not found|denied|No such|\*\*\*|license", line)), "")
+    return error, words if len(words) > 1 else []
+
+
+def no_lto(text: str, said: str) -> Diagnosis:
+    """check_ipo_supported() failed. Its output is wrapped like a message: a paragraph for every line."""
+    error, _ = tools_words([" ".join(part.split()) for part in re.split(r"\n\s*\n", said)])
+    kind = "clang" if re.search(r"CXX compiler identification is \w*Clang", text) else "gcc"
+    fixes = [fix_hint("pk build --no-lto")]
+    if "LLVMgold" in said:
+        fixes.insert(0, fix_hint("install the package with LLVMgold.so, clang's plugin for the linker (llvm-gold), or "
+                                 "lld and set LDFLAGS=-fuse-ld=lld"))
+    return Diagnosis("PK300", f"{kind} can't link with --lto here{': ' + error if error else ''}", fixes, [])
+
+
+def broken_compiler(language: str, compiler: str, said: str) -> Diagnosis:
+    """CMake's own test program doesn't compile."""
+    error, words = tools_words(said.splitlines())
+    flags = [name for name in ("CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS") if os.environ.get(name)]
+    if re.search(r"xcrun: error|active developer path|No developer tools", said):
+        cause = "xcode-select --install    (Apple's command line tools: an update of macOS can remove them)"
+    elif "Xcode license" in said:
+        cause = "sudo xcodebuild -license accept"
+    elif flags:
+        cause = f"check {', '.join(f'{name}={os.environ[name]}' for name in flags)} in the environment, or unset it"
+    else:
+        cause = f"install the compiler again, a part of it is missing: {compiler_hint()}"
+    return Diagnosis("PK501", f"the {language} compiler {short_path(compiler)} can't build an empty program"
+                              f"{': ' + error if error else ''}", [fix_hint(cause)], words)
+
+
+KINDS = {"GNU": "gcc", "Clang": "clang", "AppleClang": "apple-clang"}
+
+
+def old_compiler(text: str, language: str, value: str, context: Context) -> Diagnosis:
+    """The compiler has no flag for the project's C++ or C standard."""
+    from .. import standards
+
+    label = f"C++{value}" if language == "CXX" else f"C{value}"
+    named = re.search(rf"The {language} compiler identification is (\w+) (\d+)", text)
+    kind = KINDS.get(named.group(1), "") if named else ""
+    fixes: List[Dict[str, object]] = []
+    if named and kind:
+        wanted = standards.from_cmake(str(context.get("root", "."))) or \
+            standards.Standards(standards.DEFAULT_CXX, standards.DEFAULT_C)
+        fits = standards.newest_for(kind, int(named.group(2)), wanted)
+        if fits != wanted:
+            fixes.append(fix_run(["pk", "std", fits.cxx, fits.c], f"the newest standards {kind} {named.group(2)} has"))
+        need = standards.MINIMUMS[kind]["cxx" if language == "CXX" else "c"].get(value)
+        fixes.append(fix_hint(f"a newer compiler{f': {label} needs {kind} {need} or newer' if need else ''}    "
+                              "(pk build --toolchain=NAME picks one)"))
+        return Diagnosis("PK401", f"{kind} {named.group(2)} has no {label}", fixes,
+                         docs=(f"{CMAKE}/prop_tgt/{language}_STANDARD.html",))
+    return Diagnosis("PK401", f"this compiler has no {label}, or this CMake doesn't know its flag for it",
+                     [fix_hint("pk std CXX C    (older standards)"), fix_hint("a newer compiler or CMake")],
+                     docs=(f"{CMAKE}/prop_tgt/{language}_STANDARD.html",))
+
+
+# What git, curl (CMake's downloads) and vcpkg say when a server can't be reached
+UNREACHABLE = re.compile(r"Could not resolve (?:host|proxy)|Couldn't (?:resolve|connect)"
+                         r"|Failed to connect to|Could not connect to"
+                         r"|Connection (?:timed out|refused|reset)|Operation timed out"
+                         r"|Timeout was reached|Network is unreachable|Temporary failure in name resolution"
+                         r"|CONNECT tunnel failed|from proxy after CONNECT|Proxy Authentication Required",
+                         re.IGNORECASE)
+CERTIFICATE = re.compile(r"SSL certificate problem|certificate verif(?:y|ication) failed|local issuer certificate"
+                         r"|SSL peer certificate|CERT_TRUST|SEC_E_UNTRUSTED_ROOT", re.IGNORECASE)
+
+
+@reader("configure", order=40)
+@reader("deps", order=60)
+def no_network(text: str, context: Context) -> Optional[Diagnosis]:
+    # not from a warning or a status line, which a configure that fails on something else can have too
+    text = re.sub(r"^CMake (?:Deprecation )?Warning.*?(?=^CMake |^-- |\Z)|^-- [^\n]*$", "", text,
+                  flags=re.MULTILINE | re.DOTALL)
+    flat = re.sub(r"\s+", " ", text)
+    found = CERTIFICATE.search(flat) or UNREACHABLE.search(flat)
+    if not found or "Unable to connect to remote" in flat:  # that one is Conan's, which says which remote
+        return None
+    hosts = re.findall(r"https?://(?:[^/@\s]*@)?([\w.-]+)", flat[:found.end()])
+    host = hosts[-1] if hosts else "the server"
+    if CERTIFICATE.search(flat):
+        why = f"{host} answered with a certificate this machine doesn't trust: a proxy between you and it has its own"
+        fixes = [fix_hint("git config --global http.sslCAInfo FILE.pem    (the proxy's certificate, from who runs it)"),
+                 fix_hint("SSL_CERT_FILE=FILE.pem in the environment    (CMake's own downloads)")]
+    else:
+        why = f"no connection to {host}"
+        fixes = [fix_hint("check the network, or HTTPS_PROXY when there is a proxy, then run the command again")]
+    return Diagnosis("PK402", why, fixes, docs=("kit:PK_DEP.md#behind-a-proxy-offline-or-with-a-mirror",))
 
 
 @reader("configure", order=50)
@@ -166,14 +269,68 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
     match = re.search(r"No CMAKE_(C|CXX)_COMPILER could be found", text)
     if match:
         language = "C++" if match.group(1) == "CXX" else "C"
-        return Diagnosis("PK501", f"CMake found no {language} compiler", [
-            fix_hint(compiler_hint()), fix_run(["pk", "configure", "--reset"], "after installing it")], details,
+        fixes = [fix_hint(compiler_hint()), fix_run(["pk", "configure", "--reset"], "after installing it")]
+        if os.name == "nt":
+            from .. import msvc
+
+            if msvc.installations():
+                fixes.insert(0, fix_run(["pk", "build", "--toolchain=msvc"], "with the Visual Studio that is here"))
+            elif tools.find("gcc") and not tools.yours("gcc"):  # winget's, say: only new terminals have it
+                fixes.insert(0, fix_hint(f"open a new terminal: {tools.find('gcc')} is installed, and not on this "
+                                         "one's PATH"))
+        return Diagnosis("PK501", f"CMake found no {language} compiler", fixes, details,
             (f"{CMAKE}/variable/CMAKE_LANG_COMPILER.html",))
+
+    # LLVM's clang on a Windows without Visual Studio: it has no libraries of its own
+    if re.search(r"No CMAKE_RC_COMPILER could be found|could not open '(?:libcmtd?|msvcrtd?|oldnames|kernel32)\.lib'",
+                 text, re.IGNORECASE) and re.search(r"compiler identification is Clang", text):
+        return Diagnosis("PK501", "this clang builds with Visual Studio's libraries and the Windows SDK, and they are "
+                                  "not here", [
+            fix_hint("winget install Microsoft.VisualStudio.2022.BuildTools    (then add 'Desktop development with "
+                     "C++' in its installer)"),
+            fix_hint("or a compiler that brings its own, from MSYS2: pacman -S mingw-w64-ucrt-x86_64-clang (or -gcc)")],
+            details)
+
+    # CC=clang and no CXX: CMake takes the g++ it finds for C++
+    if re.search(r"current\s+configuration\s+mixes\s+Clang\s+and", text):
+        return Diagnosis("PK501", "C and C++ got two compilers that don't go together on Windows: CC or CXX names one, "
+                                  "and CMake found the other itself", [
+            fix_hint("pk build --toolchain=NAME    (clang, gcc or msvc: it sets both)"),
+            fix_hint("or set both CC and CXX, or neither")], details)
+
+    match = re.search(r"The (\S+) compiler\s+\"([^\"]+)\"\s+is not able to compile a simple test program\.(.*?)"
+                      r"CMake will not be able to correctly generate", text, re.DOTALL)
+    if match:
+        return broken_compiler(match.group(1), match.group(2), match.group(3))
+
+    match = re.search(r"_LTO\s+is\s+on\s+but\s+this\s+toolchain\s+cannot\s+do\s+it:(.*?)(?:Call Stack|\Z)", text,
+                      re.DOTALL)
+    if match:
+        return no_lto(text, match.group(1))
+
+    match = re.search(r"This toolchain cannot build with\s+(\S+);\s+the\s+runtime\s+library\s+is", text)
+    if match:
+        from .compilers import runtime_fixes
+
+        kind = "clang" if re.search(r"CXX compiler identification is \w*Clang", text) else "gcc"
+        return Diagnosis("PK300", f"{kind}'s runtime library for {match.group(1)} is not installed",
+                         runtime_fixes(kind), details)
+
+    match = re.search(r'requires the language dialect\s+"(CXX|C)(\d+)"', text)
+    if match:
+        return old_compiler(text, match.group(1), match.group(2), context)
+
+    match = re.search(r"Running\s+'([^']+)'\s+'--version'\s+failed with:\s+(\S[^\n]*)", text)
+    if match:
+        tool = re.sub(r"\.exe$", "", os.path.basename(match.group(1)))
+        fixes = [program_fix("ninja")] if tool == "ninja" else [fix_hint(f"install {tool} again")]
+        return Diagnosis("PK300", f"{match.group(1)} is there but does not run: {match.group(2).strip()}", fixes,
+                         details)
 
     match = re.search(r"CMake (\d+\.\d+(?:\.\d+)?) or higher is required\.\s+You are running version (\S+)", text)
     if match:
         return Diagnosis("PK502", f"the project needs CMake {match.group(1)}, this one is {match.group(2)}",
-                         [fix_hint("python -m pip install -U cmake    (or: pipx install cmake)")], details)
+                         [program_fix("cmake")], details)
 
     match = (re.search(r'Could not find a package configuration file provided by\s+"([^"]+)"', text)
              or re.search(r'By not providing "Find([^"]+)\.cmake"', text))
@@ -210,9 +367,33 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
             fix_run(["pk", "configure", "--reset"], "configure it fresh")], details)
 
     match = re.search(r"Could not find toolchain file:?\s*\"?([^\s\"]+)", text)
+    if match and match.group(1) == os.environ.get("CMAKE_TOOLCHAIN_FILE"):
+        return Diagnosis("PK202", f"the environment variable CMAKE_TOOLCHAIN_FILE names {match.group(1)}, which is "
+                                  "not there", [fix_hint("unset CMAKE_TOOLCHAIN_FILE    (or point it at the file)")],
+                         details)
     if match:
         return Diagnosis("PK505", f"{match.group(1)} does not exist", [
             fix_run(["pk", "deps", "--update"], "install the dependencies again, which writes it")], details)
+
+    # after the toolchain file: without that CMake finds no build program either
+    if "CMake was unable to find a build program corresponding to" in text:
+        name = re.search(r'corresponding to\s+"([^"]+)"', text)
+        generator = name.group(1) if name else "the generator"
+        from .. import generators
+
+        tool = generators.tool(generator) or "its build tool"
+        fixes = [program_fix("ninja")] if tool == "ninja" else [fix_hint(f"install {tool}")]
+        if tool == "ninja" and tools.find("make"):
+            fixes.append(fix_run(["pk", "build", "-G", "make"], "build with make instead", rerun=False))
+        return Diagnosis("PK300", f"{generator} needs {tool}, which is not on PATH", fixes, details)
+
+    match = re.search(r"need (xmake), and it\s+is\s+not\s+on\s+PATH|and (git)\s+is\s+not\s+on\s+PATH", text)
+    if match:
+        tool = match.group(1) or match.group(2)
+        fix = program_fix(tool)
+        if tool == "xmake" and sys.platform.startswith("linux"):  # few distributions have a package of it
+            fix = fix_hint("curl -fsSL https://xmake.io/shget.text | bash    (xmake's installer)")
+        return Diagnosis("PK300", f"a package's manager needs {tool}, which is not on PATH", [fix], details)
 
     where, what = first_error(text)
     removed, _added = glob_changes(text)
@@ -232,6 +413,20 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
 
     if "CMake Error" not in text:
         return None
-    return Diagnosis("PK500", f"{where + ': ' if where else ''}{what}{noticed}",
-                     [fix_hint("pk configure --reset    (when the build tree itself is the problem)")],
-                     error_blocks(text))
+    match = re.search(r"No sources found for '([^']+)' in (?:no 'SOURCE_DIR'|its folders)", what)
+    if match:
+        return Diagnosis("PK506", f"{where}: {match.group(1)} has no source files", [
+            fix_hint(f"pk_create_app(NAME {match.group(1)} DEFAULT_DIRS)    (takes what is in its own folder)"),
+            fix_hint("or name them: SOURCES a.cpp b.cpp, SOURCE_DIR folder")], details)
+    place = re.match(r"(?:(?:Error (?:in cmake code )?)?at )?(?P<file>(?:[A-Za-z]:)?[^:\n]+):(?P<line>\d+)",
+                     where or what)
+    fixes = [fix_hint("pk configure --reset    (when the build tree itself is the problem)")]
+    if place and not is_kit_file(place.group("file")) and "CMakeFiles" not in place.group("file"):
+        file, line = short_path(place.group("file")), place.group("line")
+        fixes = [fix_hint(f"correct {file} line {line}")]
+        if re.match(r"CMake Error at [^\n]*projectkit/Dependencies\.cmake:", text[text.index("CMake Error"):]):
+            fixes = [fix_hint(f"correct deps.json, or the call in {file} line {line}    (PK_DEP.md)")]
+        if re.search(r'"(?:<<<<<<<|=======|>>>>>>>)', what):
+            fixes = [fix_hint(f"settle the merge conflict in {file}: keep what is right, and delete its <<<<<<<, "
+                              "======= and >>>>>>> lines")]
+    return Diagnosis("PK500", f"{where + ': ' if where else ''}{what}{noticed}", fixes, error_blocks(text))

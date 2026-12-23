@@ -38,6 +38,13 @@ python -m pytest -q
 The latest `ci` run on `main` must have passed. Docs-only commits don't run
 it; when in doubt, run it by hand (Actions, ci, Run workflow).
 
+So must the stress test, which `ci` doesn't run because it takes an hour or
+two. Start it the day before, and look at every red job in it:
+
+```bash
+gh workflow run stress.yml
+```
+
 ### 2. Bump the version
 
 One file holds it, everything else reads it:
@@ -53,6 +60,8 @@ In `CHANGELOG.md`:
 - rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (today, UTC) and put a
   new, empty `## [Unreleased]` above it
 - drop the empty `### ...` headings from the new section
+- a long section starts with a short version: what is new in a few lines, and
+  what somebody has to change in a project made with the last release
 - at the bottom, point `[Unreleased]` at `compare/vX.Y.Z...HEAD` and add
   `[X.Y.Z]: https://github.com/cooldood155/QCDX/releases/tag/vX.Y.Z` above the
   previous version's line

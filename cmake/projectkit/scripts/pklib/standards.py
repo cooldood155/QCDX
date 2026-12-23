@@ -14,13 +14,15 @@ prebuilt binaries for them.
 'pk std' reads and writes both places, so they never disagree. A project
 made with QCDX 0.3.x or older has no standards profile: its profiles set
 the standards themselves, and the first 'pk std CXX C' moves them into one.
+A project that 'pk adopt' made sets them itself, in its CMakeLists.txt's
+set(CMAKE_CXX_STANDARD ..), and that is what 'pk std' reads and writes there.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from typing import List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 CXX_STANDARDS = ("17", "20", "23", "26")
 C_STANDARDS = ("99", "11", "17", "23")
@@ -45,6 +47,8 @@ PROFILE = """\
 
 INCLUDE = "include(standards)"
 SETUP = re.compile(r"pk_project_setup\s*\(([^)]*)\)", re.IGNORECASE)
+OWN = re.compile(r"^[ \t]*set\s*\(\s*CMAKE_(?P<language>CXX|C)_STANDARD\s+\"?(?P<value>\d+)\b",
+                 re.MULTILINE | re.IGNORECASE)
 
 
 class Standards(NamedTuple):
@@ -56,6 +60,11 @@ class StandardsError(Exception):
     pass
 
 
+def said(wanted: Standards) -> str:
+    """'C++17 / C11', without a language that has no standard."""
+    return " / ".join(name + value for name, value in (("C++", wanted.cxx), ("C", wanted.c)) if value)
+
+
 def check(cxx: str, c: str) -> None:
     if cxx not in CXX_STANDARDS:
         raise StandardsError(f"C++ standard '{cxx}' is not one of {', '.join(CXX_STANDARDS)}")
@@ -63,16 +72,17 @@ def check(cxx: str, c: str) -> None:
         raise StandardsError(f"C standard '{c}' is not one of {', '.join(C_STANDARDS)}")
 
 
-def read_text(path: str) -> Optional[str]:
+def read_text(path: str, newline: Optional[str] = None) -> Optional[str]:
+    """A text file, or None; newline="" keeps its line endings."""
     try:
-        with open(path, encoding="utf-8") as file:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline=newline) as file:
             return file.read()
     except OSError:
         return None
 
 
 def write_text(path: str, text: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(text)
 
 
@@ -105,6 +115,31 @@ def from_cmake(root: str) -> Optional[Standards]:
     return Standards(cxx.group(1) if cxx else DEFAULT_CXX, c.group(1) if c else DEFAULT_C)
 
 
+def own(root: str) -> Dict[str, List[Tuple[str, int]]]:
+    """What a CMakeLists.txt without pk_project_setup() sets itself: the (value, line)s of
+    "cxx" and of "c". They win over Conan's and pk's."""
+    text = read_text(os.path.join(root, "CMakeLists.txt")) or ""
+    found: Dict[str, List[Tuple[str, int]]] = {"cxx": [], "c": []}
+    for match in () if SETUP.search(text) else OWN.finditer(text):
+        found[match.group("language").lower()].append((match.group("value"), text.count("\n", 0, match.start()) + 1))
+    return found
+
+
+def set_own(root: str, cxx: str, c: str) -> None:
+    """Writes the given standards into those lines, a language without one next to the other's."""
+    path = os.path.join(root, "CMakeLists.txt")
+    text = read_text(path, newline="") or ""
+    for language, value in (("CXX", cxx), ("C", c)):
+        lines = list(OWN.finditer(text))
+        mine = [match for match in lines if match.group("language").upper() == language]
+        if value and mine:
+            text = text[:mine[0].start("value")] + value + text[mine[0].end("value"):]
+        elif value and lines:
+            end = "\r\n" if "\r\n" in text else "\n"
+            text = text[:lines[0].start()] + f"set(CMAKE_{language}_STANDARD {value}){end}" + text[lines[0].start():]
+    write_text(path, text)
+
+
 def legacy(profiles: str, native: str) -> Optional[Standards]:
     """What an older project's native profile sets for everything."""
     text = read_text(os.path.join(profiles, native)) or ""
@@ -133,7 +168,7 @@ def set_cmake(root: str, wanted: Standards) -> bool:
     """Rewrites pk_project_setup()'s CXX_STANDARD and C_STANDARD; False when
     CMakeLists.txt has no pk_project_setup() call."""
     path = os.path.join(root, "CMakeLists.txt")
-    text = read_text(path)
+    text = read_text(path, newline="")
     match = SETUP.search(text or "")
     if text is None or not match:
         return False
@@ -176,6 +211,16 @@ def adopt(path: str) -> bool:
     return True
 
 
+def profile_text(text: Optional[str], wanted: Standards) -> str:
+    """profiles/standards with other standards in it, and every other line of it as it was."""
+    for name, value in (("cppstd", wanted.cxx), ("cstd", wanted.c)):
+        text, found = re.subn(rf"^([ \t]*&:compiler\.{name}[ \t]*=[ \t]*)\S+", rf"\g<1>{value}", text or "",
+                              flags=re.MULTILINE)
+        if not found:
+            return PROFILE.format(cxx=wanted.cxx, c=wanted.c)
+    return text
+
+
 def profiles_to_adopt(profiles: str) -> List[str]:
     """Profiles that set the project's standards themselves: every profile
     but this one that is a Conan profile with a [settings] section."""
@@ -199,7 +244,7 @@ def write(root: str, profiles: str, wanted: Standards) -> List[str]:
     check(wanted.cxx, wanted.c)
     changed = []
     path = os.path.join(profiles, PROFILE_NAME)
-    text = PROFILE.format(cxx=wanted.cxx, c=wanted.c)
+    text = profile_text(read_text(path), wanted)
     if read_text(path) != text:
         os.makedirs(profiles, exist_ok=True)
         write_text(path, text)

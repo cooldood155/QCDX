@@ -116,12 +116,21 @@ TOOLCHAIN_LINES = {
 TOOLCHAIN = TOOLCHAIN_LINES["conan"]
 
 VCPKG_JSON = "vcpkg.json"
+VCPKG_LAST = ".pk-vcpkg.json"  # in build/: what pk wrote last
 VCPKG_COMMENT = "Written by pk from deps.json (its packages on vcpkg): change deps.json, not this file."
 TESTS_FEATURE = "tests"
 
 
 class ManagerError(Exception):
     pass
+
+
+class EditedError(ManagerError):
+    """Somebody edited a file pk writes: `ports` they added, `gone` they took out."""
+
+    def __init__(self, message: str, ports: Sequence[str] = (), gone: Sequence[str] = ()):
+        super().__init__(message)
+        self.ports, self.gone = list(ports), list(gone)
 
 
 def manifest_path(root: str) -> str:
@@ -131,11 +140,26 @@ def manifest_path(root: str) -> str:
 def load(root: str) -> Dict[str, object]:
     """deps.json as an object; {} when it's missing or not valid JSON."""
     try:
-        with open(manifest_path(root), encoding="utf-8") as file:
+        with open(manifest_path(root), encoding="utf-8", errors="surrogateescape") as file:
             data = json.load(file)
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def broken(root: str) -> str:
+    """What is wrong with deps.json when it can't be read at all, or ''."""
+    path = manifest_path(root)
+    if not os.path.lexists(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as file:
+            data = json.load(file)
+    except OSError as error:
+        return f"deps.json can't be read: {error.strerror or error}"
+    except ValueError as error:
+        return f"deps.json is not valid JSON: {error}"
+    return "" if isinstance(data, dict) else "deps.json is not a JSON object ({ ... })"
 
 
 def read(root: str) -> str:
@@ -403,26 +427,101 @@ def vcpkg_text(data: Dict[str, object]) -> Optional[str]:
     return None if manifest is None else json.dumps(manifest, indent=2) + "\n"
 
 
-def write_vcpkg_json(root: str, data: Optional[Dict[str, object]] = None) -> Optional[str]:
+def edited_fixes(error: EditedError) -> List[str]:
+    """The ways out of an EditedError, as commands."""
+    return ([f"pk dep add {name}/VERSION --manager vcpkg --cmake-package NAME --target NAME::NAME    (its CMake names)"
+             for name in error.ports[:3]]
+            + [f"pk dep remove {name}" for name in error.gone[:3]]
+            + ["pk dep switch    (writes vcpkg.json from deps.json again, whatever is in it now)"])
+
+
+def read_file(path: str) -> Optional[str]:
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as file:
+            return file.read()
+    except OSError:
+        return None
+
+
+def vcpkg_ports(manifest: Dict[str, object]) -> Dict[str, object]:
+    """A vcpkg.json's dependencies: {"fmt": ..., "catch2 (tests)": ...}."""
+    features = manifest.get("features")
+    sections = [("", manifest)] + [(f" ({name})", section) for name, section in
+                                   (features.items() if isinstance(features, dict) else [])]
+    return {(str(item.get("name", "?")) if isinstance(item, dict) else str(item)) + label: item
+            for label, section in sections if isinstance(section, dict)
+            for item in section.get("dependencies") or []}
+
+
+def vcpkg_edits(old: str, known: str) -> Tuple[List[str], List[str]]:
+    """What vcpkg.json has that a text pk wrote (or would write) doesn't, and the ports it lacks."""
+    try:
+        here = json.loads(old)
+        ports, written = vcpkg_ports(here), json.loads(known)
+    except (AttributeError, TypeError, ValueError):
+        return ["something in it that isn't a vcpkg manifest"], []
+    mine = vcpkg_ports(written)
+    more = [name for name in ports if name not in mine]
+    more += [f'"{key}" for {name}' for name, item in ports.items() if name in mine and isinstance(item, dict)
+             for key in item if key != "name" and key not in (mine[name] if isinstance(mine[name], dict) else {})]
+    more += [f'"{key}"' for key in here if key not in written and key != "features"]
+    return more, [name for name in mine if name not in ports]
+
+
+def check_vcpkg_json(root: str, text: Optional[str], before: Optional[Dict[str, object]] = None,
+                     force: bool = False) -> None:
+    """Raises when writing `text` would lose a vcpkg.json that isn't pk's, or
+    (without `force`) what somebody changed in pk's ('vcpkg add port zlib').
+    An edit is what differs from every text pk is known to have written: the
+    last one (build/ keeps it), the one for `before` (deps.json as it was
+    before this command) and `text`."""
+    old = read_file(os.path.join(root, VCPKG_JSON))
+    if old is None or old == text:
+        return
+    if VCPKG_COMMENT not in old:
+        if text is not None:
+            raise ManagerError(f"{VCPKG_JSON} was not written by pk; pk writes it from deps.json, so move its "
+                               "dependencies into deps.json (\"manager\": \"vcpkg\") and delete it")
+        return
+    if force:
+        return
+    last = read_file(os.path.join(root, "build", VCPKG_LAST))
+    was = vcpkg_text(before) if before else None
+    known = [vcpkg_edits(old, each) for each in (last, was, text) if each]
+    if old in (last, was) or not known:
+        return
+    more = [name for name in known[0][0] if all(name in each[0] for each in known)]
+    gone = [name for name in known[0][1] if all(name in each[1] for each in known)] if last or was else []
+    if more:
+        raise EditedError(f"{VCPKG_JSON} has {', '.join(more)}, and deps.json, which pk writes it from, doesn't",
+                          [name for name in more if re.match(r"[\w-]+$", name)])
+    if gone:
+        raise EditedError(f"{VCPKG_JSON} doesn't have {', '.join(gone)} any more, and deps.json, which pk writes it "
+                          "from, does", gone=[name.split(" ")[0] for name in gone])
+    if last is not None and last == text:
+        raise EditedError(f"{VCPKG_JSON} was edited, and pk writes it from deps.json")
+
+
+def write_vcpkg_json(root: str, data: Optional[Dict[str, object]] = None,
+                     before: Optional[Dict[str, object]] = None, force: bool = False) -> Optional[str]:
     """Writes vcpkg.json when deps.json has packages on vcpkg, removes the one
-    pk wrote when it has none; returns the path when it changed."""
+    pk wrote when it has none; returns the path when it changed. `force`
+    writes over what somebody put in pk's."""
     path = os.path.join(root, VCPKG_JSON)
     text = vcpkg_text(load(root) if data is None else data)
-    try:
-        with open(path, encoding="utf-8") as file:
-            old: Optional[str] = file.read()
-    except OSError:
-        old = None
+    check_vcpkg_json(root, text, before, force)
+    old = read_file(path)
+    last_path = os.path.join(root, "build", VCPKG_LAST)
     if text is None:
         if old is not None and VCPKG_COMMENT in old:
             os.remove(path)
             return path
         return None
+    if read_file(last_path) != text:
+        os.makedirs(os.path.dirname(last_path), exist_ok=True)
+        write_text(last_path, text)
     if old == text:
         return None
-    if old is not None and VCPKG_COMMENT not in old:
-        raise ManagerError(f"{VCPKG_JSON} was not written by pk; pk writes it from deps.json, so move its "
-                           "dependencies into deps.json (\"manager\": \"vcpkg\") and delete it")
     write_text(path, text)
     return path
 
@@ -694,7 +793,7 @@ def conda_lib_dir(prefix: str) -> str:
 # ---------------------------------------------------------------------------
 
 def write_text(path: str, text: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(text)
 
 
@@ -708,7 +807,7 @@ def presets_toolchain(path: str) -> str:
     """'conan', 'vcpkg', '' (none) or 'mixed': the toolchain the native build
     type presets have now."""
     try:
-        with open(path, encoding="utf-8", newline="") as file:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as file:
             text = file.read()
     except OSError:
         return ""
@@ -732,7 +831,7 @@ def set_presets(path: str, conan: Optional[bool] = None, toolchain: Optional[str
     if toolchain is None:
         toolchain = "conan" if conan else ""
     try:
-        with open(path, encoding="utf-8", newline="") as file:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as file:
             text = file.read()
     except OSError:
         return False
@@ -750,7 +849,8 @@ def set_presets(path: str, conan: Optional[bool] = None, toolchain: Optional[str
     return True
 
 
-def apply(root: str, presets: str, data: Optional[Dict[str, object]] = None) -> List[str]:
+def apply(root: str, presets: str, data: Optional[Dict[str, object]] = None,
+          before: Optional[Dict[str, object]] = None, force: bool = False) -> List[str]:
     """Gives the presets the toolchain deps.json's managers need and writes (or
     removes) vcpkg.json; returns what changed."""
     data = load(root) if data is None else data
@@ -758,7 +858,7 @@ def apply(root: str, presets: str, data: Optional[Dict[str, object]] = None) -> 
     changed = []
     if set_presets(presets, toolchain=toolchain):
         changed.append(presets)
-    written = write_vcpkg_json(root, data)
+    written = write_vcpkg_json(root, data, before, force)
     if written:
         changed.append(written)
     return changed
@@ -807,7 +907,7 @@ def switch(root: str, presets: str, manager: str) -> Tuple[List[str], List[str]]
         raise ManagerError(f"'{manager}' is not a package manager QCDX knows: {', '.join(MANAGERS)}")
     path = manifest_path(root)
     try:
-        with open(path, encoding="utf-8") as file:
+        with open(path, encoding="utf-8", errors="surrogateescape") as file:
             data = json.load(file)
     except OSError:
         data = {"schema": 1, "packages": {}}
@@ -816,6 +916,7 @@ def switch(root: str, presets: str, manager: str) -> Tuple[List[str], List[str]]
     if not isinstance(data, dict):
         raise ManagerError("deps.json's top level is not an object")
 
+    before = json.loads(json.dumps(data))
     data["manager"] = manager
     for entry in packages_of(data).values():
         if entry.get("manager") == manager:
@@ -824,18 +925,19 @@ def switch(root: str, presets: str, manager: str) -> Tuple[List[str], List[str]]
     ensure_vcpkg_baseline(data)
     data = ordered(data)
     Plan(data).toolchain  # raises when Conan and vcpkg would both be needed
+    check_vcpkg_json(root, vcpkg_text(data), before)
 
     changed = []
     text = json.dumps(data, indent=2) + "\n"
     try:
-        with open(path, encoding="utf-8") as file:
+        with open(path, encoding="utf-8", errors="surrogateescape") as file:
             old = file.read()
     except OSError:
         old = ""
     if text != old:
         write_text(path, text)
         changed.append(path)
-    changed += apply(root, presets, data)
+    changed += apply(root, presets, data, force=True)
     return changed, missing_entries(data)
 
 
@@ -843,7 +945,7 @@ def conanfile_filters(root: str) -> bool:
     """Whether conanfile.py keeps to the packages on Conan (reads their
     "manager"); older ones install every package in deps.json."""
     try:
-        with open(os.path.join(root, "conanfile.py"), encoding="utf-8") as file:
+        with open(os.path.join(root, "conanfile.py"), encoding="utf-8", errors="surrogateescape") as file:
             text = file.read()
     except OSError:
         return True

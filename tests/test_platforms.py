@@ -17,7 +17,7 @@ from test_managers import read, requires_ninja
 
 sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 
-from pklib import common, release, targets  # noqa: E402
+from pklib import common, release, targets, tools  # noqa: E402
 
 NEW = ("x86_64-linux-musl", "aarch64-linux-musl", "wasm32-emscripten", "aarch64-linux-android", "arm64-apple-ios")
 
@@ -64,10 +64,10 @@ def test_musl_keeps_glibc_binaries_out():
 def test_hosts_and_distros(tmp_path, monkeypatch):
     monkeypatch.setattr(common.platform, "system", lambda: "FreeBSD")
     assert common.host_platform() == "freebsd"
-    for text, family in (('ID=alpine\n', "alpine"), ('ID="rocky"\nID_LIKE="rhel centos fedora"\n', "fedora"),
+    for text, family in (('ID=alpine\n', "alpine"), ('ID="rocky"\nID_LIKE="rhel centos fedora"\n', "rhel"),
                          ('ID=linuxmint\nID_LIKE="ubuntu debian"\n', "debian"), ('ID=endeavouros\nID_LIKE=arch\n',
                                                                                    "arch"),
-                         ('ID="opensuse-tumbleweed"\n', "suse"), ('ID=nixos\n', "")):
+                         ('ID="opensuse-tumbleweed"\n', "suse"), ('ID=nixos\n', "nixos"), ('ID=slackware\n', "")):
         path = tmp_path / "os-release"
         path.write_text(text, encoding="utf-8")
         assert common.linux_distro(str(path)) == family, text
@@ -267,3 +267,41 @@ def test_conan_install_partial_lock_with_platform_cmake(pk, tmp_path, monkeypatc
             monkeypatch.delenv("PK_CMAKE_VERSION", raising=False)
         assert package.main(["install"], project, runner=lambda argv: seen.append(argv) or 0) == 0
         assert seen and all(("--lockfile-partial" in argv) == partial for argv in seen), seen
+
+
+# A cross target is ready when all of its toolchain is here: the C++ compiler too, an NDK, an iOS SDK
+def test_cross_targets_that_are_ready(tmp_path, monkeypatch):
+    programs = tmp_path / "bin"
+    programs.mkdir()
+    monkeypatch.setenv("PATH", str(programs))
+    for name in targets.NDK:
+        monkeypatch.delenv(name, raising=False)
+    suffix = ".exe" if os.name == "nt" else ""
+
+    def program(name):
+        (programs / (name + suffix)).write_text("#!/bin/sh\nexit 1\n")
+        (programs / (name + suffix)).chmod(0o755)
+
+    def missing(name):
+        tools.lookup.cache_clear()
+        return targets.missing_compiler(f"cross-{name}", next(entry[5] for entry in targets.RECORDS
+                                                              if entry[0] == f"cross-{name}"))
+
+    assert missing("x86_64-linux-musl") == "x86_64-linux-musl-gcc not on PATH"
+    program("x86_64-linux-musl-gcc")
+    assert missing("x86_64-linux-musl") == "x86_64-linux-musl-g++ not on PATH (x86_64-linux-musl-gcc is there)"
+    program("x86_64-linux-musl-g++")
+    assert missing("x86_64-linux-musl") == ""
+    program("aarch64-alpine-linux-musl-gcc")
+    program("aarch64-alpine-linux-musl-g++")
+    assert missing("aarch64-linux-musl") == ""
+    program("aarch64-w64-mingw32-clang")
+    assert missing("aarch64-mingw-llvm-w64").startswith("aarch64-w64-mingw32-clang++ not on PATH")
+    assert missing("aarch64-linux-android") == "no Android NDK (ANDROID_NDK_HOME names its folder)"
+    monkeypatch.setenv("ANDROID_NDK_ROOT", str(tmp_path))
+    assert missing("aarch64-linux-android") == f"no Android NDK in {tmp_path} (ANDROID_NDK_ROOT)"
+    (tmp_path / "build" / "cmake").mkdir(parents=True)
+    (tmp_path / "build" / "cmake" / "android.toolchain.cmake").write_text("")
+    assert missing("aarch64-linux-android") == ""
+    program("xcrun")  # the Command Line Tools' own, without the SDK
+    assert missing("arm64-apple-ios") == "no iOS SDK: it comes with Xcode"

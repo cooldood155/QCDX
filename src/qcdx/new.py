@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import types
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
-from . import config, errors, registry, resources
+from . import config, errors, registry, resources, system
 from .layout import tree_part
+from .readme import fit
 
 TEMPLATE_NAME = "qcdx"
+OPTIONS = ("description", "version", "author", "url", "license", "tree", "cxx-std", "c-std", "deps", "generator",
+           "tests", "kit", "ide", "vcs")
 MANAGERS = ("conan", "vcpkg", "fetch", "cpm", "xrepo", "system", "conda", "spack", "none")
 TEMPLATE_DESCRIPTION = "Template project built on ProjectKit"
 
@@ -60,7 +64,8 @@ build-time tool, all named NAME, that configures and builds right away.
   --vcs=git|none        version control: git (default, a repository and its
                         first commit) or none; pk rename, sync, tree apply and
                         release work either way. --no-git is --vcs=none
-  --force               allow a DIR that exists and is not empty
+  --force               allow a DIR that exists and is not empty; a file of
+                        yours in the project's way is kept as NAME.old
   -h, --help            this message
 
 Defaults for every flag but --description and --force can be set once, in
@@ -85,7 +90,9 @@ Supported platforms and toolchains:
 
 
 class NewError(Exception):
-    pass
+    def __init__(self, message: str, fixes: Sequence[str] = ()) -> None:
+        super().__init__(message)
+        self.fixes = list(fixes)
 
 
 def write_lf(path: Path, text: str) -> None:
@@ -97,16 +104,13 @@ def write_lf(path: Path, text: str) -> None:
         file.write(text)
 
 
-def git(args: List[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
-
-
 def git_identity() -> str:
     try:
-        name = subprocess.run(["git", "config", "user.name"], capture_output=True, text=True).stdout.strip()
-        email = subprocess.run(["git", "config", "user.email"], capture_output=True, text=True).stdout.strip()
+        name = system.git(["config", "user.name"]).stdout.strip()
+        email = system.git(["config", "user.email"]).stdout.strip()
     except OSError:
         return ""
+    name, email = name.replace('"', "'"), email.replace('"', "")
     if name and email:
         return f"{name} <{email}>"
     return name
@@ -115,7 +119,7 @@ def git_identity() -> str:
 def set_recipe_field(text: str, field: str, value: str) -> str:
     """Set (or add, after description) a class attribute of the recipe;
     an empty value removes it, so nothing of the template's recipe is kept."""
-    line = f'  {field} = "{value}"'
+    line = '  {} = "{}"'.format(field, value.replace("\\", "\\\\"))
     pattern = re.compile(rf"^[ \t]*{field}[ \t]*=.*$", re.MULTILINE)
     if not value:
         return re.sub(rf"^[ \t]*{field}[ \t]*=.*\n", "", text, count=1, flags=re.MULTILINE)
@@ -148,9 +152,22 @@ def kit_generators() -> types.SimpleNamespace:
     return kit_module("generators")
 
 
+def home_path(path: str) -> str:
+    """'~/x' as the shell means it: cmd and PowerShell pass it on as it is, and
+    so does bash after an '='."""
+    return os.path.expanduser(path) if path == "~" or path.startswith(("~/", "~\\")) else path
+
+
+def child_env(target: Path, **more: str) -> Dict[str, str]:
+    """For the new project's own pk.py: its root, and no git variables of a
+    hook that runs pk new."""
+    return dict(system.git_env(), PK_REPO_ROOT=str(target), PK_SELF_NAME="pk", NO_COLOR="1", **more)
+
+
 def resolve_tree(spec: str, omit: List[str]):
     """The tree a new project gets, checked before anything is created."""
     kit_tree = resources.kit_tree()
+    spec = home_path(spec)
     if spec and os.path.isfile(spec):
         spec = os.path.abspath(spec)
     try:
@@ -175,14 +192,13 @@ def apply_tree(target: Path, tree) -> None:
     try:
         write_lf(Path(conf), tree.to_conf())
         script = target / "scripts" / "pk.py"
-        env = dict(os.environ, PK_REPO_ROOT=str(target), PK_SELF_NAME="pk")
-        result = subprocess.run([sys.executable, str(script), "tree", "apply", conf, "--yes", "--no-commit"],
-                                cwd=str(target), env=env, capture_output=True, text=True)
+        result = system.run([sys.executable, str(script), "tree", "apply", conf, "--yes", "--no-commit"], target,
+                            child_env(target))
     finally:
         os.remove(conf)
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
-        raise NewError(f"moving the project to its tree failed (output above); {target} has the classic tree")
+        raise NewError("moving the project to its tree failed (output above)")
     marker = "still name an old path"
     if marker in result.stdout:
         sys.stderr.write("  pk new: these lines still name a classic path (a QCDX bug, please report it):\n"
@@ -192,26 +208,31 @@ def apply_tree(target: Path, tree) -> None:
 def set_standards(target: Path, cxx: str, c: str) -> None:
     """The project's own 'pk std', after the tree is applied (it finds the
     profiles wherever the tree put them)."""
-    script = tree_part(target, "scripts", "scripts") / "pk.py"
     args = [f"--cxx={cxx}"] if cxx else []
     args += [f"--c={c}"] if c else []
-    env = dict(os.environ, PK_REPO_ROOT=str(target), PK_SELF_NAME="pk", NO_COLOR="1")
-    result = subprocess.run([sys.executable, str(script), "std", *args], cwd=str(target), env=env,
-                            capture_output=True, text=True)
-    if result.returncode != 0:
-        sys.stderr.write(result.stdout + result.stderr)
-        raise NewError("setting the standards failed (output above)")
+    project_pk(target, ["std", *args], "the standards")
 
 
 def project_pk(target: Path, args: List[str], what: str) -> None:
     """Runs the new project's own pk.py (wherever the tree put it)."""
     script = tree_part(target, "scripts", "scripts") / "pk.py"
-    env = dict(os.environ, PK_REPO_ROOT=str(target), PK_SELF_NAME="pk", NO_COLOR="1")
-    result = subprocess.run([sys.executable, str(script), *args], cwd=str(target), env=env,
-                            capture_output=True, text=True)
+    result = system.run([sys.executable, str(script), *args], target, child_env(target))
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
         raise NewError(f"setting {what} failed (output above)")
+
+
+def tidy(target: Path) -> None:
+    """A long project name leaves lines past .clang-format's limit: formats the sources then, with a clang-format."""
+    config = target / ".clang-format"
+    found = re.search(r"^ColumnLimit:\s*(\d+)", config.read_text(encoding="utf-8"), re.MULTILINE) \
+        if config.is_file() else None
+    kit = tree_part(target, "kit", "cmake/projectkit")
+    sources = [path for path in target.rglob("*.?pp") if kit not in path.parents]
+    if found and any(len(line) > int(found.group(1)) for path in sources
+                     for line in path.read_text(encoding="utf-8").splitlines()):
+        system.run([sys.executable, str(tree_part(target, "scripts", "scripts") / "pk.py"), "format"], target,
+                   child_env(target))
 
 
 def drop_tool_pins(target: Path) -> None:
@@ -274,20 +295,99 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         if '"' in value or "\n" in value:
             raise NewError(f"--{label} cannot contain quotes or newlines")
 
-    target = Path(directory or name).resolve()
-    if target.exists() and (not target.is_dir() or any(target.iterdir())) and not force:
-        raise NewError(f"{target} exists and is not empty (--force to use it anyway)")
+    target = place_for(name, directory, force)
+    there = target.exists()
+    crowded = there and any(target.iterdir())
     tree = resolve_tree(tree_spec, omit or [])
 
     print(f"pk new: {name} in {target} (QCDX {resources.version()})")
+    longest = len(str(target)) + 3 * len(name) + 75  # build/native-relwithdebinfo/tests/CMakeFiles/NAME_tests.dir/...
+    if os.name == "nt" and longest > 259:
+        print(f"  note: paths in its build trees get about {longest} characters long, and Windows stops at 260: "
+              "give it a shorter name or folder")
+    place = beside(target) if crowded else target
+    try:
+        fill(place, name, description, version, author, url, license_id, tree, cxx_std, c_std, deps, generator, tests,
+             shared_ref, kit_spec, ides)
+        if crowded:
+            for old in move_in(place, target):
+                print(f"  yours is kept as {old}")
+    except BaseException:  # half a project helps nobody: 'pk new' again would find the folder not empty
+        if not crowded:
+            for made in list(target.iterdir()) if target.is_dir() else []:
+                shutil.rmtree(made, ignore_errors=True) if made.is_dir() else made.unlink()
+            if not there and target.is_dir():
+                target.rmdir()
+        raise
+    finally:
+        if crowded:
+            shutil.rmtree(str(place), ignore_errors=True)
+    if not (use_git and init_git(target, name)):
+        write_sync_base(target)
+    return target
+
+
+def beside(target: Path) -> Path:
+    """A new folder next to the target, or a temporary one where that can't be."""
+    try:
+        return Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=str(target.parent)))
+    except OSError:
+        return Path(tempfile.mkdtemp(prefix="pk-new."))
+
+
+def move_in(made: Path, target: Path) -> List[str]:
+    """Moves a new project into a folder that has files; the new names of those
+    that were in its way."""
+    kept = []
+
+    def set_aside(path: Path) -> None:
+        old, number = path.with_name(f"{path.name}.old"), 1
+        while old.exists():
+            number += 1
+            old = path.with_name(f"{path.name}.old{number}")
+        path.rename(old)
+        kept.append(old.relative_to(target).as_posix())
+
+    for path in sorted(made.rglob("*")):
+        place = target / path.relative_to(made)
+        if path.is_dir():
+            if place.exists() and not place.is_dir():
+                set_aside(place)
+            place.mkdir(exist_ok=True)
+            continue
+        if place.is_file() and place.read_bytes() == path.read_bytes():
+            continue
+        if place.exists():
+            set_aside(place)
+        shutil.move(str(path), str(place))
+    return kept
+
+
+def place_for(name: str, directory: Optional[str], force: bool) -> Path:
+    """The new project's folder, or a NewError when it can't be there."""
+    names = kit_names()
+    target = system.full_path(Path(home_path(directory or name)))
+    if names.path_problem(str(target)):
+        raise NewError(names.path_problem(str(target)), names.path_fixes(str(target)))
+    if target.exists() and (not target.is_dir() or (any(target.iterdir()) and not force)):
+        raise NewError(f"{target} exists and is not {'empty' if target.is_dir() else 'a folder'}",
+                       ["pk new --force ...    (uses it anyway; a file of yours in the way is kept as NAME.old)"]
+                       if target.is_dir() else [])
+    return target
+
+
+def fill(target: Path, name: str, description: str, version: str, author: str, url: str, license_id: str, tree,
+         cxx_std: str, c_std: str, deps: str, generator: str, tests: str, shared_ref: str, kit_spec: str,
+         ides: List[str]) -> None:
+    """Writes the project into `target`; create() has checked every choice."""
+    names, frameworks, known_ides = kit_names(), kit_module("frameworks"), kit_module("ide")
     resources.copy_tree(resources.template_root(), target)
     resources.copy_kit(target)
 
     if name != TEMPLATE_NAME:
         bootstrap = [sys.executable, str(target / "scripts" / "bootstrap.py"), name, f"--from={TEMPLATE_NAME}",
                      "--yes", "--force", "--allow-ambiguous"]
-        env = dict(os.environ, PK_REPO_ROOT=str(target), PK_SELF_NAME="pk rename")
-        result = subprocess.run(bootstrap, cwd=str(target), env=env, capture_output=True, text=True)
+        result = system.run(bootstrap, target, dict(child_env(target), PK_SELF_NAME="pk rename"))
         if result.returncode != 0:
             sys.stderr.write(result.stdout + result.stderr)
             raise NewError("renaming the template failed (output above)")
@@ -296,7 +396,8 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     # skipped when NAME is the template's own name.
     cmake = target / "CMakeLists.txt"
     text = cmake.read_text(encoding="utf-8")
-    text = re.sub(r'(DESCRIPTION\s*)"[^"]*"', lambda m: f'{m.group(1)}"{description or name}"', text, count=1)
+    quoted = (description or name).replace("\\", "\\\\").replace("$", "\\$")
+    text = re.sub(r'(DESCRIPTION\s*)"[^"]*"', lambda m: f'{m.group(1)}"{quoted}"', text, count=1)
     text = re.sub(r"(project\s*\([^)]*?VERSION\s+)[0-9]+\.[0-9]+\.[0-9]+", lambda m: m.group(1) + version, text,
                   count=1, flags=re.IGNORECASE)
     write_lf(cmake, text)
@@ -329,7 +430,8 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     if deps == "none":
         drop_tool_pins(target)
 
-    if name != TEMPLATE_NAME and names.kit_uses(name, str(target / "cmake" / "projectkit")):
+    template = names.template_folder(str(resources.kit_root()))
+    if name != TEMPLATE_NAME and names.kit_uses(name, str(target / "cmake" / "projectkit"), template):
         print(f"  note: the kit uses '{name}' as its own word, 'pk rename' away from it needs --allow-ambiguous")
 
     if not tree.is_classic():
@@ -345,6 +447,8 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     if deps and deps != "conan":
         set_manager(target, "system" if deps == "none" else deps)
         print(f"  dependencies: {deps}")
+    if readme.is_file():
+        write_lf(readme, fit(readme.read_text(encoding="utf-8"), tests, deps or "conan", deps != "none"))
 
     if generator and generator.lower() != "ninja":
         project_pk(target, ["generator", generator], "the generator")
@@ -365,10 +469,7 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     if ides:
         project_pk(target, ["ide", "add", *ides], "the IDE files")
         print(f"  ide: {', '.join(known_ides.resolve(word) for word in ides)}")
-
-    if not (use_git and init_git(target, name)):
-        write_sync_base(target)
-    return target
+    tidy(target)
 
 
 def write_sync_base(target: Path) -> None:
@@ -379,32 +480,49 @@ def write_sync_base(target: Path) -> None:
     print(f"  no version control: {plain.BASE_FILE} keeps the kit as it came, for 'pk sync'")
 
 
+def last_line(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1] if lines else "(git said nothing)"
+
+
 def init_git(target: Path, name: str) -> bool:
     """False when the project is in no git repository afterwards."""
+    git = system.git
     try:
-        inside = git(["rev-parse", "--show-toplevel"], target)
+        # the folder's place in its repository: '' at the top. Not its path,
+        # which MSYS2's git spells /c/... and another git C:/...
+        inside = git(["rev-parse", "--show-prefix"], target)
     except OSError:
         print("  git not found, skipped the repository (run 'git init' later)")
         return False
-    if inside.returncode == 0 and Path(inside.stdout.strip()).resolve() != target:
-        print(f"  inside the git repository {inside.stdout.strip()}, no new repository created")
+    if inside.returncode == 0 and inside.stdout.strip():
+        top = git(["rev-parse", "--show-toplevel"], target).stdout.strip()
+        print(f"  inside the git repository {top}, no new repository created")
         return True
     if inside.returncode != 0:
-        if git(["init", "-q", "-b", "main"], target).returncode != 0 and git(["init", "-q"], target).returncode != 0:
-            print("  'git init' failed, skipped the repository")
+        made = git(["init", "-q", "-b", "main"], target)
+        if made.returncode != 0:
+            made = git(["init", "-q"], target)  # git older than 2.28
+        if made.returncode != 0:
+            print(f"  'git init' failed, skipped the repository: {last_line(made.stderr)}")
             return False
-    git(["add", "-A"], target)
+    staged = git(["add", "-A"], target)
+    if staged.returncode != 0:
+        print(f"  git: 'git add' failed, nothing is committed: {last_line(staged.stderr)}")
+        return True
     message = f"Create {name} with QCDX {resources.version()}"
-    # Inherit the terminal so a commit signing passphrase can be asked for.
+    # Inherit the terminal so a commit signing passphrase can be asked for. No packing in the background: on
+    # Windows the next git command can fail on a file that is just being packed.
+    commit = ["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "-q", "-m", message]
     try:
-        committed = subprocess.run(["git", "commit", "-q", "-m", message], cwd=str(target)).returncode == 0
+        committed = subprocess.run(commit, cwd=str(target), env=system.git_env()).returncode == 0
         fixed = False
         if not committed and git(["diff", "--quiet"], target).returncode != 0:
             # A commit hook (pre-commit from git's template directory, say)
             # fixed files and failed, as formatters do: commit with its fixes.
             fixed = True
             git(["add", "-A"], target)
-            committed = subprocess.run(["git", "commit", "-q", "-m", message], cwd=str(target)).returncode == 0
+            committed = subprocess.run(commit, cwd=str(target), env=system.git_env()).returncode == 0
     except KeyboardInterrupt:
         print(f"\n  git: first commit interrupted, files are staged (finish with: git commit -m \"{message}\")")
         return True
@@ -438,6 +556,17 @@ def interactive() -> bool:
     return os.environ.get("PK_INTERACTIVE") == "1" or (sys.stdin.isatty() and sys.stdout.isatty())
 
 
+def answered(prompt: str) -> Optional[str]:
+    """What is typed at the prompt, None at the end of a piped input. On a
+    terminal Ctrl-D stops the questions, as Ctrl-C does."""
+    try:
+        return input(prompt).strip()
+    except EOFError:
+        if sys.stdin.isatty():
+            raise KeyboardInterrupt from None
+        return None
+
+
 def ask(question: str, default: str, choices=()) -> str:
     """One question; Enter keeps the default, a choice can be its number."""
     shown = f" [{default}]" if default else ""
@@ -446,12 +575,12 @@ def ask(question: str, default: str, choices=()) -> str:
         for index, choice in enumerate(choices, 1):
             print(f"  {index}. {choice}{'  (default)' if choice == default else ''}")
     while True:
-        try:
-            answer = input(f"{question}{shown}: " if not choices else f"choose 1-{len(choices)}{shown}: ").strip()
-        except EOFError:
-            answer = ""
+        answer = answered(f"{question}{shown}: " if not choices else f"choose 1-{len(choices)}{shown}: ")
         if not answer:
             return default
+        if not choices and '"' in answer:
+            print("  no double quotes: it goes into CMakeLists.txt and conanfile.py as it is")
+            continue
         if choices and answer.isdigit() and 1 <= int(answer) <= len(choices):
             return choices[int(answer) - 1]
         if not choices or answer in choices or answer.lower() in (c.lower() for c in choices):
@@ -459,19 +588,22 @@ def ask(question: str, default: str, choices=()) -> str:
         print(f"  '{answer}' is not one of: {', '.join(choices)}")
 
 
-def wizard(options: Dict[str, str]) -> Optional[str]:
+def wizard(options: Dict[str, str], force: bool = False) -> Optional[str]:
     """'pk new' with no NAME, on a terminal: asks for everything, with your
     ~/.pk/config defaults (and the flags given) as the answers Enter keeps."""
     print("pk new: a new C/C++ project. Enter keeps the [default]; 'pk new --help' has every flag.\n")
     names = kit_names()
     while True:
-        try:
-            name = input("project name ([a-z][a-z0-9_]+): ").strip()
-        except EOFError:
+        name = answered("project name ([a-z][a-z0-9_]+): ")
+        if name is None:
             return None
         problem = names.problem(name) if name else "a name is needed"
         if not problem:
-            break
+            try:
+                place_for(name, None, force)
+                break
+            except NewError as error:
+                problem = str(error)
         print(f"  {problem}")
     for key, question, choices in QUESTIONS:
         default = options.get(key, "")
@@ -485,8 +617,7 @@ def wizard(options: Dict[str, str]) -> Optional[str]:
 def main(argv: List[str]) -> int:
     name = ""
     directory: Optional[str] = None
-    options = {"description": "", "version": "0.0.0", "author": "", "url": "", "license": "", "tree": "",
-               "cxx-std": "", "c-std": "", "deps": "", "generator": "", "tests": "", "kit": "", "ide": "", "vcs": ""}
+    options = dict(dict.fromkeys(OPTIONS, ""), version="0.0.0")
     omit: List[str] = []
     use_git, force = True, False
 
@@ -543,7 +674,7 @@ def main(argv: List[str]) -> int:
             errors.report("PK106", f"pk new: unexpected argument {arg}", fixes=["pk new NAME [DIR] [flag...]"])
             return 2
     if not name and interactive():
-        name = wizard(options) or ""
+        name = wizard(options, force) or ""
     if not name:
         errors.report("PK106", "pk new: missing NAME", fixes=["pk new NAME [DIR] [flag...]",
                                                             "pk new --help    (every option)",
@@ -556,10 +687,15 @@ def main(argv: List[str]) -> int:
                         options["cxx-std"], options["c-std"], options["deps"], options["generator"],
                         options["tests"], options["kit"], options["ide"])
     except NewError as error:
-        errors.report("PK904", f"pk new: {error}")
+        message, option = str(error), re.match(r"--([\w-]+)", str(error))
+        if option and f"new.{option.group(1)}" in saved and not any(arg.startswith(option.group()) for arg in argv):
+            message = f"new.{message[2:]} (set in {config.config_file()})"  # a flag nobody typed
+        errors.report("PK904", f"pk new: {message}", fixes=error.fixes)
         return 1
     registry.remember(target)
-    shown = os.path.relpath(target) if not os.path.relpath(target).startswith("..") else str(target)
+    shown = system.shown(target)
+    if re.search(r"[^\w./\\:~+@,-]", shown):
+        shown = f'"{shown}"'
     steps = [f"cd {shown}", "pk doctor        check the tools",
              "pk build         install dependencies, configure and build"]
     if tree_part(target, "apps", "apps").is_dir():

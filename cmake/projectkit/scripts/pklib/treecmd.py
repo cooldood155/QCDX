@@ -20,9 +20,9 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import ide
 from . import tree as pktree
-from .problems import Problem, fix_hint
+from .problems import Problem, closest, fix_hint, fix_run
 from .problems import report as report_problem
-from .common import C, capture, confirm, err, lines, out, run, setup_output
+from .common import GIT, C, capture, confirm, err, lines, out, run, setup_output
 from .tree import BY_KEY, PARTS, Tree, TreeError
 
 USAGE = """\
@@ -32,6 +32,7 @@ usage: {self} [show]                    the tree of this project, drawn
        {self} apply FILE|NAME [flag...] move this project to that tree
        {self} reset [FILE]              go back to the last tree that worked
        {self} list                      the trees NAME can be
+       {self} NAME|FILE                 that tree, drawn (to copy and edit: {self} minimal > my.tree)
 
 A tree is a .conf file ('part = path' lines, 'omit = part ...'), a drawing
 ('pk tree draw'), or a NAME: classic, minimal, or one of your own in
@@ -49,7 +50,7 @@ parts (optional ones can be left out):
 # Files that name the parts' paths and are updated by 'apply'. Everything else
 # is only searched afterwards, and reported when it still names an old path.
 REWRITE_ROOT = ("CMakeLists.txt", "CMakePresets.json", "conanfile.py", ".gitignore", ".pre-commit-config.yaml",
-                "README.md")
+                "README.md", "AGENTS.md")
 REWRITE_PARTS = {"profiles": None, "helpers": (".conf", ".md", ".txt"), "cmake": (".cmake", ".in")}
 SKIP_DIRS = {".git", "build", "stage", "_install", "__pycache__", ".cache", ".conan-cache"}
 CODE_SUBDIRS = ("sources", "apps", "tests", "tools")
@@ -164,9 +165,20 @@ def rewrite_exports(text: str, old: Tree, new: Tree, moves: Dict[str, str]) -> s
 
 
 def drop_readme_rows(text: str, old: Tree, new: Tree) -> str:
-    for part in PARTS:
-        if part.folder and old.has(part.key) and not new.has(part.key):
-            text = re.sub(rf"^\|[ \t]*`{re.escape(old.rel(part.key))}/`[^\n]*\n", "", text, flags=re.MULTILINE)
+    """The generated README without what the new tree leaves out: rows of the layout, commands, releases."""
+    gone = [part for part in PARTS if old.has(part.key) and not new.has(part.key)]
+    for part in gone:
+        if part.folder:
+            text = re.sub(rf"^\|[ \t]*`{re.escape(old.rel(part.key))}/[^`\n]*`[^\n]*\n", "", text, flags=re.MULTILINE)
+        command = {"apps": "pk run", "tests": "pk test"}.get(part.key)
+        if command:
+            text = re.sub(rf"^{command} +# [^\n]*\n", "", text, flags=re.MULTILINE)
+        if part.key == "tests":
+            text = text.replace("ctest --preset native-debug\n", "", 1)
+        if part.key == "apps":
+            text = text.replace("needs to build with pk and debug the application.\n", "needs to build with pk.\n")
+        if part.key == "release-ci":
+            text = re.sub(r"^## Releases\n(?:(?!^## |^---$)[^\n]*\n)*", "", text, flags=re.MULTILINE)
     return text
 
 
@@ -219,11 +231,10 @@ class Plan:
 
     def build(self) -> None:
         old, new = self.old, self.new
-        back = [key for key in old.omit if key not in new.omit]
-        for key in sorted(back):
-            self.problems.append(
-                f"{key}: this project left it out, and pk cannot bring its files back here; make a new "
-                f"project with it ('pk new tmp --tree=...') and copy {BY_KEY[key].default} from there")
+        self.back = sorted(key for key in old.omit if key not in new.omit)
+        for key in self.back:
+            self.problems.append(f"{key}: this project left it out, and pk cannot bring its files back "
+                                 f"({BY_KEY[key].default} is gone)")
         for missing in old.missing(self.root):
             self.problems.append(f"the current tree does not match the files ({missing}): "
                                  "'pk tree reset' or fix that first")
@@ -508,6 +519,7 @@ def cmd_apply(root: str, self_name: str, args: List[str]) -> int:
     spec = ""
     omit: List[str] = []
     dry_run = assume_yes = no_commit = False
+    apply_usage = [fix_hint(f"{self_name} apply FILE|NAME [--omit=PART,...] [--dry-run] [--yes] [--no-commit]")]
     for arg in args:
         key, sep, value = arg.partition("=")
         if arg in ("--dry-run", "-n"):
@@ -519,15 +531,17 @@ def cmd_apply(root: str, self_name: str, args: List[str]) -> int:
         elif sep and key == "--omit":
             omit += [word for word in re.split(r"[,\s]+", value) if word]
         elif arg.startswith("-"):
-            err(f"{self_name} apply: unknown flag {arg}")
+            report_problem(Problem("PK102", f"{self_name} apply: unknown flag '{arg}'", fixes=apply_usage, status=2))
             return 2
         elif not spec:
             spec = arg
         else:
-            err(f"{self_name} apply: one tree at a time ({spec}, {arg})")
+            report_problem(Problem("PK106", f"{self_name} apply: one tree at a time ({spec}, {arg})",
+                                   fixes=apply_usage, status=2))
             return 2
     if not spec:
-        err(f"usage: {self_name} apply FILE|NAME [--omit=PART,...] [--dry-run] [--yes] [--no-commit]")
+        report_problem(Problem("PK106", f"{self_name} apply: which tree?",
+                               fixes=[*apply_usage, fix_hint(f"{self_name} list    (the trees there are)")], status=2))
         return 2
 
     try:
@@ -550,8 +564,15 @@ def cmd_apply(root: str, self_name: str, args: List[str]) -> int:
     show_plan(plan)
     if plan.problems:
         err("")
+        fixes = []
+        if plan.back:
+            # the only problem: the same command works without those parts
+            without = ["pk", "tree", "apply", spec, f"--omit={','.join(sorted({*omit, *plan.back}))}"]
+            fixes = [fix_run(without, "without them", rerun=False)] if len(plan.problems) == len(plan.back) else []
+            fixes.append(fix_hint(f"or take {'it' if len(plan.back) == 1 else 'them'} from a new project that has "
+                                  f"{'it' if len(plan.back) == 1 else 'them'}    (TREE.md says how)"))
         report_problem(Problem("PK900", "the new tree cannot be applied, nothing changed",
-                               details=[f"  {problem}" for problem in plan.problems]))
+                               details=[f"  {problem}" for problem in plan.problems], fixes=fixes))
         return 1
 
     git = in_git(root)
@@ -607,7 +628,7 @@ def cmd_apply(root: str, self_name: str, args: List[str]) -> int:
             return 1
         if no_commit:
             out("staged; review with 'git diff --cached --stat', then commit")
-        elif run(["git", "commit", "-q", "-m", f"pk tree: {new.origin}"], cwd=root) != 0:
+        elif run([*GIT, "commit", "-q", "-m", f"pk tree: {new.origin}"], cwd=root) != 0:
             err("the commit failed; the change is staged, commit it yourself")
             return 1
         else:
@@ -621,38 +642,51 @@ def cmd_check(root: str, self_name: str, args: List[str]) -> int:
         try:
             tree = pktree.resolve(args[0])
         except TreeError as error:
-            err(f"{C.red}broken{C.reset}: {error}")
+            report_problem(Problem("PK900", f"{args[0]} is not a tree pk can use", str(error)))
             return 1
         out(f"{C.green}ok{C.reset}: {args[0]} is a tree pk can use")
         old = pktree.load_or_exit(root)
         plan = Plan(root, old, tree)
         if plan.problems:
-            out(f"{C.yellow}but{C.reset} applying it here would stop at:\n  " + "\n  ".join(plan.problems))
+            report_problem(Problem("PK900", "applying it here would stop", "\n".join(plan.problems),
+                                   [fix_hint("put right what the lines above name, in the tree or in the project")]))
             return 1
         return 0
     try:
         tree = pktree.load(root)
     except TreeError as error:
-        err(f"{C.red}broken{C.reset}: {error}\n  '{self_name} reset' goes back to the last tree that worked")
+        report_problem(Problem("PK201", "the project tree (.pk/tree.conf) is broken", str(error),
+                               [fix_hint(f"{self_name} reset    (goes back to the last tree that worked)")]))
         return 1
     missing = tree.missing(root)
     if missing:
-        err(f"{C.red}does not match the files{C.reset} ({describe(tree)}):\n  " + "\n  ".join(missing))
-        err(f"  '{self_name} reset' finds the last tree that matches, or put those files back")
+        report_problem(Problem("PK201", f"the project tree does not match the files ({describe(tree)})",
+                               "\n".join(missing),
+                               [fix_hint(f"{self_name} reset    (finds the last tree that matches)"),
+                                fix_hint("put those files back")]))
         return 1
     out(f"{C.green}ok{C.reset}: {describe(tree)} matches the files")
     return 0
 
 
+def fitted(name: str, root: str) -> Tree:
+    """A tree of pk's (or yours), without the optional parts that are not here."""
+    tree = pktree.resolve(name)
+    gone = {part.key for part in PARTS if part.optional and not os.path.exists(tree.path(root, part.key))}
+    return Tree(tree.paths, tree.omit | gone, tree.origin)
+
+
 def last_working(root: str) -> Tuple[Optional[Tree], str]:
     """The tree to go back to: .pk/tree.conf when it reads and matches the
-    files, else the committed one, else the classic tree."""
+    files, else the committed one, else the classic tree, else any other
+    tree pk knows that matches."""
     candidates: List[Tuple[str, Callable[[], Tree]]] = [("this project's tree.conf", lambda: pktree.load(root))]
     if in_git(root):
         code, text = capture(["git", "show", f"HEAD:{pktree.TREE_FILE}"], cwd=root)
         if code == 0:
             candidates.append(("the committed tree.conf", lambda: pktree.parse_conf(text, "HEAD:" + pktree.TREE_FILE)))
     candidates.append(("the classic tree", lambda: Tree()))
+    candidates += [(f"the {name} tree", lambda name=name: fitted(name, root)) for name in pktree.preset_names()]
     for label, make in candidates:
         try:
             tree = make()
@@ -683,12 +717,12 @@ def cmd_reset(root: str, self_name: str, args: List[str]) -> int:
                 os.remove(conf)
         else:
             os.makedirs(os.path.dirname(conf), exist_ok=True)
-            with open(conf, "w", encoding="utf-8", newline="\n") as file:
+            with open(conf, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
                 file.write(tree.to_conf())
         out(f"restored {label}" + (f" to {pktree.TREE_FILE}" if not tree.is_classic() else ""))
     path = target if os.path.isabs(target) else os.path.join(root, *target.replace("\\", "/").split("/"))
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(tree.draw(project_name(root)))
     out(f"{C.green}ok{C.reset}: {os.path.relpath(path, root)} is the tree that works now ({label})")
     return 0
@@ -700,7 +734,8 @@ def cmd_draw(root: str, self_name: str, args: List[str]) -> int:
         if arg.startswith("--out="):
             target = arg[len("--out="):]
         else:
-            err(f"{self_name} draw: unknown argument {arg}")
+            report_problem(Problem("PK106", f"{self_name} draw: unknown argument '{arg}'",
+                                   fixes=[fix_hint(f"{self_name} draw [--out=FILE]")], status=2))
             return 2
     tree = pktree.load_or_exit(root)
     target = target or pktree.DRAWING_FILE
@@ -709,7 +744,7 @@ def cmd_draw(root: str, self_name: str, args: List[str]) -> int:
         out(tree.draw(project_name(root)).rstrip())
         return 0
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as file:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
         file.write(tree.draw(project_name(root)))
     out(f"wrote {os.path.relpath(path, root)}: edit it, then '{self_name} apply {os.path.relpath(path, root)}'")
     return 0
@@ -758,6 +793,16 @@ def main(args: List[str], root: str, self_name: str = "pk tree") -> int:
         return cmd_reset(root, self_name, rest)
     if command == "list":
         return cmd_list()
-    err(f"{self_name}: unknown command '{command}'\n")
-    err(usage(self_name))
+    if command in pktree.preset_names() or os.path.isfile(command):
+        try:
+            out(pktree.resolve(command).draw(project_name(root)).rstrip())
+            return 0
+        except TreeError as error:
+            report_problem(Problem("PK900", f"{command} is not a tree pk can use", str(error)))
+            return 1
+    right = closest(command, ["show", "check", "draw", "apply", "reset", "list", "help", *pktree.preset_names()])
+    report_problem(Problem("PK105", f"{self_name}: neither a command nor a tree: '{command}'",
+                           fixes=[*([fix_hint(f"{self_name} {right}")] if right else []),
+                                  fix_hint(f"{self_name} help    (the commands), {self_name} list    (the trees)")],
+                           status=2))
     return 2

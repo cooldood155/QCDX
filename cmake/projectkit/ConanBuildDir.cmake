@@ -83,7 +83,9 @@ function(pk_require_conan_build_dir)
       "\nRun conan install with '-s build_type=${build_type}' first.")
   endif()
 
-  file(GLOB dependency_data "${generators_dir}/*-data.cmake")
+  # '[', '*' and '?' are signs of the folder's name here, not of the pattern
+  string(REGEX REPLACE "([[*?])" "[\\1]" generators_glob "${generators_dir}")
+  file(GLOB dependency_data "${generators_glob}/*-data.cmake")
   if(dependency_data)
     set(matching "")
     foreach(data_file IN LISTS dependency_data)

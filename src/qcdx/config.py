@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
 
-from . import errors, registry
+from . import errors, registry, resources, system
 
 HEADER = """\
 # pk's per-user defaults ('pk config --help'). Flags given to a command win
@@ -59,11 +59,44 @@ def one_of(*choices: str) -> Callable[[str], str]:
     return check
 
 
+def words(value: str) -> List[str]:
+    return [word for word in re.split(r"[,\s]+", value) if word]
+
+
 def kit_choice(value: str) -> str:
-    if value in ("vendored", "shared") or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", value) \
-            or re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", value):
+    if value in ("vendored", "shared") or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?", value):
         return ""
-    return "is vendored, shared, a version or a saved kit's name"
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", value) and resources.kits().find(value):
+        return ""
+    return "is vendored, shared, a version or a kit 'pk kit list' shows"
+
+
+def tree_choice(value: str) -> str:
+    trees = resources.kit_tree()
+    try:
+        trees.resolve(os.path.expanduser(value))
+        return ""
+    except trees.TreeError:
+        return f"is {', '.join(trees.preset_names())} or a tree file"
+
+
+def parts(value: str) -> str:
+    trees = resources.kit_tree()
+    optional = [part.key for part in trees.PARTS if part.optional]
+    return "" if all(trees.omit_key(word) in optional for word in words(value)) else f"is any of {', '.join(optional)}"
+
+
+def generator_choice(value: str) -> str:
+    from .new import kit_module
+
+    return "" if kit_module("generators").resolve(value) else "is a CMake generator, or ninja, make, multi, xcode, vs"
+
+
+def ides(value: str) -> str:
+    from .new import kit_module
+
+    known = kit_module("ide")
+    return "" if all(known.resolve(word) for word in words(value)) else f"is any of {', '.join(known.IDES)}"
 
 
 def semver(value: str) -> str:
@@ -71,8 +104,8 @@ def semver(value: str) -> str:
 
 
 KEYS = (
-    Key("new.tree", "tree of new projects: classic, minimal, yours, or a tree file", any_text),
-    Key("new.omit", "parts new projects leave out, comma separated (tools,clangd,...)", any_text),
+    Key("new.tree", "tree of new projects: classic, minimal, yours, or a tree file", tree_choice),
+    Key("new.omit", "parts new projects leave out, comma separated (tools,clangd,...)", parts),
     Key("new.author", "recipe author, e.g. 'Name <mail>' (default: git's user.name/email)", any_text),
     Key("new.license", "SPDX license of new projects, e.g. MIT", any_text),
     Key("new.url", "recipe url of new projects; {name} becomes the project's name", any_text),
@@ -87,10 +120,10 @@ KEYS = (
         one_of("catch2", "gtest", "doctest", "boost", "none")),
     Key("build.toolchain", "compiler every build uses unless a project or flag says otherwise: gcc, clang, "
         "gcc-14, a path, or auto", any_text),
-    Key("new.generator", "CMake generator of new projects: Ninja, Unix Makefiles, multi, ...", any_text),
+    Key("new.generator", "CMake generator of new projects: Ninja, Unix Makefiles, multi, ...", generator_choice),
     Key("new.kit", "where new projects' kit is: vendored (a copy in each), shared, or a kit 'pk kit list' "
         "shows", kit_choice),
-    Key("new.ide", "IDE files new projects get, comma separated: vscode, vs", any_text),
+    Key("new.ide", "IDE files new projects get, comma separated: vscode, vs", ides),
 )
 NAMES = [key.name for key in KEYS]
 
@@ -134,7 +167,7 @@ def load() -> Dict[str, str]:
     """Every setting in the file; {} when there is no file."""
     path = config_file()
     try:
-        text = path.read_text(encoding="utf-8")
+        text = system.read_text(path)
     except FileNotFoundError:
         return {}
     except OSError as error:
@@ -146,7 +179,7 @@ def save(values: Dict[str, str]) -> None:
     """Keeps the file's comments and order; new keys go at the end."""
     path = config_file()
     try:
-        old = path.read_text(encoding="utf-8").splitlines()
+        old = system.read_text(path).splitlines()
     except FileNotFoundError:
         old = HEADER.splitlines()
     left = dict(values)
@@ -159,11 +192,7 @@ def save(values: Dict[str, str]) -> None:
             continue
         lines.append(line)
     lines += [f"{name}={value}" for name, value in left.items()]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    with open(temporary, "w", encoding="utf-8", newline="\n") as file:
-        file.write("\n".join(lines).rstrip("\n") + "\n")
-    os.replace(temporary, path)
+    system.write_atomic(path, "\n".join(lines).rstrip("\n") + "\n")
 
 
 def problem(name: str, value: str) -> str:
@@ -173,6 +202,21 @@ def problem(name: str, value: str) -> str:
         return f"no key '{name}'" + (f" (did you mean {right}?)" if right else "")
     why = key.check(value)
     return f"{name} {why}, not '{value}'" if why else ""
+
+
+def no_such_toolchain(value: str) -> str:
+    """Why builds can't use this build.toolchain on this machine, or ''. Visual Studio's compilers are only
+    found once pk loads their environment."""
+    from .new import kit_module
+
+    toolchains = kit_module("toolchains")
+    if value == "auto" or toolchains.msvc_family(value):
+        return ""
+    try:
+        toolchains.resolve(value)
+        return ""
+    except toolchains.ToolchainError as error:
+        return str(error)
 
 
 def flag(value: str) -> bool:
@@ -198,6 +242,15 @@ def defaults() -> Tuple[Dict[str, str], List[str]]:
 
 
 def main(argv: List[str]) -> int:
+    try:
+        return run(argv)
+    except OSError as error:
+        errors.report("PK906", f"pk config: cannot write {config_file()}: {error.strerror or error}",
+                      fixes=["PK_HOME=DIR    (a folder you can write, instead of ~/.pk)"])
+        return 1
+
+
+def run(argv: List[str]) -> int:
     path = config_file()
     command = argv[0] if argv else "list"
     args = argv[1:]
@@ -234,6 +287,8 @@ def main(argv: List[str]) -> int:
         return 0
     if command == "set" and len(args) >= 2:
         name, value = args[0], " ".join(args[1:])
+        if name == "new.tree" and os.path.isfile(os.path.expanduser(value)):
+            value = os.path.abspath(os.path.expanduser(value))  # pk new runs in another folder
         why = problem(name, value)
         if why:
             errors.report("PK906", f"pk config: {why}", fixes=["pk config --help    (keys and values)"])
@@ -241,6 +296,9 @@ def main(argv: List[str]) -> int:
         values[name] = value
         save(values)
         print(f"{name}={value}")
+        missing = no_such_toolchain(value) if name == "build.toolchain" else ""
+        if missing:
+            print(f"note: {missing}, and builds stop until it is there ('pk config unset {name}' takes it back)")
         return 0
     if command == "unset" and len(args) == 1:
         if args[0] not in values:

@@ -15,10 +15,10 @@ from sys import stdin
 from typing import Iterator, List, Optional, Set
 
 from . import tree as pktree
-from .problems import Problem
+from .problems import Problem, fix_hint
 from .problems import report as report_problem
-from .names import kit_uses, name_forms, name_pattern, problem
-from .common import (KIT_DIR, C, capture, confirm, detect_project, entry, err, has_file, out, repo_root, run,
+from .names import kit_uses, name_forms, name_pattern, problem, template_folder
+from .common import (KIT_DIR, C, capture, confirm, detect_project, entry, has_file, out, repo_root, run,
                      setup_output)
 
 USAGE = """\
@@ -61,6 +61,12 @@ then review by hand:
 
 GENERATED = {".git", "build", "stage", "_install", ".conan-cache"}
 
+
+def is_kit(folder: str) -> bool:
+    """A kit's folder, also another project's below this one (a submodule)."""
+    return os.path.isfile(os.path.join(folder, "ProjectKit.cmake"))
+
+
 def rename_text(pattern: "re.Pattern[bytes]", mapping: dict, data: bytes) -> bytes:
     return pattern.sub(lambda m: m.group(1) + mapping[m.group(2)], data)
 
@@ -84,6 +90,12 @@ def die(message: str) -> None:
     raise SystemExit(1)
 
 
+def usage_error(code: str, message: str) -> int:
+    report_problem(Problem(code, message, fixes=[fix_hint("pk rename NEW_NAME [--dry-run]"),
+                                                 fix_hint("pk rename --help    (every flag)")], status=2))
+    return 2
+
+
 def note(message: str) -> None:
     out(f"{C.bold}--{C.reset} {message}")
 
@@ -98,7 +110,8 @@ def relative(path: str) -> str:
 
 def text_files(top: str, skip: Set[str], suffixes: tuple = (), skip_paths: Set[str] = frozenset()) -> Iterator[str]:
     for directory, dirs, files in os.walk(top):
-        dirs[:] = sorted(d for d in dirs if d not in skip and relative(os.path.join(directory, d)) not in skip_paths)
+        dirs[:] = sorted(d for d in dirs if d not in skip and relative(os.path.join(directory, d)) not in skip_paths
+                         and not is_kit(os.path.join(directory, d)))
         for name in sorted(files):
             path = os.path.join(directory, name)
             if (suffixes and not name.endswith(suffixes)) or os.path.islink(path) or relative(path) in skip_paths:
@@ -150,11 +163,11 @@ def in_project_call(text: str, pattern: str, replacement: str) -> str:
 
 
 def edit(path: str, change) -> None:
-    with open(path, encoding="utf-8", newline="") as file:
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as file:
         text = file.read()
     updated = change(text)
     if updated != text:
-        with open(path, "w", encoding="utf-8", newline="") as file:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as file:
             file.write(updated)
 
 
@@ -197,19 +210,14 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
             out(USAGE.format(self=self_name, kit=kit_path))
             return 0
         elif arg.startswith("-"):
-            err(f"unknown option: {arg}\n")
-            err(USAGE.format(self=self_name, kit=kit_path))
-            return 2
+            return usage_error("PK102", f"rename: unknown flag '{arg}'")
         elif not new_name:
             new_name = arg
         else:
-            err(f"unexpected argument: {arg}\n")
-            err(USAGE.format(self=self_name, kit=kit_path))
-            return 2
+            return usage_error("PK106", f"rename: one new name at a time ({new_name}, {arg})")
 
     if not new_name:
-        err(USAGE.format(self=self_name, kit=kit_path))
-        return 2
+        return usage_error("PK106", "rename: what is the new name?")
     if problem(new_name):
         die(problem(new_name))
 
@@ -227,19 +235,19 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     os.chdir(root)
     # A project on a shared kit has none in its tree: the kit it runs is this one.
     kit = KIT_DIR if pktree.shared_kit(root) else os.path.join(*kit_path.split("/"))
+    template = template_folder(os.environ.get("PK_QCDX_KIT", ""))
 
-    uses = kit_uses(old_name, kit)
+    uses = kit_uses(old_name, kit, template)
     # Trying to rename a project using the same name as a kit word:
     if uses and not allow_ambiguous:
-        err(f"{C.red}error{C.reset}  the kit uses '{old_name}' as its own word:")
-        for line in uses[:5]:
-            err(f"  {line}")
-        err("the project uses it the same way where it is not the project name, and a rename cannot\n"
-            "tell them apart. Nothing changed: rename by hand, or pass --allow-ambiguous and check\n"
-            "'git diff' before committing.")
+        report_problem(Problem(
+            "PK901", f"the kit uses '{old_name}' as its own word",
+            "the project uses it the same way where it is not the project name, and a rename cannot tell them "
+            "apart. Nothing changed", [fix_hint("--allow-ambiguous, then check 'git diff' before committing"),
+                                       fix_hint("rename it by hand")], [f"  {line}" for line in uses[:5]]))
         return 1
     # Naming project a kit word:
-    to_kit_word = bool(kit_uses(new_name, kit))
+    to_kit_word = bool(kit_uses(new_name, kit, template))
     if to_kit_word:
         out(f"{C.yellow}warning{C.reset}  the kit uses '{new_name}' internally as its own word.\n"
             f"Renaming to '{new_name}' works, but renaming away from it later will be refused, because the\n"
@@ -254,21 +262,21 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         die("the git tree is dirty; commit first so this is revertible, or pass --force")
 
     if to_kit_word and not assume_yes and not dry_run:
-        if not confirm(f"Type the full word 'yes' to rename to {new_name} anyways:", ("yes",)):
+        if not confirm(f"Type the full word 'yes' to rename to {new_name} anyway:", ("yes",)):
             note("nothing changed.")
             return 1
 
     def paths_to_rename() -> List[str]:
         found = []
         for directory, dirs, files in os.walk("."):
-            dirs[:] = sorted(d for d in dirs if d not in GENERATED and d != "projectkit"
+            dirs[:] = sorted(d for d in dirs if d not in GENERATED and not is_kit(os.path.join(directory, d))
                              and relative(os.path.join(directory, d)) not in kept)
             found.extend(os.path.join(directory, n) for n in dirs + sorted(files) if pattern.search(n.encode()))
         return sorted(found, key=lambda p: p.count(os.sep), reverse=True)
 
     def files_to_edit() -> List[str]:
         found = []
-        for path in text_files(".", GENERATED | {"projectkit"}, skip_paths=kept):
+        for path in text_files(".", GENERATED, skip_paths=kept):
             data = read_text_bytes(path)
             if data is not None and pattern.search(data):
                 found.append(path)
@@ -291,8 +299,8 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         note("dry run, nothing changed")
         return 0
     if to_kit_word and not allow_ambiguous and assume_yes:
-        err(f"{C.red}error{C.reset}  --yes doesn't cover renaming to a kit word: run without --yes and\n"
-            "type yes when asked, or pass --allow-ambiguous. Nothing changed.")
+        report_problem(Problem("PK901", "--yes doesn't cover renaming to a kit word, nothing changed", fixes=[
+            fix_hint("run it without --yes, and type yes when asked"), fix_hint("--allow-ambiguous")]))
         return 1
     elif not assume_yes and not confirm(f"rename {old_name} to {new_name}?"):
         note("nothing changed")
@@ -347,9 +355,8 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         out(f"{C.green}renamed{C.reset} ('{new_name}' contains '{old_name}', leftovers not checked)")
         out(NEXT.format(scripts=layout.rel("scripts")))
         return 0
-    left = matching_lines(pattern, ".", {".git", "build", "projectkit"}, skip_paths=kept)
-    inside = files_containing(".", {".git", "build", "projectkit"}, [old_name.lower().encode()],
-                              ignore_case=True, skip_paths=kept)
+    left = matching_lines(pattern, ".", {".git", "build"}, skip_paths=kept)
+    inside = files_containing(".", {".git", "build"}, [old_name.lower().encode()], ignore_case=True, skip_paths=kept)
     if left:
         out(f"{C.yellow}warning{C.reset}  still naming '{old_name}', a bug in the rename:")
         for line in left:

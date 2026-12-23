@@ -6,12 +6,13 @@ each manager. tests/test_managers_real.py runs the real tools in CI."""
 import json
 import os
 import stat
+import subprocess
 import sys
 import textwrap
 
 import pytest
 
-from conftest import requires_cmake
+from conftest import requires_cmake, requires_git
 from test_managers import deps, read, requires_ninja
 
 pytestmark = [pytest.mark.slow, requires_cmake, requires_ninja]
@@ -252,6 +253,25 @@ def test_cpm(pk, tmp_path, monkeypatch):
     (project / "deps.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
     code, out = pk("build", "--no-tests", cwd=project)
     assert code != 0 and "needs a version or a tag to pin it" in out, out
+
+
+# fetch: only what the project links is built, and nothing of the package is installed with it
+# (CMake before 3.28 has no EXCLUDE_FROM_ALL for FetchContent)
+@requires_git
+def test_fetch_takes_what_it_needs(pk, tmp_path):
+    source = hello_source(tmp_path / "hello-src")
+    (source / "extra.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    with open(source / "CMakeLists.txt", "a", encoding="utf-8") as file:
+        file.write("add_executable(hello_extra extra.cpp)\ninstall(TARGETS hello_extra)\n")
+    for command in (["init", "-q"], ["add", "-A"], ["-c", "user.name=T", "-c", "user.email=t@example.com", "commit",
+                                                    "-qm", "hello"], ["tag", "v1.0"]):
+        subprocess.run(["git", *command], cwd=str(source), check=True)
+    project = project_with(pk, tmp_path, {"hello": {"fetch": {"git": source.as_posix(), "tag": "v1.0"}}},
+                           manager="fetch")
+    build_and_run(pk, project)
+    code, out = pk("install", cwd=project)
+    assert code == 0, out
+    assert not [path for path in project.rglob("hello_extra*") if path.is_file()]
 
 
 # xrepo: xrepo_package("<name> <version>" DEPS MODE ...), then find_package()

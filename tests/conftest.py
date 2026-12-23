@@ -24,7 +24,9 @@ def pk(tmp_path, monkeypatch):
         return result.returncode, result.stdout + result.stderr
 
     (tmp_path / "gitconfig").write_text("[user]\n\tname = Test User\n\temail = test@example.com\n"
-                                        "[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n")
+                                        "[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n"
+                                        # packing in the background gets in the next commit's way on Windows
+                                        "[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n")
     return run
 
 
