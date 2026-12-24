@@ -6,7 +6,7 @@ from __future__ import annotations
 import itertools
 import os
 import re
-from typing import Dict, List, NamedTuple, Optional
+from typing import Dict, List, NamedTuple, Optional, Set
 
 from ..common import is_relative
 from ..problems import fix_hint, fix_run, short_path
@@ -18,15 +18,52 @@ ERROR = re.compile(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:]*?):(?P<line>\d+)(?::(?P<
                    r"(?:fatal )?error: (?P<message>.*)$|"
                    r"^(?P<mfile>.+?)\((?P<mline>\d+)(?:,\d+)?\): (?:fatal )?error(?: ?: | (?=\w+: ))(?P<mmessage>.*)$")
 
+# What linkers name: a source, an object, a file that is there
+SOURCE = r"\.(?:c|cc|cpp|cxx|m|mm|h|hpp|hxx|ipp)"
+OBJECT = r"CMakeFiles/[^/\s]+\.dir/(?:(?:Debug|Release|RelWithDebInfo|MinSizeRel)/)?(?P<source>\S+?)\.o(?:bj)?\b"
+MEMBER = re.compile(r"(?P<library>[^\s/()]+?)(?:\[\d+\])?\((?P<source>[^()\n]+?)\.o(?:bj)?\)|"
+                    r"(?P<object>[^\s/()]+?)\.o(?:bj)?:\([^\n]*\) in archive (?:[^\n]*/)?(?P<archive>[^\n/]+)")
+
+
+def there(text: str, rest: str = "") -> str:
+    """The longest end of `text` that is a file with `rest` behind it, or "". Linkers put words in front of a name and
+    don't quote one with spaces in it."""
+    ends = [text, *(text[found.end():] for found in re.finditer(r"[\s(:\"]", text))]
+    return next((end + rest for end in ends if os.path.isfile(end + rest)), "")
+
+
+def source_of(place: str, context: Context) -> str:
+    """The source file in what a linker calls a place: FILE:LINE, or an object, which CMake names after its source."""
+    here = re.escape(os.getcwd().replace("\\", "/"))
+    place = re.sub(f"(?i:{here}/)", "", place.replace("\\", "/"))
+    lines = [(there(place[:found.start("line") - 1]), found.group("line"))
+             for found in re.finditer(SOURCE + r":(?P<line>\d+)", place)]
+    file, line = max(lines, key=lambda one: len(one[0]), default=("", ""))  # lld has the short name first
+    found = re.search(rf"((?:(?<![\w.])[A-Za-z]:)?[^\s:()]+{SOURCE}):(\d+)", place)
+    if found and not file:  # not on this machine: a package's
+        file, line = found.groups()
+    if file:  # line 0: lld-link doesn't know it
+        return (own(file, context) or short_path(file)) + (f":{line}" if line != "0" else "")
+    found = re.search(OBJECT, place)
+    if found:  # the build tree has the project's folders in it: apps/CMakeFiles/demo_app.dir/demo/main.cpp.o
+        folder = place[:found.start()].rpartition(f"{context.get('tree') or 'build'}/")[2]
+        file = there(folder, found.group("source").replace("__/", "../"))
+        return os.path.normpath(file).replace(os.sep, "/") if file else found.group("source")
+    found = MEMBER.search(place)
+    if found:
+        return f"{found.group('source') or found.group('object')} of {found.group('library') or found.group('archive')}"
+    return re.sub(rf"({SOURCE})\.o(?:bj)?$", r"\1", place.split("\n")[0].split("(")[0].rstrip(": "))
+
+
 NO_MAIN = re.compile(r"undefined reference to [`'](?:WinMain|wWinMain|main)'|unresolved external symbol "
                      r"_?w?(?:WinMain|main)\b|Undefined symbols for architecture \S+:\s*\"_main\""
                      r"|undefined symbol: _?w?(?:WinMain|main)$", re.MULTILINE)
 
 
 # What clang links for a sanitizer or coverage: a package of its own on most systems
-RUNTIME = re.compile(r"(?:cannot find|cannot open|no such file or directory:?|library not found for) *[`'\"]?\S*?"
-                     r"(libclang_rt\.[\w.-]+|clang_rt\.[\w.-]+|lib(?:asan|ubsan|tsan|lsan|gcov)[\w.-]*|-l(?:asan|ubsan|"
-                     r"tsan|lsan|gcov))", re.IGNORECASE)
+RUNTIME = re.compile(r"(?:cannot find|c(?:annot|ould not) open|no such file or directory:?|library not found for|"
+                     r"unable to find library) [^\n]*?((?:lib)?clang_rt\.[\w.-]+|lib(?:asan|ubsan|tsan|lsan|gcov)"
+                     r"[\w.-]*|-l(?:asan|ubsan|tsan|lsan|gcov))", re.IGNORECASE)
 
 
 @reader("build", order=30)
@@ -34,8 +71,9 @@ def no_runtime(text: str, context: Context) -> Optional[Diagnosis]:
     found = RUNTIME.search(text)
     if not found:
         return None
+    msvc = re.search(r"\bLNK\d+: $", text[:found.start()])
     return Diagnosis("PK300", f"the compiler's runtime library for this option is not installed: {found.group(1)}",
-                     runtime_fixes("clang" if "clang_rt" in found.group(1) else "gcc"))
+                     runtime_fixes("msvc" if msvc else "clang" if "clang_rt" in found.group(1) else "gcc"))
 
 
 def runtime_fixes(kind: str) -> List[Dict[str, object]]:
@@ -54,13 +92,16 @@ def no_main(text: str, context: Context) -> Optional[Diagnosis]:
     program = str(context.get("target") or "the executable")
     # the link command: the line naming the program and its objects, which CMake
     # keeps at <dir>/CMakeFiles/<target>.dir/<source>.o(bj)
-    objects = r"(\S+?)/CMakeFiles/[^/\s]+\.dir/(\S+?)\.(?:obj|o)\b"
-    link = next((line for line in text.splitlines() if context.get("target") and str(context["target"]) in
-                 line.replace("\\", "/") and re.search(objects, line) and not line.startswith("FAILED")), "")
-    sources = sorted({f"{folder}/{source}" for folder, source in re.findall(objects, link)
-                      if not source.startswith("__/")})
+    link = next((line for line in text.replace("\\", "/").splitlines() if context.get("target") and
+                 str(context["target"]) in line and re.search(OBJECT, line) and not line.startswith("FAILED")), "")
+    sources: Set[str] = set()
+    start = 0
+    for found in re.finditer(OBJECT, link):
+        folder, source, start = link[start:found.start()], found.group("source"), found.end()
+        if not source.startswith("__/"):
+            sources.add(there(folder, source) or re.split(r"[\s\"]", folder)[-1] + source)
     mingw = " (MinGW then looks for WinMain instead)" if "WinMain" in text else ""
-    where = f" in {sources[0]}" if len(sources) == 1 else ""
+    where = f" in {sources.pop()}" if len(sources) == 1 else ""
     details = [line for line in context.get("excerpt", []) if "crtexe" not in line or "undefined" in line]
     return Diagnosis("PK606", f"{program} has no main(){mingw}", [
         fix_hint(f"define int main(){where}, outside any namespace (with wxWidgets: wxIMPLEMENT_APP)"),
@@ -139,33 +180,19 @@ def bad_option(text: str, context: Context) -> Optional[Diagnosis]:
         fix_hint("or build with a compiler that has it    (pk build --toolchain=NAME)")])
 
 
-# One name defined in two places: ld, lld and mold, Apple's ld, link.exe
-TWICE = (re.compile(r"^(?:\S*ld(?:\.\w+)*: )?(?P<one>\S.*?): multiple definition of [`'](?P<name>.+?)'; "
-                    r"(?P<two>\S.*?): first defined here", re.MULTILINE),
-         re.compile(r"duplicate symbol: (?P<name>[^\n]+)\n>>> defined at (?P<one>[^\n]+)\n(?:>>>  [^\n]*\n)?"
-                    r">>> defined at (?P<two>[^\n]+)"),
-         re.compile(r"mold: error: duplicate symbol: (?P<one>\S+): (?P<two>\S+): (?P<name>[^\n]+)"),
-         re.compile(r"duplicate symbol '(?P<name>[^'\n]+)' in:\s+(?P<one>\S+)\s+(?P<two>\S+)"),
-         re.compile(r"(?P<one>\S+) : error LNK2005: \"?(?P<name>[^\"\n]+?)\"?(?: \(\?[^\n]*?\))? already defined in "
-                    r"(?P<two>\S+)"))
-
-
-SOURCE = r"\.(?:c|cc|cpp|cxx|m|mm|h|hpp|hxx|ipp)):(\d+)"
-
-
-def source_of(place: str) -> str:
-    """The source file in what a linker calls a place: FILE:LINE, or an object CMake named after its source."""
-    slashed, project = place.replace("\\", "/"), re.escape(os.getcwd().replace("\\", "/") + "/")
-    found = (re.search(f"(?i:{project})([^:\n]+?" + SOURCE, slashed)  # its folder can have spaces in its name
-             or re.search(r"((?:(?<![\w.])[A-Za-z]:)?[^\s:()]+" + SOURCE, place))
-    if found:  # line 0: lld-link doesn't know it
-        return short_path(found.group(1)) + (f":{found.group(2)}" if found.group(2) != "0" else "")
-    found = re.search(r"(?:^|[\s(])(?P<folder>[^\s()]*?/)?CMakeFiles/[^/]+\.dir/(?P<source>\S+?)\.o(?:bj)?\b", slashed)
-    if not found:
-        return place.split("(")[0].rstrip(":")
-    # the build tree has the project's folders in it: apps/CMakeFiles/demo_app.dir/demo/main.cpp.o
-    whole = (found.group("folder") or "") + found.group("source")
-    return whole if os.path.isfile(whole) else found.group("source")
+# One name defined in two places: GNU ld (an old one in two lines), gold, lld, mold, Apple's ld (an old one without the
+# quotes), link.exe. GNU ld names the object in the line before, lld in the one after
+TWICE = (re.compile(r"(?:^(?P<object>[^\n]+): [Ii]n function [^\n]*\n)?^(?:\S*ld(?:\.\w+)*: )?(?P<one>\S[^\n]*?): "
+                    r"multiple definition of [`'](?P<name>[^\n]+?)'(?:; |\n)(?P<two>\S[^\n]*?): first defined here",
+                    re.MULTILINE),
+         re.compile(r"^(?:[^\n]*?: error: )?(?P<one>\S[^\n]*?): multiple definition of '(?P<name>[^\n]+)'\n"
+                    r"(?P<two>[^\n]+): previous definition here", re.MULTILINE),
+         re.compile(r"duplicate symbol: (?P<name>[^\n]+)\n>>> defined (?:at|in) (?P<one>[^\n]+(?:\n>>>  [^\n]+)?)"
+                    r"\n>>> defined (?:at|in) (?P<two>[^\n]+(?:\n>>>  [^\n]+)?)"),
+         re.compile(r"mold: error: duplicate symbol: (?P<one>[^\n]+?): (?P<two>[^\n]+?): (?P<name>[^\n]+)"),
+         re.compile(r"duplicate symbol '?(?P<name>[^'\n]+?)'? in:\n\s+(?P<one>[^\n]+)\n\s+(?P<two>[^\n]+)"),
+         re.compile(r"^ *(?P<one>\S[^\n]*?) : error LNK2005: \"?(?P<name>[^\"\n]+?)\"?(?: \(\?[^\n]*?\))? already "
+                    r"defined in (?P<two>[^\n]+?)(?: \[[^\n]*\])?$", re.MULTILINE))
 
 
 # What an older binutils says about a newer Clang's debug information, in the middle of its other messages
@@ -178,7 +205,10 @@ def defined_twice(text: str, context: Context) -> Optional[Diagnosis]:
     found = next(filter(None, (pattern.search(text) for pattern in TWICE)), None)
     if not found:
         return None
-    name, places = found.group("name").strip(), [source_of(found.group("one")), source_of(found.group("two"))]
+    name, one = found.group("name").strip(), found.group("one")
+    if found.groupdict().get("object"):
+        one = f"{found.group('object')}:{one}"
+    places = [source_of(one, context), source_of(found.group("two"), context)]
     if name.lstrip("_") in ("main", "WinMain"):
         extra = next((place for place in places if not os.path.basename(place).startswith("main.")), places[0])
         fix = f"a program has one main(): {extra}'s belongs in an app of its own (apps/NAME/), or goes"
@@ -195,13 +225,12 @@ def link_error(text: str, context: Context) -> Optional[Diagnosis]:
              or re.search(r"undefined symbol: (.+)", text))  # lld's (the BSDs' linker) and mold's
     if not match:
         return None
-    used = re.search(r"in function [`'](?P<name>.+?)'|>>> referenced by (?P<file>.+?)(?: \((?P<path>.+)\))?$", text,
-                     re.MULTILINE)
+    used = re.search(r"[Ii]n function [`'](?P<name>.+?)'|>>> referenced by (?P<lld>[^\n]+(?:\n>>>  [^\n]+)?)"
+                     r"|, referenced from:\n[^\n]* in (?P<apple>[^\n]+)"
+                     r"|^ *(?P<link>\S[^\n]*?) : error LNK20(?:01|19): ", text, re.MULTILINE)
     where = ""
     if used:
-        where = used.group("name") or source_of(used.group("path") or used.group("file"))
-        if used.group("path") and not is_relative(where):  # not the project's
-            where = used.group("file")
+        where = used.group("name") or source_of(next(filter(None, used.groups())), context)
     why = f"nothing defines {match.group(1)}" + (f" (used in {where})" if where else "")
     return Diagnosis("PK601", why, [fix_hint("define it, add the source file that defines it to the target, or "
                                              "link the library that has it")])

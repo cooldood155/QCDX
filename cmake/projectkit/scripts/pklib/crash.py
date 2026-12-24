@@ -76,7 +76,7 @@ def missing_dlls(exe: str, dump: str, search: List[str]) -> List[str]:
     folders Windows looks in."""
     root = os.environ.get("SystemRoot", "C:\\Windows")
     folders = [os.path.dirname(exe), os.path.join(root, "System32"), root, *search]
-    names = re.findall(r"^\s*DLL Name: (\S+)", dump, re.MULTILINE)
+    names = re.findall(r"^\s*DLL Name: (.+?)\s*$", dump, re.MULTILINE)
     return [name for name in names if not name.lower().startswith(("api-ms-", "ext-ms-"))
             and not any(os.path.isfile(os.path.join(folder, name)) for folder in folders if folder)]
 

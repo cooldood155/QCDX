@@ -1800,8 +1800,8 @@ def make_mistakes(box: Box, project: Path, flags: Sequence[str] = (), env: Optio
         # what pk itself says, not the output of the tool above it
         said = done.out[done.out.rfind("error[PK"):].replace("\\", "/")
         said = re.sub(r"\n {8}(?=\S)", " ", said)
-        if re.search("(?<!my )projects/rocket", said):
-            wrong.append(f"{what}: a path is cut off at its space: {' '.join(said.split())[:220]}")
+        if re.search(f"(?<!my )projects/rocket|{re.escape(box.dir.as_posix())}/my(?! projects/)|CMakeFiles/", said):
+            wrong.append(f"{what}: that isn't a file of the project: {' '.join(said.split())[:220]}")
         if f"error[{code}]" not in said or not all(word in said for word in words):
             wrong.append(f"{what} is not {code} with {', '.join(words)}: "
                          f"{' '.join(said.split())[:220] if done.code else 'it built'}")

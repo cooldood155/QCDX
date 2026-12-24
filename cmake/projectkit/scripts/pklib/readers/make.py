@@ -12,7 +12,7 @@ from .cmake import CMakeFilter
 
 PROGRESS = re.compile(r"^\[\s*\d+%\] ")
 # a Makefile CMake wrote that make can't read
-BROKEN = re.compile(r"^\S*(?:Makefile2?|(?:build|flags|depend|compiler_depend)\.make):\d+: \*\*\* ", re.MULTILINE)
+BROKEN = re.compile(r"^[^\n:]*(?:Makefile2?|(?:build|flags|depend|compiler_depend)\.make):\d+: \*\*\* ", re.MULTILINE)
 MAKE = re.compile(r"^(?:g|mingw32-|n)?make(?:\[\d+\])?: ")
 QUIET = ("Scanning dependencies of target ", "Consolidate compiler generated dependencies of target ")
 

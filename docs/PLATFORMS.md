@@ -91,7 +91,7 @@ no QCDX target has tried it yet.
 
 clang-tidy, cppcheck, coverage, hardening and LTO are options on every target.
 `thread` cannot be combined with `address`, `leak` or `memory` and MSVC only
-accepts `address`.
+accepts `address`, with "C++ AddressSanitizer" from Visual Studio's installer.
 
 ## What Binaries Require at Runtime
 

@@ -324,6 +324,8 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
         from .compilers import runtime_fixes
 
         kind = "clang" if re.search(r"CXX compiler identification is \w*Clang", text) else "gcc"
+        if match.group(1).startswith("/"):
+            kind = "msvc"
         return Diagnosis("PK300", f"{kind}'s runtime library for {match.group(1)} is not installed",
                          runtime_fixes(kind), details)
 
@@ -347,7 +349,7 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
              or re.search(r'By not providing "Find([^"]+)\.cmake"', text))
     if match:
         name = match.group(1)
-        where = re.search(r"CMake Error at ([^\s:]+:\d+) \(find_package\)", text)
+        where = re.search(r"CMake Error at ((?:[A-Za-z]:)?[^:\n]+:\d+) \(find_package\)", text)
         why = f"find_package({name}) found nothing{' at ' + where.group(1) if where else ''}"
         from .. import managers
 
@@ -377,13 +379,14 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
         return Diagnosis("PK504", "the build tree was configured from somewhere else", [
             fix_run(["pk", "configure", "--reset"], "configure it fresh")], details)
 
-    match = re.search(r"Could not find toolchain file:?\s*\"?([^\s\"]+)", text)
-    if match and match.group(1) == os.environ.get("CMAKE_TOOLCHAIN_FILE"):
-        return Diagnosis("PK202", f"the environment variable CMAKE_TOOLCHAIN_FILE names {match.group(1)}, which is "
-                                  "not there", [fix_hint("unset CMAKE_TOOLCHAIN_FILE    (or point it at the file)")],
-                         details)
-    if match:
-        return Diagnosis("PK505", f"{match.group(1)} does not exist", [
+    # CMake before 4 has no quotes around it, and goes on in the next line at a space in a long one
+    match = re.search(r"Could not find toolchain file:\s*(?:\"([^\"]+)\"|(\S[^\n]*(?:\n +\S[^\n]*)*))", text)
+    file = " ".join((match.group(1) or match.group(2)).split()) if match else ""
+    if file and file == os.environ.get("CMAKE_TOOLCHAIN_FILE"):
+        return Diagnosis("PK202", f"the environment variable CMAKE_TOOLCHAIN_FILE names {file}, which is not there",
+                         [fix_hint("unset CMAKE_TOOLCHAIN_FILE    (or point it at the file)")], details)
+    if file:
+        return Diagnosis("PK505", f"{short_path(file)} does not exist", [
             fix_run(["pk", "deps", "--update"], "install the dependencies again, which writes it")], details)
 
     # after the toolchain file: without that CMake finds no build program either

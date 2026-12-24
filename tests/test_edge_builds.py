@@ -63,6 +63,16 @@ def test_broken_build_files(pk, project):
     assert code == 0 and "CMakeCache.txt is broken" in out, out
 
 
+# Ninja Multi-Config has more of them, with names of their own
+@pytest.mark.parametrize("file", ["build-Debug.ninja", "CMakeFiles/impl-Debug.ninja", "CMakeFiles/common.ninja"])
+def test_broken_build_files_of_multi_config(pk, project, file):
+    assert pk("build", "--generator=multi", cwd=project)[0] == 0
+    assert (project / "build" / "native-debug" / file).is_file()
+    (project / "build" / "native-debug" / file).write_text("rule CXX_\n  comm")
+    code, out = pk("build", cwd=project)
+    assert code == 0 and "making them again" in out, out
+
+
 # rebuild deletes the tree, not the choices made for it; --reset forgets them
 def test_rebuild_keeps_the_flags(pk, project):
     assert pk("build", "--lib=shared", "--no-apps", cwd=project)[0] == 0
