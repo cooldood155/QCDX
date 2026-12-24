@@ -76,7 +76,8 @@ def test_broken_build_files_of_multi_config(pk, project, file):
 # make only says that a step failed after the compiler's errors, which are on the terminal by then
 @posix
 @pytest.mark.skipif(shutil.which("make") is None, reason="make not installed")
-def test_make_prints_an_error_once(pk, project):
+def test_make_prints_an_error_once(pk, project, monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)  # pk folds the whole output there, with the error in it
     (project / "apps" / "rocket" / "main.cpp").write_text("int broken( { return 1; }\n")
     code, out = pk("build", "--generator=Unix Makefiles", cwd=project)
     errors = [line for line in out.splitlines() if "main.cpp:1" in line and "error: " in line]
