@@ -32,6 +32,8 @@ class CMakeFilter(LineFilter):
     (meant to be read); hides the '-- ' status lines, which go to the status
     line, and the error, which is printed with the problem."""
 
+    holds_errors = True
+
     def line(self, text: str) -> Tuple[bool, str]:
         if text.startswith(("CMake Warning", "CMake Deprecation Warning")):
             self.block = "warning"

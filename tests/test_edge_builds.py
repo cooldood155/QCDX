@@ -73,6 +73,17 @@ def test_broken_build_files_of_multi_config(pk, project, file):
     assert code == 0 and "making them again" in out, out
 
 
+# make only says that a step failed after the compiler's errors, which are on the terminal by then
+@posix
+@pytest.mark.skipif(shutil.which("make") is None, reason="make not installed")
+def test_make_prints_an_error_once(pk, project):
+    (project / "apps" / "rocket" / "main.cpp").write_text("int broken( { return 1; }\n")
+    code, out = pk("build", "--generator=Unix Makefiles", cwd=project)
+    errors = [line for line in out.splitlines() if "main.cpp:1" in line and "error: " in line]
+    assert code == 1 and errors and len(errors) == len(set(errors)), out
+    assert "Error 1" not in out and "error[PK600]" in out, out
+
+
 # rebuild deletes the tree, not the choices made for it; --reset forgets them
 def test_rebuild_keeps_the_flags(pk, project):
     assert pk("build", "--lib=shared", "--no-apps", cwd=project)[0] == 0

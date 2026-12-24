@@ -62,7 +62,7 @@ NO_MAIN = re.compile(r"undefined reference to [`'](?:WinMain|wWinMain|main)'|unr
 
 # What clang links for a sanitizer or coverage: a package of its own on most systems
 RUNTIME = re.compile(r"(?:cannot find|c(?:annot|ould not) open|no such file or directory:?|library not found for|"
-                     r"unable to find library) [^\n]*?((?:lib)?clang_rt\.[\w.-]+|lib(?:asan|ubsan|tsan|lsan|gcov)"
+                     r"unable to find library) [^\n]{0,500}?((?:lib)?clang_rt\.[\w.-]+|lib(?:asan|ubsan|tsan|lsan|gcov)"
                      r"[\w.-]*|-l(?:asan|ubsan|tsan|lsan|gcov))", re.IGNORECASE)
 
 
@@ -185,7 +185,7 @@ def bad_option(text: str, context: Context) -> Optional[Diagnosis]:
 TWICE = (re.compile(r"(?:^(?P<object>[^\n]+): [Ii]n function [^\n]*\n)?^(?:\S*ld(?:\.\w+)*: )?(?P<one>\S[^\n]*?): "
                     r"multiple definition of [`'](?P<name>[^\n]+?)'(?:; |\n)(?P<two>\S[^\n]*?): first defined here",
                     re.MULTILINE),
-         re.compile(r"^(?:[^\n]*?: error: )?(?P<one>\S[^\n]*?): multiple definition of '(?P<name>[^\n]+)'\n"
+         re.compile(r"^(?:\S*ld(?:\.\w+)*: error: )?(?P<one>\S[^\n]*?): multiple definition of '(?P<name>[^\n]+)'\n"
                     r"(?P<two>[^\n]+): previous definition here", re.MULTILINE),
          re.compile(r"duplicate symbol: (?P<name>[^\n]+)\n>>> defined (?:at|in) (?P<one>[^\n]+(?:\n>>>  [^\n]+)?)"
                     r"\n>>> defined (?:at|in) (?P<two>[^\n]+(?:\n>>>  [^\n]+)?)"),
@@ -196,7 +196,7 @@ TWICE = (re.compile(r"(?:^(?P<object>[^\n]+): [Ii]n function [^\n]*\n)?^(?:\S*ld
 
 
 # What an older binutils says about a newer Clang's debug information, in the middle of its other messages
-DWARF = re.compile(r"\S*\bld(?:\.\w+)*: DWARF error: [^\n]*\n?")
+DWARF = re.compile(r"(?<!\S)\S*\bld(?:\.\w+)*: DWARF error: [^\n]*\n?")
 
 
 @reader("build", order=48)

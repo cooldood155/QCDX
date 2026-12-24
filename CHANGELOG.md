@@ -332,6 +332,12 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   where the linker only names the object, and without the `Debug/` of Ninja
   Multi-Config. What nothing defines comes with the file that uses it on macOS and
   with `link.exe` as well.
+- An error in a very long source line, such as a picture as numbers, kept pk busy
+  for minutes after the compiler had finished (150 KB in one line: three), because
+  GCC prints all of that line. It takes no time now, and the terminal gets a line of
+  more than 4096 characters cut. The log has all of it.
+- With make, and with Visual Studio's and Xcode's own builds, an error was printed
+  twice, the second time without its beginning.
 - In such a folder a toolchain file that is missing was named up to the space, and
   a `find_package()` that found nothing without its line.
 - With GCC 13 or 14 on an Intel Mac with macOS 26 a new project didn't build:

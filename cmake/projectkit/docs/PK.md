@@ -463,6 +463,8 @@ messages your own `CMakeLists.txt` prints, failing tests, and the error. The
 whole output of every step is kept in `build/pk-logs/<tree>.<step>.log`
 (`native-debug.build.log`, ...), overwritten by the next run of that step. On
 GitHub Actions a failed step also prints its whole output, folded in a group.
+A line of more than 4096 characters is cut on the terminal: GCC prints all of a
+source line with an error, also when it has a whole picture as numbers in it.
 
 `-v`/`--verbose` shows everything instead: each command line and every line
 of its output, live, with the tools at their most detailed (Conan `-vvv`,

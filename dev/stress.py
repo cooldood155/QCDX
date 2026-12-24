@@ -1760,6 +1760,8 @@ MISTAKES = (
      ("no/such/header.hpp",)),
     ("std::sort on a list", "src/rocket/core.cpp", "#include <algorithm>\n#include <list>\n"
      "void sorted(std::list<int>& all) { std::sort(all.begin(), all.end()); }", "PK600", ("core.cpp line",)),
+    ("a picture in one line", "apps/rocket/more.cpp", "extern const signed char picture[];\n"
+     f"const signed char picture[] = {{{'0x1f,' * 60000}200}};", "PK600", ("more.cpp",)),
     ("a function nobody defines", "apps/rocket/main.cpp", "int nobody();\nint used = nobody();", "PK601", ("nobody",)),
     ("a function defined twice", "apps/rocket/more.cpp", "int twice() { return 1; }", "PK601", ("twice", "more.cpp")),
     ("two main()", "apps/rocket/more.cpp", "int main() { return 0; }", "PK601", ("main", "more.cpp")),
@@ -1795,7 +1797,10 @@ def make_mistakes(box: Box, project: Path, flags: Sequence[str] = (), env: Optio
         path = project.joinpath(*name.split("/"))
         good = read(path) if path.exists() else None
         write(path, text[1:] + "\n" if text.startswith("=") else (good or "") + f"\n{text}\n")
+        start = time.monotonic()
         done = box.pk("build", *flags, cwd=project, env=env, ok=None)
+        if time.monotonic() - start > 120:
+            wrong.append(f"{what}: pk needed {time.monotonic() - start:.0f} seconds for it")
         time.sleep(pause)
         # what pk itself says, not the output of the tool above it
         said = done.out[done.out.rfind("error[PK"):].replace("\\", "/")

@@ -29,6 +29,8 @@ class ConanFilter(LineFilter):
     """Nothing is printed while Conan works (its WARN lines are mostly
     deprecation notes); the status line shows its stage or last line."""
 
+    holds_errors = True
+
     def line(self, text: str) -> Tuple[bool, str]:
         heading = re.match(r"^=+ (.+?) =+$", text)
         return False, heading.group(1) if heading else text.strip()
