@@ -304,8 +304,8 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   library installed since).
 - A project that was moved or copied after a build failed, or built the
   original's sources, until `--reset`; so did one whose CMake, Ninja or compiler
-  was gone after an upgrade, and a tree whose files a crash left half written.
-  pk makes the tree again and says why.
+  was gone after an upgrade, and a tree whose files a crash left half written,
+  Ninja Multi-Config's too. pk makes the tree again and says why.
 - Folders with `[`, `?` or `*` in their path (no sources were found), with a
   space (`pk stage`'s pkg-config check) or a `:` in it, and on Windows with a `%`
   or with letters its code page doesn't have (`pk stage`'s consumer didn't link).
@@ -328,7 +328,12 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   says so (PK401). A program without a `main()` is PK606 with its linker too.
 - Linker errors named a file that isn't there when the project's folder has a
   space in its name: `projects/demo/apps/demo/main.cpp` in `my projects/demo`. It
-  is `apps/demo/main.cpp` now, also where the linker only names the object.
+  is `apps/demo/main.cpp` now with every linker, Apple's, gold and mold too, also
+  where the linker only names the object, and without the `Debug/` of Ninja
+  Multi-Config. What nothing defines comes with the file that uses it on macOS and
+  with `link.exe` as well.
+- In such a folder a toolchain file that is missing was named up to the space, and
+  a `find_package()` that found nothing without its line.
 - With GCC 13 or 14 on an Intel Mac with macOS 26 a new project didn't build:
   `app_paths` included a header of Apple's that those can't compile. It doesn't
   need that one any more, and when your own code includes one pk names the line
@@ -415,9 +420,9 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
 - A compiler too old for the project's standard, or for the C++ library it finds
   (Clang 14 next to GCC 14), stopped with CMake's words or 700 lines of
   templates: PK401 says so and `pk fix` sets a standard that works. A missing
-  runtime library for `--coverage` or `--sanitize` is named, with its package, and
-  so are the Windows SDK that LLVM's clang needs on a Windows without Visual
-  Studio, and the linker plugin of `--lto`.
+  runtime library for `--coverage` or `--sanitize` is named, with its package (or
+  the part of Visual Studio that has it), and so are the Windows SDK that LLVM's
+  clang needs on a Windows without Visual Studio, and the linker plugin of `--lto`.
 - A damaged `.pk/tree.conf` in a minimal tree made pk say that there is no
   project, and a deleted kit ended in a traceback.
 - Two pk's installing the same shared kit at once: one of them failed, or

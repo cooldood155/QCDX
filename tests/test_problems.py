@@ -173,6 +173,8 @@ def test_cmake_find_package():
     code, why, fixes, details, _docs = P.diagnose("configure", "cmake", CMAKE_FIND_PACKAGE)
     assert code == "PK503" and "FooBarLib" in why and "CMakeLists.txt:54" in why
     assert details[0].startswith("CMake Error at") and "Could not find" not in "\n".join(details)
+    said = CMAKE_FIND_PACKAGE.replace("at CMakeLists.txt", "at apps/my tool/CMakeLists.txt")
+    assert P.diagnose("configure", "cmake", said)[1].endswith(" at apps/my tool/CMakeLists.txt:54")
 
 
 # A compile error points at the first error's file and line, without the command line
@@ -417,6 +419,9 @@ def test_a_library_newer_than_the_compiler(tmp_path):
     ("build", "ninja", "FAILED: bin/demo\n/usr/bin/ld: cannot find /usr/lib/llvm-18/lib/clang/18/lib/linux/"
                        "libclang_rt.profile-x86_64.a: No such file or directory\n"),
     ("build", "ninja", "FAILED: bin/demo\n/usr/bin/ld: cannot find -lasan: No such file or directory\n"),
+    ("build", "ninja", "ld.lld: error: unable to find library -lasan\n"),
+    ("build", "ninja", "lld-link: error: could not open 'C:\\Program Files\\LLVM\\lib\\clang\\21\\lib\\windows\\"
+                       "clang_rt.asan-x86_64.lib': no such file or directory\n"),
     ("configure", "cmake", "-- The CXX compiler identification is Clang 18.1.3\nCMake Error at x.cmake:1 (message):\n"
                            "  This toolchain cannot build with --coverage; the runtime library is\n"
                            "  probably not installed\n"),
@@ -426,14 +431,29 @@ def test_a_missing_runtime_library(step, tool, text, tmp_path):
     assert code == "PK300" and "runtime library" in why and "--no-sanitize" in fixes[-1]["say"], why
 
 
+# Visual Studio has them in a part of its own
+@pytest.mark.parametrize("step, tool, text", [
+    ("build", "ninja", "LINK : fatal error LNK1356: cannot find library 'clang_rt.asan_dynamic-x86_64.lib'\n"),
+    ("build", "ninja", "LINK : fatal error LNK1104: cannot open file 'clang_rt.asan_dynamic-x86_64.lib'\n"),
+    ("configure", "cmake", "CMake Error at x.cmake:1 (message):\n  This toolchain cannot build with "
+                           "/fsanitize=address; the runtime library is\n  probably not installed\n")])
+def test_visual_studios_runtime_library(step, tool, text):
+    code, why, fixes, *_ = P.diagnose(step, tool, text)
+    assert code == "PK300" and "gcc" not in why and "C++ AddressSanitizer" in fixes[0]["say"], (why, fixes)
+
+
 # Build files a crash or a full disk left broken, which pk makes again by itself
 def test_broken_build_files():
     for text in ("ninja: error: build.ninja:3: expected '=', got ':'\n",
                  "ninja: error: loading 'build.ninja': No such\n", "Makefile:12: *** missing separator.  Stop.\n",
-                 "ninja: build stopped: Error writing to deps log: Is a directory.\n"):
+                 "ninja: build stopped: Error writing to deps log: Is a directory.\n",
+                 "ninja: error: build-Debug.ninja:29: expected '=', got eof\n",
+                 "ninja: error: CMakeFiles/impl-Debug.ninja:19: lexing error\n",
+                 "apps/my tool/CMakeFiles/x.dir/build.make:12: *** missing separator.  Stop.\n"):
         assert readers.broken_build_files(text), text
     for text in ("ninja: build stopped: subcommand failed.\n", "ninja: error: unknown target 'x'\n",
-                 "ninja: build stopped: Error writing to deps log: No space left on device.\n"):
+                 "ninja: build stopped: Error writing to deps log: No space left on device.\n",
+                 "ninja: error: build.ninja:90: multiple rules generate x.txt [-w dupbuild=err]\n"):
         assert not readers.broken_build_files(text), text
 
 
@@ -446,6 +466,21 @@ def test_a_toolchain_file_from_the_environment(monkeypatch):
     monkeypatch.setenv("CMAKE_TOOLCHAIN_FILE", "/nowhere/x.cmake")
     code, why, _fixes, _details, _docs = P.diagnose("configure", "cmake", text, {"root": "."})
     assert code == "PK202" and "CMAKE_TOOLCHAIN_FILE" in why
+
+
+# A name with spaces in it, which CMake before 4 doesn't quote and continues in the next line
+@pytest.mark.parametrize("said", [
+    '  Could not find toolchain file:\n\n   "/p/my projects/a folder with a name/that is long/some where/x y.cmake"\n',
+    "  Could not find toolchain file: /p/my projects/a folder with a name/that is\n  long/some where/x y.cmake\n"])
+def test_a_toolchain_file_with_spaces(said, monkeypatch):
+    text = (f"CMake Error at CMakeDetermineSystem.cmake:167 (message):\n{said}Call Stack (most recent call first):\n"
+            "  CMakeLists.txt:2 (project)\n\n\nCMake Error: CMAKE_C_COMPILER not set, after EnableLanguage\n")
+    file = "/p/my projects/a folder with a name/that is long/some where/x y.cmake"
+    code, why, *_ = P.diagnose("configure", "cmake", text, {"root": "."})
+    assert code == "PK505" and why == f"{file} does not exist", why
+    monkeypatch.setenv("CMAKE_TOOLCHAIN_FILE", file)
+    code, why, *_ = P.diagnose("configure", "cmake", text, {"root": "."})
+    assert code == "PK202" and f"names {file}, which" in why, why
 
 
 # LLVM's clang on a Windows without Visual Studio: neither rc nor any library is there
@@ -585,10 +620,21 @@ Call Stack (most recent call first):
      "b.cpp", "a.cpp"),
     ("duplicate symbol '_main' in:\n    CMakeFiles/x.dir/a.cpp.o\n    CMakeFiles/x.dir/b.cpp.o\n"
      "ld: 1 duplicate symbols for architecture arm64\n", "_main", "a.cpp", "b.cpp"),
+    ("duplicate symbol _main in:\n    CMakeFiles/x.dir/a.cpp.o\n    CMakeFiles/x.dir/b.cpp.o\n"
+     "ld: 1 duplicate symbol for architecture x86_64\n", "_main", "a.cpp", "b.cpp"),
     ("b.cpp.obj : error LNK2005: main already defined in a.cpp.obj\nx.exe : fatal error LNK1169: one or more multiply "
-     "defined symbols found\n", "main", "b.cpp.obj", "a.cpp.obj"),
+     "defined symbols found\n", "main", "b.cpp", "a.cpp"),
     ('b.cpp.obj : error LNK2005: "int __cdecl twice(void)" (?twice@@YAHXZ) already defined in a.cpp.obj\n',
-     "int __cdecl twice(void)", "b.cpp.obj", "a.cpp.obj")])
+     "int __cdecl twice(void)", "b.cpp", "a.cpp"),
+    ('  b.obj : error LNK2005: "int __cdecl twice(void)" (?twice@@YAHXZ) already defined in x.lib(a.cpp.obj) '
+     "[C:\\my projects\\demo\\build\\x.vcxproj]\n", "int __cdecl twice(void)", "b.obj", "a.cpp of x.lib"),
+    ("duplicate symbol 'twice()' in:\n    /p/my projects/demo/lib/libx.a[3](b.cpp.o)\n    /p/lib/liby.a(a.cpp.o)\n",
+     "twice()", "b.cpp of libx.a", "a.cpp of liby.a"),
+    ("/usr/bin/ld: lib/libx.a(b.cpp.o): in function `twice()':\nb.cpp:(.text+0x0): multiple definition of `twice()'; "
+     "src/CMakeFiles/y.dir/a.cpp.o:a.cpp:(.text+0x0): first defined here\n", "twice()", "b.cpp of libx.a", "a.cpp"),
+    ("ld.lld: error: duplicate symbol: twice()\n>>> defined at b.cpp\n>>>            b.cpp.o:(twice()) in archive "
+     "lib/libx.a\n>>> defined at a.cpp\n>>>            a.cpp.o:(.text+0x0) in archive lib/liby.a\n", "twice()",
+     "b.cpp of libx.a", "a.cpp of liby.a")])
 def test_defined_twice(said, name, one, two):
     code, why, fixes, *_ = P.diagnose("build", "ninja", f"[2/2] Linking CXX executable x\n{said}ninja: build stopped\n")
     assert code == "PK601" and why == f"{name} is defined twice: in {one} and in {two}", why
@@ -727,19 +773,107 @@ def test_lld_link(mistake, end, tmp_path, monkeypatch):
         assert "apps/demo/twin.cpp's belongs in an app of its own" in str(found[2][0]), found
 
 
-# GNU ld and lld in a project folder with a space in its name
-def test_a_linkers_place_with_a_space(tmp_path, monkeypatch):
+# Every linker in a project folder with a space in its name: with debug information (it knows the line) and without,
+# when it only names the objects. Ninja Multi-Config has a folder more for those
+A_SPACE = {
+    "GNU ld": ("/usr/bin/ld: OBJ/demo/twin.cpp.o: in function `twice()':\nROOT/apps/demo/twin.cpp:2: multiple "
+               "definition of `twice()'; OBJ/demo/more.cpp.o:ROOT/apps/demo/more.cpp:7: first defined here\n",
+               ":2", ":7"),
+    "GNU ld, no debug": ("/usr/bin/ld: OBJ/demo/twin.cpp.o: in function `twice()':\ntwin.cpp:(.text._Z5twicev+0x0): "
+                         "multiple definition of `twice()'; OBJ/demo/more.cpp.o:more.cpp:(.text._Z5twicev+0x0): first "
+                         "defined here\n", "", ""),
+    "GNU ld, a variable": ("/usr/bin/ld: OBJ/Release/demo/twin.cpp.o:(.data.x+0x0): multiple definition of `twice()'; "
+                           "OBJ/Release/demo/more.cpp.o:(.data.x+0x0): first defined here\n", "", ""),
+    "GNU ld 2.30": ("OBJ/demo/twin.cpp.o: In function `twice()':\ntwin.cpp:(.text+0x0): multiple definition of "
+                    "`twice()'\nOBJ/demo/more.cpp.o:more.cpp:(.text+0x0): first defined here\n", "", ""),
+    "MinGW": ("C:/Program Files/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/16/../../../../bin/ld.exe: "
+              "OBJ/demo/twin.cpp.obj:ROOT/apps/demo/twin.cpp:2: multiple definition of `twice()'; "
+              "OBJ/demo/more.cpp.obj:ROOT/apps/demo/more.cpp:7: first defined here\n", ":2", ":7"),
+    "gold": ("/usr/bin/ld.gold: error: OBJ/demo/twin.cpp.o: multiple definition of 'twice()'\n"
+             "/usr/bin/ld.gold: OBJ/demo/more.cpp.o: previous definition here\n", "", ""),
+    "lld": ("ld.lld: error: duplicate symbol: twice()\n>>> defined at twin.cpp:2 (ROOT/apps/demo/twin.cpp:2)\n"
+            ">>>            OBJ/demo/twin.cpp.o:(twice())\n>>> defined at more.cpp:7 (ROOT/apps/demo/more.cpp:7)\n"
+            ">>>            OBJ/demo/more.cpp.o:(.text+0x0)\n", ":2", ":7"),
+    "lld, no debug": ("ld.lld: error: duplicate symbol: twice()\n>>> defined at twin.cpp\n"
+                      ">>>            OBJ/Debug/demo/twin.cpp.o:(twice())\n>>> defined at more.cpp\n"
+                      ">>>            OBJ/Debug/demo/more.cpp.o:(.text._Z5twicev+0x0)\n", "", ""),
+    "lld on a Mac": ("ld64.lld: error: duplicate symbol: twice()\n>>> defined in ROOT/TREE/OBJ/demo/twin.cpp.o\n"
+                     ">>> defined in ROOT/TREE/OBJ/demo/more.cpp.o\n", "", ""),
+    "mold": ("mold: error: duplicate symbol: ROOT/TREE/OBJ/demo/twin.cpp.o: OBJ/demo/more.cpp.o: twice()\n", "", ""),
+    "Apple's ld": ("duplicate symbol 'twice()' in:\n    ROOT/TREE/OBJ/demo/twin.cpp.o\n"
+                   "    ROOT/TREE/OBJ/demo/more.cpp.o\nld: 1 duplicate symbols\n", "", ""),
+    "Apple's ld, Multi-Config": ("duplicate symbol 'twice()' in:\n    ROOT/TREE/OBJ/Debug/demo/twin.cpp.o\n"
+                                 "    ROOT/TREE/OBJ/Debug/demo/more.cpp.o\nld: 1 duplicate symbols\n", "", ""),
+}
+
+
+@pytest.fixture
+def a_space(tmp_path, monkeypatch):
     project = tmp_path / "my projects" / "demo"
-    project.mkdir(parents=True)
+    for name in ("main.cpp", "apps/demo/main.cpp", "apps/demo/more.cpp", "apps/demo/twin.cpp", "apps/my tool/main.cpp"):
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text("")
     monkeypatch.chdir(project)
-    root, objects = project.as_posix(), "apps/CMakeFiles/demo_app.dir/demo"
-    said = (f"/usr/bin/ld: {objects}/twin.cpp.o: in function `twice()':\n"
-            f"{root}/apps/demo/twin.cpp:2: multiple definition of `twice()'; "
-            f"{objects}/more.cpp.o:{root}/apps/demo/more.cpp:7: first defined here\n")
-    why = P.diagnose("build", "ninja", said)[1]
-    assert why == "twice() is defined twice: in apps/demo/twin.cpp:2 and in apps/demo/more.cpp:7"
-    said = f"ld.lld: error: undefined symbol: f(int)\n>>> referenced by main.cpp:3 ({root}/apps/demo/main.cpp:3)\n"
-    assert P.diagnose("build", "ninja", said)[1] == "nothing defines f(int) (used in apps/demo/main.cpp:3)"
+    return project
+
+
+def said_there(said, project):
+    return said.replace("ROOT", project.as_posix()).replace("TREE", "build/native-debug").replace(
+        "OBJ", "apps/CMakeFiles/demo_app.dir")
+
+
+@pytest.mark.parametrize("linker", A_SPACE)
+def test_a_linkers_place_with_a_space(linker, a_space):
+    said, first, second = A_SPACE[linker]
+    code, why, *_ = P.diagnose("build", "ninja", said_there(said, a_space),
+                               {"root": str(a_space), "tree": "build/native-debug"})
+    assert code == "PK601" and why == (f"twice() is defined twice: in apps/demo/twin.cpp{first} and in "
+                                       f"apps/demo/more.cpp{second}"), why
+    code, why, fixes, *_ = P.diagnose("build", "ninja", said_there(said, a_space).replace("twin", "main").replace(
+        "twice()", "main"), {"root": str(a_space), "tree": "build/native-debug"})
+    assert f"a program has one main(): apps/demo/more.cpp{second}'s belongs in" in str(fixes[0]), fixes
+
+
+# Where something is used that nothing defines
+@pytest.mark.parametrize("said, where", [
+    ("ld.lld: error: undefined symbol: nobody()\n>>> referenced by main.cpp:3 (ROOT/apps/demo/main.cpp:3)\n"
+     ">>>               OBJ/demo/main.cpp.o:(main)\n", "apps/demo/main.cpp:3"),
+    ("ld.lld: error: undefined symbol: nobody()\n>>> referenced by main.cpp\n"
+     ">>>               OBJ/demo/main.cpp.o:(_GLOBAL__sub_I_main)\n", "apps/demo/main.cpp"),
+    ("ld.lld: error: undefined symbol: nobody()\n>>> referenced by x.c:12 (/home/conan/my x/x.c:12)\n"
+     ">>>               x.c.o:(x) in archive /p/lib/libx.a\n", "x.c:12"),
+    ('Undefined symbols for architecture x86_64:\n  "nobody()", referenced from:\n'
+     "      ___cxx_global_var_init in main.cpp.o\nld: symbol(s) not found for architecture x86_64\n", "main.cpp"),
+    ('Undefined symbols for architecture arm64:\n  "nobody()", referenced from:\n'
+     "      demo::run(int) in libdemo.a[2](core.cpp.o)\n", "core.cpp of libdemo.a")])
+def test_where_it_is_used(said, where, a_space):
+    code, why, *_ = P.diagnose("build", "ninja", said_there(said, a_space), {"root": str(a_space)})
+    assert code == "PK601" and why == f"nothing defines nobody() (used in {where})", why
+
+
+# The file main() belongs in, also in a folder with a space and with Ninja Multi-Config
+def test_no_main_names_the_file(a_space):
+    said = ('FAILED: [code=1] bin/Debug/tool\n: && /usr/bin/c++ -g -Xlinker --dependency-file="apps/my tool/CMakeFiles/'
+            'tool.dir/Debug/link.d" "apps/my tool/CMakeFiles/tool.dir/Debug/main.cpp.o" "apps/my tool/CMakeFiles/'
+            'tool.dir/Debug/__/__/generated/tool/app_paths.cpp.o" -o bin/Debug/tool && :\n'
+            "/usr/bin/ld: Scrt1.o: in function `_start':\n(.text+0x1b): undefined reference to `main'\n")
+    code, why, fixes, *_ = P.diagnose("build", "ninja", said, {"root": str(a_space)})
+    assert code == "PK606" and "define int main() in apps/my tool/main.cpp, outside" in str(fixes[0]), fixes
+    said = said.replace("my tool/CMakeFiles/tool.dir", "CMakeFiles/demo.dir").replace("Debug/main", "Debug/demo/main")
+    fixes = P.diagnose("build", "ninja", said.replace('"', ""), {"root": str(a_space)})[2]
+    assert "define int main() in apps/demo/main.cpp, outside" in str(fixes[0]), fixes
+
+
+# A project someone reaches through a link: the linker has one of its two names, pk the other
+@pytest.mark.skipif(os.name == "nt", reason="links need a right on Windows")
+def test_a_linkers_place_behind_a_link(a_space, tmp_path):
+    link = tmp_path / "a link"
+    link.symlink_to(a_space.parent)
+    said = A_SPACE["GNU ld"][0].replace("ROOT", f"{link}/demo") + said_there(A_SPACE["Apple's ld"][0], link / "demo")
+    context = {"root": str(a_space), "tree": "build/native-debug"}
+    wanted = "in apps/demo/twin.cpp{} and in apps/demo/more.cpp{}"
+    assert wanted.format(":2", ":7") in P.diagnose("build", "ninja", said, context)[1]
+    assert wanted.format("", "") in P.diagnose("build", "ninja", said[said.index("duplicate"):], context)[1]
 
 
 # Homebrew's GCC 13 on an Intel Mac with macOS 26
@@ -861,7 +995,7 @@ def test_undefined_with_msvc():
             'nobody(void)" (?nobody@@YAHXZ) referenced in function main\nx.exe : fatal error LNK1120: 1 unresolved '
             "externals\n")
     code, why, *_ = P.diagnose("build", "ninja", said)
-    assert code == "PK601" and why == "nothing defines int __cdecl nobody(void)", why
+    assert code == "PK601" and why == "nothing defines int __cdecl nobody(void) (used in main.cpp)", why
 
 
 # Mistakes in a CMakeLists.txt of yours: the line to correct, not another configure

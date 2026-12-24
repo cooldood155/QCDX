@@ -13,7 +13,7 @@ from .cmake import CMakeFilter
 
 STATUS = re.compile(r"^\[\d+/\d+\] ")
 # ninja's own complaints about its files: half written, or not ninja's at all
-BROKEN = re.compile(r"^ninja: (?:error|fatal): (?:loading '|\S*(?:build|rules)\.ninja:\d+: "
+BROKEN = re.compile(r"^ninja: (?:error|fatal): (?:loading '|[^\n:]*\.ninja:\d+: (?!multiple rules generate )"
                     r"|(?:loading|opening) (?:build|deps) log|[^\n]*\.ninja_(?:log|deps))"
                     r"|^ninja: build stopped: Error writing to (?:build|deps) log: Is a directory"
                     r"|^ninja: (?:\S*\.ninja:\d+:\d+: |open \S*\.ninja(?:_log|_deps)?(?:\.tmp)?: )", re.MULTILINE)

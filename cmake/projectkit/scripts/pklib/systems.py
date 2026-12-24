@@ -90,7 +90,9 @@ RUNTIMES: Dict[str, Tuple[str, str]] = {
 
 
 def runtime_hint(kind: str) -> str:
-    """How to install the libraries clang or gcc links for a sanitizer or coverage."""
+    """How to install the libraries clang, gcc or Visual Studio links for a sanitizer or coverage."""
+    if kind == "msvc":
+        return "Visual Studio's installer: Modify, and tick 'C++ AddressSanitizer'"
     clang = kind == "clang"
     system, prefix = host_platform(), os.environ.get("MINGW_PACKAGE_PREFIX")
     if system == "windows" and prefix and clang:

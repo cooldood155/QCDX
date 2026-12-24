@@ -211,7 +211,9 @@ school, ask IT.""",
 A program the command runs is not on PATH, not named by PK_<TOOL> (PK_CMAKE,
 PK_NINJA, ...) and not where its installers put it. The fix line is the usual
 way to install it on this system; 'pk doctor' checks every tool pk uses at
-once, and says where each one was found.
+once, and says where each one was found. The runtime library a compiler links
+for --sanitize and --coverage counts too: most systems have it in a package of
+its own, Visual Studio in its installer.
 When QCDX was installed with pipx, 'pipx install "qcdx[tools]"' brings Conan,
 CMake and Ninja along (a compiler is still needed).""",
                    ("kit:PK.md#commands",)),
@@ -385,7 +387,8 @@ Everything compiled but the linker found no definition for a function or
 variable that is used, or not even the library it was told to link. Usually
 the definition is missing, its source file is not in the target, or the
 library that has it is not linked (target_link_libraries, or a deps.json
-package with its CMake target).""",
+package with its CMake target). Two definitions of one name end here as well:
+keep one, and put 'inline' in front of a function that is defined in a header.""",
                    ("kit:PK_DEP.md", f"{CMAKE}/command/target_link_libraries.html")),
     "PK602": Entry("header not found", """\
 A #include names a header the compiler cannot find: a typo, a header of a

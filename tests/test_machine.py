@@ -235,14 +235,14 @@ def test_crash():
 
 def test_missing_dlls(tmp_path):
     dump = "\tDLL Name: KERNEL32.dll\n\tDLL Name: api-ms-win-crt-heap-l1-1-0.dll\n\tDLL Name: zlib1.dll\n" \
-           "\tDLL Name: libstdc++-6.dll\n"
+           "\tDLL Name: libstdc++-6.dll\n\tDLL Name: my library.dll\n"
     exe = tmp_path / "bin" / "rocket.exe"
     there = tmp_path / "there"
     there.mkdir()
     exe.parent.mkdir()
     for name in ("KERNEL32.dll", "zlib1.dll"):
         (there / name).write_text("")
-    assert crash.missing_dlls(str(exe), dump, [str(there)]) == ["libstdc++-6.dll"]
+    assert crash.missing_dlls(str(exe), dump, [str(there)]) == ["libstdc++-6.dll", "my library.dll"]
 
 
 # PowerShell cuts '-DSIZE=1.5' at the dot
