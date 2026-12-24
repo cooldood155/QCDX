@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import time
 
 import pytest
 
@@ -14,7 +15,7 @@ from conftest import ROOT, requires_git
 sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 
 from pklib import problems as P  # noqa: E402
-from pklib import readers  # noqa: E402
+from pklib import readers, steps  # noqa: E402
 
 KIT_DOCS = ROOT / "cmake" / "projectkit" / "docs"
 
@@ -1078,3 +1079,56 @@ def test_line_ends_of_windows(step, tool, said):
     ("as: a.o: Quota exceeded", "PK215"), ("ld: error: a.o: Disc quota exceeded", "PK215")])
 def test_the_machine_in_other_words(said, code):
     assert P.diagnose("build", "ninja", f"[1/2] Building CXX object a.o\nFAILED: a.o\n{said}\n")[0] == code
+
+
+# GCC prints the whole source line of an error. With a picture as numbers in it (150 KB without a space) pk read that
+# for minutes
+def test_an_error_in_an_endless_line():
+    numbers = ",".join(["0x1f"] * 30000)
+    said = ("FAILED: [code=1] x.o\nc++ -c x.cpp\nx.cpp:2:9: error: narrowing conversion of '200' from 'int' to 'char'\n"
+            f"    2 | char x[] = {{{numbers},200}};\n      |{' ' * 150000}^~~\n")
+    start = time.monotonic()
+    code, why, _fixes, details, _docs = P.diagnose("build", "ninja", said)
+    assert time.monotonic() - start < 20
+    assert code == "PK600" and why.startswith("x.cpp:2: narrowing conversion of '200'"), why
+    assert details[-2].startswith("    2 | char x[] = {0x1f,0x1f,") and len(details[-2]) < 1100, details[-2][-100:]
+    assert details[-2].endswith(" characters, all of them in the log)") and details[-1] == "      |"
+
+
+@pytest.mark.parametrize("line", ["x" * 100000, "0x1f,0xa0," * 10000, " " * 100000, "a.b: error: c " * 7000,
+                                  "cannot find x " * 7000, "/usr/bin/ld: " * 7000, "in function `f' " * 6000])
+def test_no_reader_is_slow_with_an_endless_line(line, monkeypatch):
+    monkeypatch.setattr(readers, "LONGEST", 10 ** 9)
+    for step, tool in (("build", "ninja"), ("configure", "cmake"), ("deps", "conan"), ("test", "ctest")):
+        start = time.monotonic()
+        P.diagnose(step, tool, f"FAILED: [code=1] x.o\nc++ -c x.cpp\nx.cpp:2:9: error: it is here\n{line}\n")
+        assert time.monotonic() - start < 10, (step, tool)
+
+
+# The terminal gets such a line cut, the log all of it
+def test_a_step_cuts_an_endless_line(tmp_path, capsys):
+    run = steps.Runner(str(tmp_path), False, False).run
+    run([sys.executable, "-c", "print('x' * 9000); print('y' * 4096)"], "a step", "a tool", "step")
+    shown = capsys.readouterr().out
+    assert "x ... (9000 characters, all of them in build/pk-logs/step.log)" in shown and "x" * 1001 not in shown
+    assert "y" * 4096 in shown and "x" * 9000 in (tmp_path / "build" / "pk-logs" / "step.log").read_text()
+
+
+# With make an error is on the terminal before make says that a step failed: which lines the problem still needs
+@pytest.mark.parametrize("said, left", [
+    ("x.cpp:1:5: error: no\n    1 | int\ngmake[2]: *** [x.make:9: x.o] Error 1\ngmake: *** [all] Error 2\n", []),
+    ("gmake[2]: *** [x.make:9: x] Error 1\ngmake[1]: *** [Makefile2:1: all] Error 2\n",
+     ["gmake[2]: *** [x.make:9: x] Error 1"]),
+    ("a.cpp:1:5: error: no\nmake[2]: *** [x.make:9: a.o] Error 1\nmake[2]: *** Waiting for unfinished jobs....\n"
+     "b.cpp:2:5: error: neither\nmake[2]: *** [x.make:9: b.o] Error 1\nmake: *** [all] Error 2\n",
+     ["b.cpp:2:5: error: neither"]),
+    ("The following files were removed:\n  -/p/x.cpp\n-- Generating done\nmake[1]: Entering directory '/p'\n"
+     "make[1]: *** No rule to make target 'y.cpp', needed by 'y.o'.  Stop.\nmake: *** [all] Error 2\n",
+     ["make[1]: *** No rule to make target 'y.cpp', needed by 'y.o'.  Stop."]),
+    ("CMake Error at CMakeLists.txt:2 (nope):\n  Unknown CMake command \"nope\".\n\nmake: *** [all] Error 2\n",
+     ["CMake Error at CMakeLists.txt:2 (nope):", '  Unknown CMake command "nope".'])])
+def test_make_leaves_out_what_is_printed(said, left, tmp_path, capsys):
+    runner = steps.Runner(str(tmp_path), False, False)
+    done = runner.run([sys.executable, "-c", f"print({said!r}, end='')"], "a step", "make", "step")
+    details = P.diagnose("build", "make", done.text)[3]
+    assert [line for line in details if line not in done.printed] == left, details

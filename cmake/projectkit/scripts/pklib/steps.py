@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Dict, List, NamedTuple, Optional
+from typing import Container, Dict, List, NamedTuple, Optional, Set
 
 from . import readers, tools
 from .common import C, child_env, ctrl_break, flush, out, shown
@@ -39,6 +39,7 @@ class Result(NamedTuple):
     text: str
     log: str
     warnings: int
+    printed: Container[str] = ()  # the lines on the terminal, of a tool that prints an error before it fails
 
 
 class Runner:
@@ -91,6 +92,7 @@ class Runner:
 
         keep_filter = readers.filter_for(tool)
         pieces: List[str] = []
+        printed: Set[str] = set()
         last_draw = 0.0
         sink = getattr(sys.stdout, "buffer", None)
         try:
@@ -108,10 +110,12 @@ class Runner:
                             sys.stdout.write(line)
                         keep_filter.feed(_ANSI.sub("", line.rstrip("\r\n")))
                         continue
-                    keep, activity = keep_filter.feed(_ANSI.sub("", line.rstrip("\r\n")))
+                    text = _ANSI.sub("", line.rstrip("\r\n"))
+                    keep, activity = keep_filter.feed(text)
                     if keep:
+                        printed.update((text, readers.cut(text)))
                         self.clear()
-                        out(line.rstrip("\r\n"))
+                        out(line.rstrip("\r\n") if len(text) <= readers.SHOWN else readers.cut(text, log_file))
                         last_draw = 0.0
                     # a test that starts is always shown: it can be the one that never ends
                     if self.live and (keep or activity.startswith("running ")
@@ -136,7 +140,8 @@ class Runner:
                 out(f"::group::{heading}: the whole output ({log_file})")
                 out(_ANSI.sub("", "".join(pieces)).rstrip("\n"))
                 out("::endgroup::")
-        return Result(status, "".join(pieces), log_file, keep_filter.warnings)
+        return Result(status, "".join(pieces), log_file, keep_filter.warnings,
+                      () if keep_filter.holds_errors else printed)
 
     def draw(self, header: str, activity: str) -> None:
         width = shutil.get_terminal_size((100, 20)).columns

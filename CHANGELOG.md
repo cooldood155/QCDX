@@ -33,6 +33,8 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-24
+
 In short:
 
 - pk runs in more places: CMake from 3.25 on, every common shell, MSVC and
@@ -332,6 +334,12 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   where the linker only names the object, and without the `Debug/` of Ninja
   Multi-Config. What nothing defines comes with the file that uses it on macOS and
   with `link.exe` as well.
+- An error in a very long source line, such as a picture as numbers, kept pk busy
+  for minutes after the compiler had finished (150 KB in one line: three), because
+  GCC prints all of that line. It takes no time now, and the terminal gets a line of
+  more than 4096 characters cut. The log has all of it.
+- With make, and with Visual Studio's and Xcode's own builds, an error was printed
+  twice, the second time without its beginning.
 - In such a folder a toolchain file that is missing was named up to the space, and
   a `find_package()` that found nothing without its line.
 - With GCC 13 or 14 on an Intel Mac with macOS 26 a new project didn't build:
@@ -977,7 +985,8 @@ with a global `pk` command that creates projects and works inside them.
   `ci.yml`, then publishes the tested files to PyPI (trusted publishing) and
   GitHub Releases, with `SHA256SUMS` and provenance attestations.
 
-[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.6.0
 [0.5.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.5.0
 [0.4.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.4.0
 [0.3.1]: https://github.com/cooldood155/QCDX/releases/tag/v0.3.1

@@ -77,10 +77,23 @@ _TALLY = re.compile(r"^(?:\d+ (?:warnings?|errors?)(?: and \d+ errors?)? generat
 _WARNING = re.compile(r": warning[: ]|\bwarning [A-Z]+\d+:|^CMake (?:Deprecation )?Warning")
 _loaded: List[str] = []
 
+# GCC prints the source line of an error as it is, and one can have a whole picture in it. A reader gets this much of a
+# line, the terminal gets longer ones than SHOWN cut (clang leaves those out)
+LONGEST = 20000
+SHOWN = 4096
+
 
 def plain(text: str) -> str:
     """`text` without colors, links and Windows' line ends, which CMake doubles (\\r\\r\\n) in what lld-link says."""
     return re.sub(r"\r+\n", "\n", _ANSI.sub("", text))
+
+
+def cut(line: str, log: str = "the log") -> str:
+    """`line` as the terminal gets it. The log has all of it."""
+    if len(line) <= SHOWN:
+        return line
+    start = line[:1000].rstrip()
+    return f"{start} ... ({len(line)} characters, all of them in {log})" if start.strip(" |") else start
 
 
 def reader(steps: "str | Sequence[str]", tool: str = "", order: int = 50) -> Callable[[Reader], Reader]:
@@ -119,6 +132,7 @@ class LineFilter:
     base prints everything, for tools no module knows."""
 
     warning = _WARNING
+    holds_errors = False  # True: it doesn't print what a failed step said, the problem does
 
     def __init__(self) -> None:
         self.warnings = 0
@@ -175,7 +189,8 @@ def read(step: str, tool: str, text: str, context: Context) -> Tuple[Optional[Di
     context = dict(context, step=step, tool=tool)
     lines = EXCERPTS[tool](clean, context) if tool in EXCERPTS else \
         [line for line in clean.splitlines() if line.strip()][-15:]
-    context["excerpt"] = lines
+    lines = context["excerpt"] = [cut(line) for line in lines]
+    clean = "\n".join(line[:LONGEST] for line in clean.split("\n"))
     for _order, _index, wanted_step, wanted_tool, function in READERS:
         if wanted_step == step and wanted_tool in ("", tool):
             found = function(clean, context)

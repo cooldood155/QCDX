@@ -472,7 +472,8 @@ class Pk:
                            + ([self.layout.rel("profiles", self.cross)] if self.cross else []))
         context.update(root=self.root, verbose=self.verbose, status=result.status, argv=self.argv)
         code, why, fixes, details, docs = problems.diagnose(step, tool, result.text, context)
-        self.die(message, code, why, fixes, details, result.log, docs=docs)
+        details = [line for line in details if line not in result.printed]
+        self.die(message, code, why, fixes, details if "".join(details).strip() else (), result.log, docs=docs)
 
     def build_tool(self, tree: str) -> str:
         """The tool 'cmake --build' runs in `tree`, from its generator."""
