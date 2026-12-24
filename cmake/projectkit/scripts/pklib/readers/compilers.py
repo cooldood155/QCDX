@@ -150,13 +150,22 @@ TWICE = (re.compile(r"^(?:\S*ld(?:\.\w+)*: )?(?P<one>\S.*?): multiple definition
                     r"(?P<two>\S+)"))
 
 
+SOURCE = r"\.(?:c|cc|cpp|cxx|m|mm|h|hpp|hxx|ipp)):(\d+)"
+
+
 def source_of(place: str) -> str:
     """The source file in what a linker calls a place: FILE:LINE, or an object CMake named after its source."""
-    found = re.search(r"((?:(?<![\w.])[A-Za-z]:)?[^\s:()]+\.(?:c|cc|cpp|cxx|m|mm|h|hpp|hxx|ipp)):(\d+)", place)
-    if found:
-        return f"{short_path(found.group(1))}:{found.group(2)}"
-    found = re.search(r"(?:^|/)CMakeFiles/[^/]+\.dir/(\S+?)\.o(?:bj)?\b", place.replace("\\", "/"))
-    return found.group(1) if found else place.split("(")[0].rstrip(":")
+    slashed, project = place.replace("\\", "/"), re.escape(os.getcwd().replace("\\", "/") + "/")
+    found = (re.search(f"(?i:{project})([^:\n]+?" + SOURCE, slashed)  # its folder can have spaces in its name
+             or re.search(r"((?:(?<![\w.])[A-Za-z]:)?[^\s:()]+" + SOURCE, place))
+    if found:  # line 0: lld-link doesn't know it
+        return short_path(found.group(1)) + (f":{found.group(2)}" if found.group(2) != "0" else "")
+    found = re.search(r"(?:^|[\s(])(?P<folder>[^\s()]*?/)?CMakeFiles/[^/]+\.dir/(?P<source>\S+?)\.o(?:bj)?\b", slashed)
+    if not found:
+        return place.split("(")[0].rstrip(":")
+    # the build tree has the project's folders in it: apps/CMakeFiles/demo_app.dir/demo/main.cpp.o
+    whole = (found.group("folder") or "") + found.group("source")
+    return whole if os.path.isfile(whole) else found.group("source")
 
 
 # What an older binutils says about a newer Clang's debug information, in the middle of its other messages
@@ -171,7 +180,8 @@ def defined_twice(text: str, context: Context) -> Optional[Diagnosis]:
         return None
     name, places = found.group("name").strip(), [source_of(found.group("one")), source_of(found.group("two"))]
     if name.lstrip("_") in ("main", "WinMain"):
-        fix = f"a program has one main(): {places[0]}'s belongs in an app of its own (apps/NAME/), or goes"
+        extra = next((place for place in places if not os.path.basename(place).startswith("main.")), places[0])
+        fix = f"a program has one main(): {extra}'s belongs in an app of its own (apps/NAME/), or goes"
     else:
         fix = "keep one of them; what is defined in a header needs 'inline' in front of it"
     return Diagnosis("PK601", f"{name} is defined twice: in {places[0]} and in {places[1]}", [fix_hint(fix)])
@@ -185,8 +195,14 @@ def link_error(text: str, context: Context) -> Optional[Diagnosis]:
              or re.search(r"undefined symbol: (.+)", text))  # lld's (the BSDs' linker) and mold's
     if not match:
         return None
-    used = re.search(r"in function [`'](.+?)'|>>> referenced by (\S+)", text)
-    why = f"nothing defines {match.group(1)}" + (f" (used in {used.group(1) or used.group(2)})" if used else "")
+    used = re.search(r"in function [`'](?P<name>.+?)'|>>> referenced by (?P<file>.+?)(?: \((?P<path>.+)\))?$", text,
+                     re.MULTILINE)
+    where = ""
+    if used:
+        where = used.group("name") or source_of(used.group("path") or used.group("file"))
+        if used.group("path") and not is_relative(where):  # not the project's
+            where = used.group("file")
+    why = f"nothing defines {match.group(1)}" + (f" (used in {where})" if where else "")
     return Diagnosis("PK601", why, [fix_hint("define it, add the source file that defines it to the target, or "
                                              "link the library that has it")])
 
