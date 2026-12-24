@@ -79,8 +79,8 @@ _loaded: List[str] = []
 
 
 def plain(text: str) -> str:
-    """`text` without colors, links and Windows' line ends."""
-    return _ANSI.sub("", text).replace("\r\n", "\n")
+    """`text` without colors, links and Windows' line ends, which CMake doubles (\\r\\r\\n) in what lld-link says."""
+    return re.sub(r"\r+\n", "\n", _ANSI.sub("", text))
 
 
 def reader(steps: "str | Sequence[str]", tool: str = "", order: int = 50) -> Callable[[Reader], Reader]:

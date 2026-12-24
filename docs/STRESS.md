@@ -39,7 +39,7 @@ profile is yours wherever `HOME` points.
 | `machine` | little memory, a full disk, a wrong clock, files dated tomorrow, a program that still runs or crashes, root's files |
 | `tools` | every GCC and Clang, Visual Studio (also alone), generator, linker and launcher here, an old CMake, tools that are there and can't run |
 | `plain` | no pk: a project's own presets with CMake and CTest alone, with three generators, a shared kit that isn't installed, and after `pk eject` |
-| `mistakes` | a dozen errors in code and CMake files (a missing `)`, `std::sort` on a list, no `main()`), with each compiler, linker and build tool: pk has to name each one |
+| `mistakes` | a dozen errors in code and CMake files (a missing `)`, `std::sort` on a list, no `main()`), with each compiler, linker and build tool, in a folder with a space in its name: pk has to name each one |
 | `shells` | `pk shell-init`, its completion and `--install` in every shell here |
 | `terminal` | a real terminal (not on Windows): the wizard, questions, any window size, Ctrl-C and Ctrl-D, closed streams |
 | `python` | every Python here, with its warnings as errors |

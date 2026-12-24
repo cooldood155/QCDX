@@ -1581,11 +1581,11 @@ add("tools", "the mold linker", variable_case({"LDFLAGS": "-fuse-ld=mold"}, "mol
 add("tools", "the lld linker", variable_case({"LDFLAGS": "-fuse-ld=lld"}, "ld.lld", "g++"))
 
 
-def visual_studio(box: Box, *flags: str, env: Optional[Dict[str, str]] = None) -> Path:
+def visual_studio(box: Box, *flags: str, at: str = "rocket", env: Optional[Dict[str, str]] = None) -> Path:
     """A project Visual Studio has built, which is C17."""
     if not WINDOWS:
         raise Skip("only Windows has Visual Studio")
-    project = box.new("rocket", "--c-std=17", env=env)
+    project = box.new("rocket", "--c-std=17", at=at, env=env)
     first = box.pk("build", *flags, cwd=project, env=env, ok=None)
     if "error[PK300]" in first.out or "error[PK501]" in first.out and "Visual Studio that is here" not in first.out:
         raise Skip(f"no Visual Studio with what this needs: {first_error(first.out)}")
@@ -1800,6 +1800,8 @@ def make_mistakes(box: Box, project: Path, flags: Sequence[str] = (), env: Optio
         # what pk itself says, not the output of the tool above it
         said = done.out[done.out.rfind("error[PK"):].replace("\\", "/")
         said = re.sub(r"\n {8}(?=\S)", " ", said)
+        if re.search("(?<!my )projects/rocket", said):
+            wrong.append(f"{what}: a path is cut off at its space: {' '.join(said.split())[:220]}")
         if f"error[{code}]" not in said or not all(word in said for word in words):
             wrong.append(f"{what} is not {code} with {', '.join(words)}: "
                          f"{' '.join(said.split())[:220] if done.code else 'it built'}")
@@ -1817,7 +1819,8 @@ def mistakes_case(changes: Dict[str, str], *programs: str, new: Sequence[str] = 
     def run(box: Box) -> None:
         for name in programs:
             needs(*name.split("|"))
-        make_mistakes(box, box.new("rocket", "--omit=tests,tools", *new), flags, dict(box.env, **changes), fine, pause)
+        project = box.new("rocket", "--omit=tests,tools", *new, at="my projects/rocket")
+        make_mistakes(box, project, flags, dict(box.env, **changes), fine, pause)
     return run
 
 
@@ -1833,13 +1836,13 @@ add("mistakes", "with Ninja Multi-Config", mistakes_case({}, "ninja", new=["--ge
 
 @case("mistakes", "with MSVC")
 def msvc_mistakes(box: Box) -> None:
-    make_mistakes(box, visual_studio(box, "--toolchain=msvc"), ["--toolchain=msvc"],
+    make_mistakes(box, visual_studio(box, "--toolchain=msvc", at="my projects/rocket"), ["--toolchain=msvc"],
                   fine=("an option no compiler has",))  # cl only warns
 
 
 @case("mistakes", "with clang-cl")
 def clang_cl_mistakes(box: Box) -> None:
-    make_mistakes(box, visual_studio(box, "--toolchain=clang-cl"), ["--toolchain=clang-cl"],
+    make_mistakes(box, visual_studio(box, "--toolchain=clang-cl", at="my projects/rocket"), ["--toolchain=clang-cl"],
                   fine=("an option no compiler has",))
 
 

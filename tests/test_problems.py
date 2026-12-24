@@ -3,6 +3,7 @@ tool's output and pick what quiet steps print (pklib/readers/), and 'pk fix'
 / 'pk explain'."""
 
 import json
+import os
 import re
 import sys
 
@@ -684,6 +685,61 @@ def test_clang_cl():
     assert P.diagnose("build", "msbuild", "src/core.cpp(15,14): error : expected ')' [D:\\x\\demo.vcxproj]\n")[1] == why
     assert P.diagnose("build", "ninja", "src/core.cpp(15): error C2143: syntax error\n")[1] == \
         "src/core.cpp:15: C2143: syntax error"
+
+
+# What lld-link says through CMake's wrapper on Windows: \\r\\r\\n at the ends of its lines
+LLD_LINK = {
+    "no main()": ("lld-link: error: undefined symbol: main\n"
+                  ">>> referenced by D:\\a\\_work\\1\\s\\src\\vctools\\crt\\startup\\exe_common.inl:78\n"
+                  ">>>               msvcrtd.lib(exe_main.obj):(int __cdecl invoke_main(void))\n",
+                  "PK606", "has no main()"),
+    "undefined": ("lld-link: error: undefined symbol: int __cdecl nobody(void)\n"
+                  ">>> referenced by ROOT\\apps\\demo\\main.cpp:0\n"
+                  ">>>               apps\\CMakeFiles\\demo_app.dir\\demo\\main.cpp.obj:(void __cdecl `init'(void))\n",
+                  "PK601", "nothing defines int __cdecl nobody(void) (used in apps/demo/main.cpp)"),
+    "twice": ("lld-link: error: duplicate symbol: int __cdecl twice(void)\n"
+              ">>> defined at ROOT\\apps\\demo\\more.cpp:2\n"
+              ">>>            apps\\CMakeFiles\\demo_app.dir\\demo\\more.cpp.obj\n"
+              ">>> defined at apps\\CMakeFiles\\demo_app.dir\\demo\\twin.cpp.obj\n",
+              "PK601", "is defined twice: in apps/demo/more.cpp:2 and in apps/demo/twin.cpp"),
+    "two mains": ("lld-link: error: duplicate symbol: main\n"
+                  ">>> defined at ROOT\\apps\\demo\\main.cpp:5\n"
+                  ">>>            apps\\CMakeFiles\\demo_app.dir\\demo\\main.cpp.obj\n"
+                  ">>> defined at apps\\CMakeFiles\\demo_app.dir\\demo\\twin.cpp.obj\n",
+                  "PK601", "main is defined twice: in apps/demo/main.cpp:5 and in apps/demo/twin.cpp"),
+}
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r\r\n"], ids=["lf", "crlf", "cmake"])
+@pytest.mark.parametrize("mistake", LLD_LINK)
+def test_lld_link(mistake, end, tmp_path, monkeypatch):
+    project = tmp_path / "my projects" / "demo"
+    (project / "apps" / "demo").mkdir(parents=True)
+    for name in ("main", "more", "twin"):
+        (project / "apps" / "demo" / f"{name}.cpp").write_text("")
+    monkeypatch.chdir(project)
+    said, code, words = LLD_LINK[mistake]
+    root = str(project) if os.name == "nt" else project.as_posix().replace("/", "\\")
+    said = "FAILED: bin/demo.exe\n" + said.replace("ROOT", root)
+    found = P.diagnose("build", "ninja", said.replace("\n", end), {"root": str(project)})
+    assert found[0] == code and found[1].endswith(words) and "\r" not in str(found), found
+    if mistake == "two mains":
+        assert "apps/demo/twin.cpp's belongs in an app of its own" in str(found[2][0]), found
+
+
+# GNU ld and lld in a project folder with a space in its name
+def test_a_linkers_place_with_a_space(tmp_path, monkeypatch):
+    project = tmp_path / "my projects" / "demo"
+    project.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    root, objects = project.as_posix(), "apps/CMakeFiles/demo_app.dir/demo"
+    said = (f"/usr/bin/ld: {objects}/twin.cpp.o: in function `twice()':\n"
+            f"{root}/apps/demo/twin.cpp:2: multiple definition of `twice()'; "
+            f"{objects}/more.cpp.o:{root}/apps/demo/more.cpp:7: first defined here\n")
+    why = P.diagnose("build", "ninja", said)[1]
+    assert why == "twice() is defined twice: in apps/demo/twin.cpp:2 and in apps/demo/more.cpp:7"
+    said = f"ld.lld: error: undefined symbol: f(int)\n>>> referenced by main.cpp:3 ({root}/apps/demo/main.cpp:3)\n"
+    assert P.diagnose("build", "ninja", said)[1] == "nothing defines f(int) (used in apps/demo/main.cpp:3)"
 
 
 # Homebrew's GCC 13 on an Intel Mac with macOS 26

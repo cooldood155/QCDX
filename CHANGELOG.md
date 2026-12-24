@@ -325,7 +325,10 @@ A script that expects exit code 8 from `pk test` when a test fails gets 1 now.
   your own line now, the one that uses or includes it.
 - clang-cl's compile errors came without a file and line (PK604). They are PK600
   like the other compilers', and a Clang too old for Visual Studio's library
-  says so (PK401).
+  says so (PK401). A program without a `main()` is PK606 with its linker too.
+- Linker errors named a file that isn't there when the project's folder has a
+  space in its name: `projects/demo/apps/demo/main.cpp` in `my projects/demo`. It
+  is `apps/demo/main.cpp` now, also where the linker only names the object.
 - With GCC 13 or 14 on an Intel Mac with macOS 26 a new project didn't build:
   `app_paths` included a header of Apple's that those can't compile. It doesn't
   need that one any more, and when your own code includes one pk names the line
