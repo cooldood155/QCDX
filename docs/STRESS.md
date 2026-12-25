@@ -15,7 +15,9 @@ python dev/stress.py --list           # what there is
 
 It needs Python 3.9, and tests what it finds: CMake, Ninja or make, every
 compiler, shell and Python on `PATH`. A case that needs something this machine
-lacks is skipped and says what.
+lacks is skipped and says what. So is one marked `@new_on(...)` for a kind of system
+it was never tried on, when it fails there: the lines that start with `new here|` at
+the end of the output are its log, and something to look at.
 
 Every case has a folder, a home, a `~/.pk` and a git configuration of its own
 under one temporary folder, so your projects, settings and repositories are
@@ -28,7 +30,9 @@ profile is yours wherever `HOME` points.
 | Group | Cases |
 | :-- | :-- |
 | `paths` | project folders with spaces, accents, brackets, quotes, `&`, `%`, `$` ... in their path, very long ones, symlinks |
-| `names` | projects called like a library, header, command, tool or CMake keyword: `string`, `cmake`, `windows`, `gtest` |
+| `names` | projects called like a library, header, command, tool or word of a language: `string`, `cmake`, `windows`, `class`, and names with signs and digits: `my-lib`, `Notepad++`, `2048` |
+| `layouts` | the code in every layout and in a dozen folders without a name for it: built, moved to the classic one, and back again to the same files |
+| `code` | what `pk add` makes, in C and C++ and in every kind of project; `pk watch`, `pk coverage`, `pk fuzz`; two projects in one CMake build |
 | `env` | variables that change what Python, CMake, Ninja or the compiler do, a missing `TMPDIR`, a bare `PATH`, a proxy that is off |
 | `locale` | `C`, Turkish, Japanese and Latin-1 locales, a compiler that speaks German |
 | `home` | no `HOME`, a user with no passwd entry (`docker run --user`), a home that can't be written |
@@ -37,7 +41,7 @@ profile is yours wherever `HOME` points.
 | `trees` | projects moved or copied after a build, half-deleted trees, tools that are gone |
 | `crash` | builds stopped by Ctrl-C or killed at a random moment |
 | `machine` | little memory, a full disk, a wrong clock, files dated tomorrow, a program that still runs or crashes, root's files |
-| `tools` | every GCC and Clang, Visual Studio (also alone), generator, linker and launcher here, an old CMake, tools that are there and can't run |
+| `tools` | every GCC and Clang, Visual Studio (also alone, and with its address sanitizer), generator, linker and launcher here, an old CMake, tools that are there and can't run |
 | `plain` | no pk: a project's own presets with CMake and CTest alone, with three generators, a shared kit that isn't installed, and after `pk eject` |
 | `mistakes` | a dozen errors in code and CMake files (a missing `)`, `std::sort` on a list, no `main()`), with each compiler, linker and build tool, in a folder with a space in its name: pk has to name each one |
 | `shells` | `pk shell-init`, its completion and `--install` in every shell here |
@@ -45,7 +49,7 @@ profile is yours wherever `HOME` points.
 | `python` | every Python here, with its warnings as errors |
 | `parallel` | many pk's at once: twelve new projects, four builds of one tree |
 | `cwd` | a deleted current folder, the system's root, another drive |
-| `matrix` | `pk new`'s choices (tree, kit, generator, standards, IDE, parts left out, git) with each other |
+| `matrix` | `pk new`'s choices (kind, language, layout, file endings, namespace, CI, tree, kit, generator, standards, IDE, parts left out, git) with each other |
 | `flags` | `pk build`'s flags with each other: types, libraries, LTO, sanitizers, coverage, compilers |
 | `commands` | every command in an empty folder, a plain CMake project and three kinds of QCDX project; a build of adopted and ejected ones |
 | `conan` | with `--conan`: packages installed from ConanCenter (downloads) |

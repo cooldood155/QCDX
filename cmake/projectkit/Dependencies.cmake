@@ -29,14 +29,6 @@ include_guard(GLOBAL)
 #
 # Schema and rules documented at: cmake/projectkit/docs/PK_DEP.md.
 
-set(PK_DEPS_KINDS requires test tool)
-set(PK_DEPS_MANAGERS conan vcpkg fetch cpm xrepo system conda spack)
-# The CPM.cmake and xrepo.cmake the cpm and xrepo managers use: a git tag and
-# a commit, fetched once into the fetch cache. PK_CPM_FILE and
-# PK_XREPO_CMAKE_FILE (cache variable or environment) use another file.
-set(PK_CPM_TAG v0.43.2)
-set(PK_XREPO_CMAKE_COMMIT e9577778eea020a59a9ececca04958ef905199cc)
-
 function(_pk_json_quote OUT_VAR value)
   string(REPLACE "\\" "\\\\" value "${value}")
   string(REPLACE "\"" "\\\"" value "${value}")
@@ -103,7 +95,7 @@ function(_pk_deps_load)
   if(DEFINED PK_DEPS_MANIFEST)
     set(manifest "${PK_DEPS_MANIFEST}")
   else()
-    set(manifest "${PROJECT_SOURCE_DIR}/deps.json")
+    pk_tree_dir(manifest deps)
   endif()
   pk_set_state(DEPS_MANIFEST "${manifest}")
   pk_set_state(DEPS_NAMES "")

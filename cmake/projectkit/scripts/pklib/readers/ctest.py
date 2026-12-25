@@ -47,5 +47,7 @@ def failed_tests(text: str, context: Context) -> Optional[Diagnosis]:
                        re.MULTILINE) if "The following tests FAILED:" in text else []
     why = (f"{len(names)} failed: " + ", ".join(f"{name} ({how})" for name, how in names[:6])
            + (" ..." if len(names) > 6 else "")) if names else ""
-    return Diagnosis("PK700", why, [fix_run(["pk", "test", "--", "--rerun-failed"], "run only the failed tests again",
-                                            rerun=False)], [])
+    given = context.get("argv") or ["test"]
+    own = [str(word) for word in given]  # type: ignore[attr-defined]
+    again = ["pk", *own[:own.index("--") if "--" in own else len(own)], "--", "--rerun-failed"]
+    return Diagnosis("PK700", why, [fix_run(again, "run only the failed tests again", rerun=False)], [])

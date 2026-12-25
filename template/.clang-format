@@ -14,7 +14,7 @@ PointerAlignment: Right
 BreakBeforeBraces: Attach
 AllowShortFunctionsOnASingleLine: None
 
-# src/core.cpp nests `#  define` inside `#ifndef`. Without both of these
+# core.cpp nests `#  define` inside `#ifndef`. Without both of these
 # clang-format flattens the directive back to column 0, and PPIndentWidth's
 # default of -1 would indent it by IndentWidth (4) instead of 2.
 IndentPPDirectives: AfterHash

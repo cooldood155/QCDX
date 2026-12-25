@@ -1,4 +1,4 @@
-/* qcdx::codegen --input <spec> --output <file.cpp>
+/* codegen --input <spec> --output <file.cpp>
 
 MUST stay dependency-free: cross-platform builds import this from the host
 build tree */

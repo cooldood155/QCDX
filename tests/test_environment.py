@@ -167,16 +167,6 @@ def test_path_problem(pk, tmp_path):
     assert code == 1 and "';'" in out and not (folder / "rocket").exists(), out
 
 
-# Names C++, CMake, git or windows.h have a use for already
-def test_names_with_another_meaning():
-    for name, why in (("time", "C library"), ("sinf", "C library"), ("main", "keyword"), ("off", "false in CMake"),
-                      ("debug", "target_link_libraries"), ("build", "git ignores"), ("small", "windows.h"),
-                      ("options", "a target the kit makes")):
-        assert why in names.problem(name), name
-    for name in ("timer", "logger", "window", "string", "vector", "math", "engine"):
-        assert names.problem(name) == "", name
-
-
 # 'pk rename' away from a name is refused where the project's files use the word themselves
 def test_words_of_the_template():
     kit, template = str(ROOT / "cmake" / "projectkit"), names.template_folder(str(ROOT))

@@ -6,13 +6,23 @@ write your own.
 
 | File | Written by | For |
 | --- | --- | --- |
-| `<library>/export.hpp` (`.h` in C) | `pk_create_library` | `<LIB>_EXPORT` and `<LIB>_DEPRECATED` macros |
+| `<library>/export.hpp` (`.h` in C) | `pk_create_library`, for a compiled library | `<LIB>_EXPORT` and `<LIB>_DEPRECATED` macros |
+| `<library>/version.hpp` (`.h` in C) | `pk_create_library(... VERSION_HEADER)` | `<LIB>_VERSION_STRING`, `_MAJOR`, `_MINOR` and `_PATCH`, from `project(VERSION)` |
 | `<app>/app_paths.hpp` and `.cpp` | `pk_create_app`, or `pk_add_app_paths` | where the program and its files are |
 | anything | `pk_add_generated_source` and your own tool | code produced from a spec at build time |
 
 All of them land in `build/<tree>/generated/<name>/`, which is on the include
 path of the targets that use them, so code includes them as `<name>/file.hpp`.
-Nothing is ever written into the source tree.
+Nothing is ever written into the source tree. The library's own two are installed
+with its headers.
+
+A name that isn't an identifier is spelled as one inside them: the macros of
+`my-lib` are `MY_LIB_EXPORT` and `MY_LIB_VERSION_STRING`, and its header is still
+`<my-lib/export.hpp>` ([names](../cmake/projectkit/docs/PK.md#names)).
+
+`version.hpp` is for a library that is only headers. A compiled one has its version
+in a source, where a user gets the version of the library that is really there and
+not of the headers it was built with; the template's has a function for it.
 
 ## `app_paths`: where the program and its files are
 
@@ -45,7 +55,8 @@ auto icon = paths.resources / "icons" / "app.png";
 | `startup_cwd` | the working directory at the first call |                                  |                                           |                                 |
 
 The header also has `app_name` and `app_version` as `std::string_view`
-constants.
+constants. Everything is in the app's namespace: `pk_create_app(... NAMESPACE
+acme::viewer)`, else its name as one (`my-app` is `my_app`, `time` is `time_`).
 
 How it behaves:
 
@@ -153,7 +164,7 @@ CMake variable `NAME` visible where it is called. So the function sets plain
 variables:
 
 ```cmake
-string(MAKE_C_IDENTIFIER "${ARG_NAME}" PK_APP_NAMESPACE)   # a C++ namespace
+pk_namespace(PK_APP_NAMESPACE "${ARG_NAME}")               # my-app -> my_app
 set(PK_APP_NAME    "${ARG_NAME}")
 set(PK_APP_VERSION "${PROJECT_VERSION}")
 file(RELATIVE_PATH PK_APP_BIN_TO_ROOT                       # ".."

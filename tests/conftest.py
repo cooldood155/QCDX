@@ -16,6 +16,17 @@ def wide(monkeypatch):
     monkeypatch.setenv("COLUMNS", "100")
 
 
+# pytest's folders have your user name in their path, and some have a space in it: here every quick test's has
+# one. Not everything that the slow ones start can take that, and dev/stress.py builds in such a folder
+@pytest.fixture
+def tmp_path(tmp_path, request):
+    if request.node.get_closest_marker("slow"):
+        return tmp_path
+    folder = tmp_path / "a b"
+    folder.mkdir()
+    return folder
+
+
 @pytest.fixture
 def pk(tmp_path, monkeypatch):
     """Run the global pk CLI from source in tmp_path; returns (code, output)."""

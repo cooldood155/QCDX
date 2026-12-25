@@ -8,8 +8,12 @@ function(pk_require_host_tools)
     set(ARG_PACKAGE "${PROJECT_NAME}HostTools")
   endif()
 
-  if(CMAKE_CROSSCOMPILING)
+  # In another project's cross build only what generates a source needs them
+  # (pk_add_generated_source() says so then)
+  if(CMAKE_CROSSCOMPILING AND PROJECT_IS_TOP_LEVEL)
     find_package(${ARG_PACKAGE} REQUIRED)
+  elseif(CMAKE_CROSSCOMPILING)
+    find_package(${ARG_PACKAGE} QUIET)
   endif()
 endfunction()
 

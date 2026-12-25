@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import types
 
 import pytest
@@ -27,9 +28,6 @@ def make_repo(deps, tmp_path, monkeypatch, graphs, failing=()):
     (tmp_path / "profiles").mkdir()
     for name in graphs:
         (tmp_path / "profiles" / name).write_text("[settings]\n")
-    monkeypatch.setattr(deps.pktree, "load_or_exit",
-                        lambda root: types.SimpleNamespace(rel=lambda *parts: "/".join(parts)))
-
     lock = {"version": "0.5",
             "requires": ["zlib/1.3.2#b%1", "wxwidgets/3.3.3#a%2", "gtk/3.24.51#d%3", "ctre/3.11.0#e%4"],
             "build_requires": ["cmake/3.31.12#c%5"],
@@ -100,3 +98,28 @@ def test_rm_keeps_other_profiles_packages(deps, tmp_path, monkeypatch):
     requires, build_requires = locked(tmp_path)
     assert requires == ["zlib/1.3.2#b%1", "wxwidgets/3.3.3#a%2", "gtk/3.24.51#d%3"]
     assert build_requires == ["cmake/3.31.12#c%5"]
+
+
+# On a machine where Conan never ran 'pk package' makes its default profile, as 'pk build' does
+@pytest.mark.skipif(os.name == "nt", reason="profiles/native doesn't include the default profile on Windows")
+def test_package_makes_the_default_profile(pk, tmp_path, monkeypatch):
+    from conftest import program
+
+    assert pk("new", "rocket", "--no-git", "--deps=none")[0] == 0
+    code = """
+import os, sys
+home = os.environ["CONAN_HOME"]
+with open(os.path.join(os.path.dirname(home), "conan.log"), "a") as log:
+    log.write(" ".join(sys.argv[1:3]) + "\\n")
+if sys.argv[1:3] == ["profile", "detect"]:
+    os.makedirs(os.path.join(home, "profiles"))
+    open(os.path.join(home, "profiles", "default"), "w").close()
+elif sys.argv[1] == "inspect":
+    print('{"name": "rocket", "version": "0.0.0"}')
+"""
+    monkeypatch.setenv("PK_CONAN", str(program(tmp_path / "tools", "conan", code)))
+    monkeypatch.setenv("CONAN_HOME", str(tmp_path / "conan"))
+    for _ in range(2):
+        result, out = pk("package", "create", cwd=tmp_path / "rocket")
+        assert result == 0, out
+    assert (tmp_path / "conan.log").read_text().split("\n").count("profile detect") == 1

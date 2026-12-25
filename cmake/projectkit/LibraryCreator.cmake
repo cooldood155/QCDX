@@ -13,7 +13,7 @@ function(pk_add_library_targets NAME)
   cmake_parse_arguments(ARG
     "" "${one_value_args}" "${multi_value_args}" ${ARGN})
 
-  string(TOUPPER "${NAME}" NAME_UPPER)
+  pk_identifier(word "${NAME}")
 
   set(local_library_targets "")
   set(local_export_target "")
@@ -28,9 +28,17 @@ function(pk_add_library_targets NAME)
       add_library("${NAME}_static" STATIC ${ARG_SOURCES})
       add_library("${NAME}_shared" SHARED ${ARG_SOURCES})
 
-      set_target_properties("${NAME}_static" PROPERTIES EXPORT_NAME static)
-      set_target_properties("${NAME}_shared" PROPERTIES EXPORT_NAME shared
-                                             DEFINE_SYMBOL "${NAME}_EXPORTS")
+      # In the package: rocket::static, and rocket::engine_static for another
+      # library of it
+      set(export_prefix "${NAME}_")
+      if(NAME STREQUAL PROJECT_NAME)
+        set(export_prefix "")
+      endif()
+      set_target_properties("${NAME}_static" PROPERTIES
+        EXPORT_NAME "${export_prefix}static")
+      set_target_properties("${NAME}_shared" PROPERTIES
+        EXPORT_NAME "${export_prefix}shared"
+        DEFINE_SYMBOL "${word}_EXPORTS")
 
       add_library("${NAME}::static" ALIAS "${NAME}_static")
       add_library("${NAME}::shared" ALIAS "${NAME}_shared")
@@ -64,13 +72,15 @@ function(pk_add_library_targets NAME)
       "${ARG_KIND}")
   endif()
 
-  set(${NAME_UPPER}_LIBRARY_TARGETS "${local_library_targets}" PARENT_SCOPE)
-  set(${NAME_UPPER}_EXPORT_HEADER_TARGET "${local_export_target}" PARENT_SCOPE)
+  string(TOUPPER "${word}" word)
+  set(${word}_LIBRARY_TARGETS "${local_library_targets}" PARENT_SCOPE)
+  set(${word}_EXPORT_HEADER_TARGET "${local_export_target}" PARENT_SCOPE)
 endfunction()
 
 function(pk_configure_libraries)
-  set(one_value_args BASE_NAME LANGUAGE EXPORT_HEADER PUBLIC_BASE_DIR PRIVATE_BASE_DIR)
+  set(one_value_args BASE_NAME LANGUAGE PUBLIC_BASE_DIR PRIVATE_BASE_DIR)
   set(multi_value_args
+    GENERATED_HEADERS
     PUBLIC_HEADERS
     PRIVATE_HEADERS
     SOURCE_LANGUAGES
@@ -103,7 +113,9 @@ function(pk_configure_libraries)
   endif()
 
   set(BASE_NAME "${ARG_BASE_NAME}")
-  string(TOUPPER "${BASE_NAME}" BASE_NAME_UPPER)
+  pk_identifier(word "${BASE_NAME}")
+  string(TOUPPER "${word}" BASE_NAME_UPPER)
+  string(TOLOWER "${word}" file_set)  # no capital first: those are CMake's
 
   foreach(target IN LISTS ARG_TARGETS)
     if(NOT TARGET ${target})
@@ -119,10 +131,10 @@ function(pk_configure_libraries)
       set(pub PUBLIC)
     endif()
 
-    if(target MATCHES "_static$")
+    if(target STREQUAL "${BASE_NAME}_static")
       set_target_properties(${target} PROPERTIES
         OUTPUT_NAME "${BASE_NAME}-static")
-    elseif(target MATCHES "_shared$")
+    elseif(target STREQUAL "${BASE_NAME}_shared")
       set_target_properties(${target} PROPERTIES
         OUTPUT_NAME "${BASE_NAME}-shared")
     endif()
@@ -130,7 +142,7 @@ function(pk_configure_libraries)
     if(ARG_PUBLIC_HEADERS)
       target_sources(${target}
         ${pub}
-          FILE_SET    ${BASE_NAME}_headers
+          FILE_SET    ${file_set}_headers
           TYPE        HEADERS
           BASE_DIRS   "${ARG_PUBLIC_BASE_DIR}"
           FILES       ${ARG_PUBLIC_HEADERS})
@@ -145,19 +157,19 @@ function(pk_configure_libraries)
 
       target_sources(${target}
         PRIVATE
-          FILE_SET    ${BASE_NAME}_private_headers
+          FILE_SET    ${file_set}_private_headers
           TYPE        HEADERS
           BASE_DIRS   "${ARG_PRIVATE_BASE_DIR}"
           FILES       ${ARG_PRIVATE_HEADERS})
     endif()
 
-    if(ARG_EXPORT_HEADER)
+    if(ARG_GENERATED_HEADERS)
       target_sources(${target}
         ${pub}
-          FILE_SET    ${BASE_NAME}_generated_headers
+          FILE_SET    ${file_set}_generated_headers
           TYPE        HEADERS
           BASE_DIRS   "${PROJECT_BINARY_DIR}/generated"
-          FILES       "${ARG_EXPORT_HEADER}")
+          FILES       ${ARG_GENERATED_HEADERS})
     endif()
 
     target_compile_features(${target} ${pub} ${std_${ARG_LANGUAGE}})
@@ -206,7 +218,8 @@ function(pk_create_library)
 
     NO_DEFAULT_LINKS
     NO_INSTALL
-    VERBATIM)
+    VERBATIM
+    VERSION_HEADER)
 
   set(one_value_args
     NAME
@@ -330,11 +343,11 @@ function(pk_create_library)
   endif()
 
   pk_resolve_files(ARG_SOURCES "'${ARG_NAME}' SOURCES"
-    "\\.(c|cc|cpp|cxx)$" ${ARG_SOURCES})
+    "${PK_SOURCE_REGEX}" ${ARG_SOURCES})
   pk_resolve_files(ARG_PUBLIC_HEADERS "'${ARG_NAME}' PUBLIC_HEADERS"
-    "\\.(h|hh|hpp|hxx)$" ${ARG_PUBLIC_HEADERS})
+    "${PK_HEADER_REGEX}" ${ARG_PUBLIC_HEADERS})
   pk_resolve_files(ARG_PRIVATE_HEADERS "'${ARG_NAME}' PRIVATE_HEADERS"
-    "\\.(h|hh|hpp|hxx)$" ${ARG_PRIVATE_HEADERS})
+    "${PK_HEADER_REGEX}" ${ARG_PRIVATE_HEADERS})
 
   foreach(header IN LISTS ARG_PUBLIC_HEADERS)
     if(header IN_LIST ARG_PRIVATE_HEADERS)
@@ -346,6 +359,10 @@ function(pk_create_library)
 
   set(source_dir_given FALSE)
   set(include_dir_given FALSE)
+  set(source_part "")
+  set(include_part "")
+  pk_tree_has(has_sources sources)
+  pk_tree_has(has_headers headers)
 
   if(ARG_SOURCE_DIR)
     cmake_path(ABSOLUTE_PATH ARG_SOURCE_DIR
@@ -357,9 +374,10 @@ function(pk_create_library)
         "directory: '${ARG_SOURCE_DIR}'.")
     endif()
     set(source_dir_given TRUE)
-  elseif(NOT ARG_VERBATIM AND ARG_KIND MATCHES "^(AUTO|COMPILED)$")
-    pk_tree_dir(sources_dir sources)
-    set(ARG_SOURCE_DIR "${sources_dir}/${ARG_NAME}")
+  elseif(NOT ARG_VERBATIM AND has_sources AND ARG_KIND MATCHES "^(AUTO|COMPILED)$")
+    pk_tree_dir(ARG_SOURCE_DIR sources NAME "${ARG_NAME}")
+    _pk_tree_claim(sources "${ARG_NAME}" "${ARG_SOURCE_DIR}" SOURCE_DIR)
+    set(source_part SOURCE_PART sources)
   else()
     message(STATUS
       "${PROJECT_NAME}: No source directory provided for library target '${ARG_NAME}'.")
@@ -376,9 +394,10 @@ function(pk_create_library)
         "a directory: '${ARG_INCLUDE_DIR}'.")
     endif()
     set(include_dir_given TRUE)
-  elseif(NOT ARG_VERBATIM AND NOT ARG_KIND STREQUAL "INTERFACE")
-    pk_tree_dir(headers_dir headers)
-    set(ARG_INCLUDE_DIR "${headers_dir}/${ARG_NAME}")
+  elseif(NOT ARG_VERBATIM AND has_headers AND NOT ARG_KIND STREQUAL "INTERFACE")
+    pk_tree_dir(ARG_INCLUDE_DIR headers NAME "${ARG_NAME}")
+    _pk_tree_claim(headers "${ARG_NAME}" "${ARG_INCLUDE_DIR}" INCLUDE_DIR)
+    set(include_part INCLUDE_PART headers)
   else()
     message(STATUS
       "${PROJECT_NAME}: No include directory provided for library target '${ARG_NAME}'.")
@@ -386,8 +405,8 @@ function(pk_create_library)
   endif()
 
   pk_collect_components(${ARG_NAME}
-    SOURCE_DIR "${ARG_SOURCE_DIR}"
-    INCLUDE_DIR "${ARG_INCLUDE_DIR}"
+    SOURCE_DIR "${ARG_SOURCE_DIR}" ${source_part}
+    INCLUDE_DIR "${ARG_INCLUDE_DIR}" ${include_part}
     OUT_SOURCES globbed_sources
     OUT_PUBLIC_HEADERS globbed_public_headers
     OUT_PRIVATE_HEADERS globbed_private_headers)
@@ -441,7 +460,7 @@ function(pk_create_library)
 
   if(language STREQUAL "C")
     foreach(header IN LISTS ARG_PUBLIC_HEADERS)
-      if(header MATCHES "\\.(hh|hpp|hxx)$")
+      if(header MATCHES "${PK_CXX_HEADER_REGEX}")
         message(FATAL_ERROR
           "pk_create_library (func): '${ARG_NAME}' has a C interface "
           "('LANGUAGE' C) but a C++ public header: '${header}'. Move it to "
@@ -499,7 +518,9 @@ function(pk_create_library)
     LINKAGE "${linkage}"
     SOURCES ${ARG_SOURCES})
 
-  string(TOUPPER "${ARG_NAME}" ARG_NAME_UPPER)
+  pk_identifier(word "${ARG_NAME}")
+  string(TOLOWER "${word}" file_set)
+  string(TOUPPER "${word}" ARG_NAME_UPPER)
   set(target_list_var "${ARG_NAME_UPPER}_LIBRARY_TARGETS")
   set(export_target_var "${ARG_NAME_UPPER}_EXPORT_HEADER_TARGET")
 
@@ -508,26 +529,48 @@ function(pk_create_library)
       "'${target_list_var}' was not set (internal logic issue).")
   endif()
 
-  set(export_header "")
+  set(generated_headers "")
+  if(language STREQUAL "C")
+    set(header_ext h)
+  else()
+    set(header_ext hpp)
+  endif()
+  set(generated_dir "${PROJECT_BINARY_DIR}/generated/${ARG_NAME}")
   if(${export_target_var})
-    if(language STREQUAL "C")
-      set(export_header "${PROJECT_BINARY_DIR}/generated/${ARG_NAME}/export.h")
-    else()
-      set(export_header "${PROJECT_BINARY_DIR}/generated/${ARG_NAME}/export.hpp")
-    endif()
-
+    list(APPEND generated_headers "${generated_dir}/export.${header_ext}")
     generate_export_header(${${export_target_var}}
-      BASE_NAME        "${ARG_NAME}"
-      EXPORT_FILE_NAME "${export_header}")
+      BASE_NAME        "${word}"
+      EXPORT_FILE_NAME "${generated_dir}/export.${header_ext}")
+  endif()
+  # <name/version.hpp>: NAME_VERSION_MAJOR, _MINOR, _PATCH and _STRING
+  if(ARG_VERSION_HEADER)
+    foreach(header IN LISTS ARG_PUBLIC_HEADERS)
+      if(header MATCHES "/${ARG_NAME}/version\\.${header_ext}$")
+        message(FATAL_ERROR
+          "pk_create_library (func): '${ARG_NAME}' has a header of its own "
+          "where 'VERSION_HEADER' puts one: '${header}'.")
+      endif()
+    endforeach()
+    list(APPEND generated_headers "${generated_dir}/version.${header_ext}")
+    set(PK_VERSION_PREFIX "${ARG_NAME_UPPER}")
+    foreach(field IN ITEMS MAJOR MINOR PATCH)
+      set(PK_VERSION_${field} "${PROJECT_VERSION_${field}}")
+      if(PK_VERSION_${field} STREQUAL "")
+        set(PK_VERSION_${field} 0)
+      endif()
+    endforeach()
+    configure_file(
+      "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/version.h.in"
+      "${generated_dir}/version.${header_ext}" @ONLY)
   endif()
 
   if(ARG_INCLUDE_DIR)
-    pk_tree_base_dir(public_base_dir headers "${ARG_INCLUDE_DIR}")
+    pk_tree_base_dir(public_base_dir headers "${ARG_INCLUDE_DIR}" NAME "${ARG_NAME}")
   else()
     pk_tree_dir(public_base_dir headers)
   endif()
   if(ARG_SOURCE_DIR)
-    pk_tree_base_dir(private_base_dir sources "${ARG_SOURCE_DIR}")
+    pk_tree_base_dir(private_base_dir sources "${ARG_SOURCE_DIR}" NAME "${ARG_NAME}")
   else()
     pk_tree_dir(private_base_dir sources)
   endif()
@@ -543,7 +586,7 @@ function(pk_create_library)
     BASE_NAME "${ARG_NAME}"
     LANGUAGE "${language}"
     SOURCE_LANGUAGES ${source_languages}
-    EXPORT_HEADER "${export_header}"
+    GENERATED_HEADERS ${generated_headers}
     PUBLIC_BASE_DIR "${public_base_dir}"
     PRIVATE_BASE_DIR "${private_base_dir}"
     PUBLIC_HEADERS ${ARG_PUBLIC_HEADERS}
@@ -569,16 +612,18 @@ function(pk_create_library)
     set(install_file_sets "")
     if(ARG_PUBLIC_HEADERS)
       list(APPEND install_file_sets
-        FILE_SET ${ARG_NAME}_headers
+        FILE_SET ${file_set}_headers
           DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
     endif()
-    if(${export_target_var})
+    if(generated_headers)
       list(APPEND install_file_sets
-        FILE_SET ${ARG_NAME}_generated_headers
+        FILE_SET ${file_set}_generated_headers
           DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
     endif()
 
     pk_register_targets(INSTALLED_LIBRARY TARGETS ${${target_list_var}})
+    set_property(GLOBAL APPEND
+      PROPERTY PK_${PROJECT_NAME}_PACKAGE_LIBRARIES:${ARG_EXPORT_SET} "${ARG_NAME}")
 
     install(TARGETS ${${target_list_var}}
       EXPORT ${ARG_EXPORT_SET}

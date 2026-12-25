@@ -53,7 +53,7 @@ class QcdxRecipe(ConanFile):
   def package_info(self):
     self.cpp_info.set_property("cmake_file_name", "qcdx")
     self.cpp_info.set_property("cmake_target_name", "qcdx::qcdx")
-    self.cpp_info.libs = ["qcdx-shared"] if self.options.shared else ["qcdx"]
+    self.cpp_info.libs = ["qcdx"]
     if not self.options.shared:
       self.cpp_info.defines.append("QCDX_STATIC_DEFINE")
 

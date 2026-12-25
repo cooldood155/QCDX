@@ -40,7 +40,8 @@ pk_dev new probe --no-git && cd probe && pk_dev test && pk_dev stage
 `test_frameworks.py`, `test_toolchains.py`, `test_std.py`, `test_config.py`,
 ...). Tests that build are marked `slow`, need CMake and Ninja and are skipped
 without them; none of them need the network. Every test has its own
-`PK_HOME`, so they run in parallel safely.
+`PK_HOME`, so they run in parallel safely, and the quick ones a `tmp_path` with
+a space in it: some people have one in their user name.
 
 On GitHub `ci.yml` runs the tests and builds real projects on every system, and
 a pull request needs its `ci-gate`. GitHub is short of Macs, and every job waits

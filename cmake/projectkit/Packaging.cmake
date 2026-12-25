@@ -4,14 +4,10 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 function(pk_pkgconfig_target OUT_VAR PACKAGE)
-  pk_get_targets(LIBRARY libraries)
+  pk_library_targets(libraries "${PACKAGE}")
 
   set(chosen "")
   foreach(library IN LISTS libraries)
-    if(NOT library MATCHES "^${PACKAGE}(_static|_shared)?$")
-      continue()
-    endif()
-
     get_target_property(library_type ${library} TYPE)
     if(library_type STREQUAL "SHARED_LIBRARY")
       set(chosen ${library})
@@ -41,7 +37,7 @@ function(pk_write_pkgconfig)
     if(EXISTS "${cmake_dir}/${ARG_PACKAGE}.pc.in")
       set(ARG_TEMPLATE "${cmake_dir}/${ARG_PACKAGE}.pc.in")
     else()
-      set(ARG_TEMPLATE "${PK_MODULE_DIR}/templates/pkgconfig.pc.in")
+      set(ARG_TEMPLATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/pkgconfig.pc.in")
     endif()
   endif()
   if(NOT ARG_TARGET)
@@ -55,14 +51,18 @@ function(pk_write_pkgconfig)
     return()
   endif()
 
-  string(TOUPPER "${ARG_PACKAGE}" package_upper)
-  string(MAKE_C_IDENTIFIER "${package_upper}" package_upper)
+  pk_identifier(package_upper "${ARG_PACKAGE}")
+  string(TOUPPER "${package_upper}" package_upper)
 
   get_target_property(PK_PC_LIBRARY_NAME ${ARG_TARGET} OUTPUT_NAME)
   get_target_property(target_type ${ARG_TARGET} TYPE)
 
   if(NOT PK_PC_LIBRARY_NAME)
     set(PK_PC_LIBRARY_NAME "${ARG_PACKAGE}")
+  endif()
+  set(PK_PC_LIBS " -L\${libdir} -l${PK_PC_LIBRARY_NAME}")
+  if(target_type STREQUAL "INTERFACE_LIBRARY")  # only headers
+    set(PK_PC_LIBS "")
   endif()
 
   set(PK_PC_CFLAGS "")
@@ -149,7 +149,7 @@ function(pk_install_package)
         "${cmake_dir}/${ARG_PACKAGE}Config.cmake.in")
     else()
       set(ARG_CONFIG_TEMPLATE
-        "${PK_MODULE_DIR}/templates/PackageConfig.cmake.in")
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/PackageConfig.cmake.in")
     endif()
   endif()
 
@@ -166,7 +166,9 @@ function(pk_install_package)
 
   set(PK_PACKAGE_NAME "${ARG_PACKAGE}")
   set(PK_EXPORT_FILE "${ARG_EXPORT_SET}.cmake")
-  set(PK_PACKAGE_DEPENDENCIES "")
+  get_property(PK_PACKAGE_LIBRARIES GLOBAL
+    PROPERTY PK_${PROJECT_NAME}_PACKAGE_LIBRARIES:${ARG_EXPORT_SET})
+  string(REPLACE ";" " " PK_PACKAGE_LIBRARIES "${PK_PACKAGE_LIBRARIES}")
 
   # find_dependency() calls come from what the exported targets link and extra
   # manually supplied DEPENDENCIES.
@@ -205,9 +207,19 @@ function(pk_install_package)
     "${PROJECT_BINARY_DIR}/${ARG_PACKAGE}Config.cmake"
     INSTALL_DESTINATION "${cmake_dir}")
 
+  # Headers alone are for every architecture
+  set(any_architecture ARCH_INDEPENDENT)
+  pk_get_targets(INSTALLED_LIBRARY libraries)
+  foreach(library IN LISTS libraries)
+    get_target_property(library_type ${library} TYPE)
+    if(NOT library_type STREQUAL "INTERFACE_LIBRARY")
+      set(any_architecture "")
+    endif()
+  endforeach()
   write_basic_package_version_file(
     "${PROJECT_BINARY_DIR}/${ARG_PACKAGE}ConfigVersion.cmake"
-    COMPATIBILITY ${ARG_COMPATIBILITY})
+    COMPATIBILITY ${ARG_COMPATIBILITY}
+    ${any_architecture})
 
   install(FILES
     "${PROJECT_BINARY_DIR}/${ARG_PACKAGE}Config.cmake"
@@ -273,6 +285,12 @@ macro(_pk_cpack_installer_defaults)
   else()
     set(_pk_deb_arch "")
     set(_pk_rpm_arch "")
+  endif()
+  # dpkg installs no package with a capital or a _ in its name
+  if(NOT DEFINED CPACK_DEBIAN_PACKAGE_NAME)
+    string(TOLOWER "${CPACK_PACKAGE_NAME}" _pk_deb_name)
+    string(REGEX REPLACE "[^a-z0-9.+]+" "-" _pk_deb_name "${_pk_deb_name}")
+    string(REGEX REPLACE "-$" "" CPACK_DEBIAN_PACKAGE_NAME "${_pk_deb_name}")
   endif()
   # The target's architecture, not the build machine's (cross builds)
   if(NOT DEFINED CPACK_DEBIAN_PACKAGE_ARCHITECTURE AND _pk_deb_arch)
@@ -360,4 +378,5 @@ macro(pk_enable_cpack)
 
     include(CPack)
   endif()
+  _pk_forget()
 endmacro()

@@ -1,5 +1,5 @@
-"""Release builds: .github/workflows/release.yml uses this script entirely for
-releases, runnable locally.
+"""Release builds: the release jobs of GitHub, GitLab and Azure use this script
+entirely, runnable locally.
 
   plan      check the tag against project(VERSION) from CMake and print the CI
             build matrix
@@ -8,6 +8,7 @@ releases, runnable locally.
             check that it runs on *user* machine (no non-native deps)
   pack      archive one staged target into build/release/dist/
   finalize  add release-wide files and write the SHA256SUMS and release notes
+  publish   make the GitLab release of them (GitHub's workflow makes its own)
   manifests a Homebrew formula and a winget manifest for the released archives
   list      every target, its CI runner and if is is capable of being built
             under the current shell
@@ -29,10 +30,14 @@ import struct
 import subprocess
 import sys
 import tarfile
+import urllib.error
+import urllib.request
 import zipfile
 from typing import Dict, List, Optional, Set, Tuple
 
-from . import targets
+from urllib.parse import quote
+
+from . import cihost, targets
 from . import tree as pktree
 from .problems import Problem
 from .problems import report as report_problem
@@ -44,7 +49,7 @@ WORK = os.path.join("build", "release")
 DIST = os.path.join(WORK, "dist")
 
 # Override an entry with the PK_RELEASE_RUNNERS release setting!
-RUNNERS = {
+RUNNERS: Dict[str, str] = {
     "linux-x86_64": "ubuntu-24.04",
     "linux-armv8": "ubuntu-24.04-arm",
     "macos-x86_64": "macos-15-intel",
@@ -61,6 +66,42 @@ RUNNERS = {
     "cross-wasm32-emscripten": "ubuntu-24.04",
     "cross-aarch64-linux-android": "ubuntu-24.04",
     "cross-arm64-apple-ios": "macos-15",
+}
+# GitLab.com's, as TAG@IMAGE: without a tag any runner takes the job, without an
+# image it is the one of .linux in .gitlab-ci.yml
+RUNNERS_GITLAB: Dict[str, str] = {
+    "linux-x86_64": "",
+    "linux-armv8": "saas-linux-small-arm64",
+    "macos-armv8": "saas-macos-medium-m1",
+    "windows-ucrt64": "saas-windows-medium-amd64",
+    "windows-clang64": "saas-windows-medium-amd64",
+    "cross-x86_64-linux-gnu": "saas-linux-small-arm64",
+    "cross-aarch64-linux-gnu": "",
+    "cross-x86_64-mingw-w64": "",
+    "cross-aarch64-mingw-llvm-w64": "",
+    "cross-x86_64-linux-musl": "@alpine:3.22",
+    "cross-aarch64-linux-musl": "saas-linux-small-arm64@alpine:3.22",
+    "cross-wasm32-emscripten": "",
+    "cross-arm64-apple-ios": "saas-macos-medium-m1",
+}
+# Microsoft's machines, by the name of their image. Its Macs are Intel ones
+RUNNERS_AZURE: Dict[str, str] = {
+    "linux-x86_64": "ubuntu-24.04",
+    "macos-x86_64": "macOS-15",
+    "windows-ucrt64": "windows-2022",
+    "windows-clang64": "windows-2022",
+    "cross-aarch64-linux-gnu": "ubuntu-24.04",
+    "cross-x86_64-mingw-w64": "ubuntu-24.04",
+    "cross-aarch64-mingw-llvm-w64": "ubuntu-24.04",
+    "cross-wasm32-emscripten": "ubuntu-24.04",
+    "cross-aarch64-linux-android": "ubuntu-24.04",
+    "cross-arm64-apple-ios": "macOS-15",
+}
+MACHINES = {"github": RUNNERS, "gitlab": RUNNERS_GITLAB, "azure": RUNNERS_AZURE}
+# What a CI releases where release.conf doesn't say: what everybody's plan has there
+CI_TARGETS = {
+    "gitlab": "linux-x86_64 linux-armv8 windows-ucrt64",
+    "azure": "linux-x86_64 macos-x86_64 windows-ucrt64",
 }
 
 DEFAULTS = {
@@ -118,9 +159,10 @@ USAGE = """\
 usage: {self} command [args...]
 
 commands:
-  plan [--tag=TAG] [--targets=LIST]
-                    check TAG against project(VERSION) and print the matrix
-                    (in CI it's also written to $GITHUB_OUTPUT)
+  plan [--tag=TAG] [--targets=LIST] [--ci=CI] [--pipeline=FILE]
+                    check TAG against project(VERSION) and print the matrix (on
+                    GitHub and Azure it's also an output of the step). On GitLab
+                    FILE is a pipeline with a job for every target
   stage <target>
                     build, test and install <target> into
                     build/release/TARGET/stage, then run the hook and
@@ -131,14 +173,20 @@ commands:
   finalize [--tag=TAG]
                     add PK_RELEASE_EXTRA, write SHA256SUMS and
                     build/release/notes.md
+  publish [--tag=TAG]
+                    in a GitLab job: upload build/release/dist/ to the project's
+                    package registry and make the release that links the files
   manifests [--tag=TAG] [--repository=OWNER/NAME]
                     a Homebrew formula and a winget manifest for the archives
                     in build/release/dist/, in build/release/manifests/
-  list
+  list [--ci=CI]
                     every target, its CI runner and if it's capable of building
                     here
   help
                     show this message
+
+TAG is the tag the CI runs for without it. CI is github, gitlab or azure, without
+it the one this runs on, or the first one the project has.
 
 settings: {conf} (see cmake/projectkit/docs/RELEASE.md)
 
@@ -260,25 +308,6 @@ def commas_to_spaces(value: str) -> List[str]:
     return value.replace(",", " ").split()
 
 
-def gh_output(**values: str) -> None:
-    path = os.environ.get("GITHUB_OUTPUT")
-    if not path:
-        return
-
-    with open(path, "a", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
-        for name, value in values.items():
-            file.write(f"{name}={value}\n")
-
-
-def gh_summary(text: str) -> None:
-    path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not path:
-        return
-
-    with open(path, "a", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
-        file.write(text.rstrip("\n") + "\n\n")
-
-
 def format_disk_size(size: int) -> str:
     value = float(size)
     for unit in ("B", "KiB", "MiB"):
@@ -301,11 +330,17 @@ class Release:
         self.root = root
         self.conf_path = pktree.helper(root, "release/release.conf")
         self.conf = load_conf(root, self.conf_path)
+        self.ci = cihost.host() or next(iter(cihost.present(root)), "github")
         self.project = detect_project(root)
         self.version = self.read_version()
 
     def get(self, name: str) -> str:
-        """Get the release configuration setting `name`."""
+        """Get the release configuration setting `name`. One with a CI's name
+        at its end (PK_RELEASE_TARGETS_GITLAB) is for that CI only."""
+        if self.conf.is_set(f"{name}_{self.ci.upper()}"):
+            return self.conf.get(f"{name}_{self.ci.upper()}")
+        if name == "PK_RELEASE_TARGETS":
+            return self.conf.get(name, CI_TARGETS.get(self.ci, DEFAULTS[name]))
         if name == "PK_RELEASE_NOTES":
             return self.conf.get(name, pktree.helper(self.root, "release/NOTES.md"))
         return self.conf.get(name, DEFAULTS[name])
@@ -318,8 +353,23 @@ class Release:
             fail("no VERSION in the top-level project() call of CMakeLists.txt")
         return match.group(1) if match else ""
 
+    def tag(self, args: List[str], command: str) -> Tuple[str, Dict[str, str]]:
+        """--tag= (or the tag the CI runs for) and the command's other flags."""
+        given: Dict[str, str] = {}
+        known = {"plan": ("targets", "ci", "pipeline"), "manifests": ("repository",), "list": ("ci",)}.get(command, ())
+        for arg in args:
+            name, sep, value = arg[2:].partition("=")
+            if not arg.startswith("--") or not sep or name not in ("tag", *known):
+                fail(f"{command}: unknown argument '{arg}'")
+            given[name] = value
+        if given.get("ci"):
+            if given["ci"] not in cihost.CIS:
+                fail(f"--ci is one of {', '.join(cihost.CIS)}, not '{given['ci']}'")
+            self.ci = given["ci"]
+        return given.get("tag", cihost.tag()), given
+
     def runners(self) -> Dict[str, str]:
-        table = dict(RUNNERS)
+        table = dict(MACHINES[self.ci])
         for pair in commas_to_spaces(self.get("PK_RELEASE_RUNNERS")):
             name, sep, runner = pair.partition("=")
             if not sep or not runner:
@@ -344,6 +394,40 @@ class Release:
     def stage_dir(self, target: str) -> str:
         return os.path.join(self.root, WORK, target, "stage")
 
+    def pipeline(self, names: List[str], runners: Dict[str, str], tag: str, draft: bool) -> Dict[str, object]:
+        """GitLab's: a job for every target, on the machines .gitlab-ci.yml
+        describes, and with a tag the one that makes the release."""
+        scripts = pktree.load_or_exit(self.root).rel("scripts")
+        jobs: Dict[str, object] = {
+            "include": [{"local": "/" + (os.environ.get("CI_CONFIG_PATH") or ".gitlab-ci.yml").lstrip("/")}],
+            "workflow": {"rules": [{"when": "always"}]},
+            "variables": {"PK_RELEASE": "true"},  # keeps that file's own jobs out of this one
+            "stages": ["verify", "release", "build", "publish"],
+        }
+        for name in names:
+            record = targets.record(name)
+            system = record[2] if record and record[2] in ("macos", "windows") else "linux"
+            python = "python" if system == "windows" else "python3"
+            job: Dict[str, object] = {
+                "extends": f".{system}", "stage": "build", "variables": {"TARGET": name},
+                "script": [f"{python} {scripts}/pk.py ci release {name}{' --plain' if len(names) == 1 else ''}"],
+                "artifacts": {"paths": [DIST.replace(os.sep, "/") + "/"], "expire_in": "1 week"},
+            }
+            runner, _, image = runners[name].partition("@")
+            if runner:
+                job["tags"] = [runner]
+            if image:
+                job["image"] = image
+            jobs[name] = job
+        if tag:
+            jobs["publish"] = {
+                "extends": ".linux", "stage": "publish", "cache": [],
+                # GitLab has no draft of a release: nothing is public before somebody starts this job
+                "rules": [{"when": "manual", "allow_failure": True} if draft else {"when": "on_success"}],
+                "script": [f"python3 {scripts}/release.py {each} --tag={tag}" for each in ("finalize", "publish")],
+            }
+        return jobs
+
     def matrix_entry(self, target: str, runner: str, plain: bool) -> Dict[str, object]:
         entry_ = targets.record(target)
         msystem = entry_[4] if entry_ and entry_[4] != "-" else ""
@@ -361,26 +445,20 @@ class Release:
     # plan --------------------------------------------------------------------
 
     def cmd_plan(self, args: List[str]) -> int:
-        tag, chosen = "", ""
-        for arg in args:
-            if arg.startswith("--tag="):
-                tag = arg.split("=", 1)[1]
-            elif arg.startswith("--targets="):
-                chosen = arg.split("=", 1)[1]
-            else:
-                fail(f"plan: unknown argument '{arg}'")
-
-        names = commas_to_spaces(chosen) or commas_to_spaces(self.get("PK_RELEASE_TARGETS"))
+        tag, given = self.tag(args, "plan")
+        names = commas_to_spaces(given.get("targets", "")) or commas_to_spaces(self.get("PK_RELEASE_TARGETS"))
         if not names:
             fail("no targets: set PK_RELEASE_TARGETS in " + self.conf_path)
 
         runners = self.runners()
+        suffix = "" if self.ci == "github" else f"_{self.ci.upper()}"
         problems = []
         for name in names:
             if targets.record(name) is None:
                 problems.append(f"unknown target '{name}' (known: {' '.join(r[0] for r in targets.RECORDS)})")
             elif name not in runners:
-                problems.append(f"no CI runner for '{name}', add it to PK_RELEASE_RUNNERS")
+                problems.append(f"no CI runner for '{name}', add it to PK_RELEASE_RUNNERS{suffix} or leave it out of "
+                                f"PK_RELEASE_TARGETS{suffix}")
             elif self.is_cross(name) and not os.path.isfile(pktree.profile(self.root, name[len("cross-"):])):
                 problems.append(f"'{name}' needs "
                                 f"{pktree.load_or_exit(self.root).rel('profiles', name[len('cross-'):])}")
@@ -419,20 +497,33 @@ class Release:
             return 1
 
         plain = len(names) == 1
-        matrix = {"include": [self.matrix_entry(n, runners[n], plain) for n in names]}
+        if self.ci == "azure":  # a name for every job, of letters, digits and _
+            matrix: Dict[str, object] = {name.replace("-", "_"): {
+                "target": name, "image": runners[name], "flags": "--plain" if plain else ""} for name in names}
+        else:
+            matrix = {"include": [self.matrix_entry(n, runners[n], plain) for n in names]}
         draft = is_on(self.get("PK_RELEASE_DRAFT"))
         out(f"{C.bold}{self.project} {self.version}{C.reset}  tag {tag or '(none, build only)'}")
         out(f"{'TARGET':<30} RUNNER")
-        for item in matrix["include"]:
-            out(f"{item['target']:<30} {item['runner']}")
+        for name in names:
+            out(f"{name:<30} {runners[name] or 'any'}")
+        if given.get("pipeline"):
+            if self.ci != "gitlab":
+                fail(f"--pipeline is for GitLab, and this is {self.ci} (--ci=gitlab)")
+            # JSON is YAML too
+            write_text(os.path.abspath(given["pipeline"]),
+                       json.dumps(self.pipeline(names, runners, tag, draft), indent=2) + "\n")
 
-        gh_output(project=self.project, version=self.version, tag=tag,
-                  prerelease=str(prerelease).lower(), draft=str(draft).lower(),
-                  matrix=json.dumps(matrix, separators=(",", ":")))
+        cihost.outputs(project=self.project, version=self.version, tag=tag,
+                       prerelease=str(prerelease).lower(), draft=str(draft).lower(),
+                       matrix=json.dumps(matrix, separators=(",", ":")))
 
-        rows = "\n".join(f"| `{i['target']}` | `{i['runner']}` |" for i in matrix["include"])
-        gh_summary(f"### {self.project} {self.version} {tag}\n\n| Target | Runner |\n| :-- | :-- |\n{rows}")
+        rows = "\n".join(f"| `{name}` | `{runners[name] or 'any'}` |" for name in names)
+        self.summary(f"### {self.project} {self.version} {tag}\n\n| Target | Runner |\n| :-- | :-- |\n{rows}")
         return 0
+
+    def summary(self, text: str) -> None:
+        cihost.summary(text, os.path.join(self.root, WORK, "summary"))
 
     # stage -------------------------------------------------------------------
 
@@ -506,8 +597,8 @@ class Release:
             file.write(report)
 
         out("\n" + report)
-        gh_summary(report)
-        gh_output(stage=os.path.abspath(stage))
+        self.summary(report)
+        cihost.outputs(stage=os.path.abspath(stage))
         return 0
 
     def exclude(self, stage: str) -> None:
@@ -544,8 +635,8 @@ class Release:
     def report(self, target: str, stage: str, notes: List[str]) -> str:
         files = sorted(walk_files(stage))
         total = sum(os.path.getsize(path) for path in files)
-        rows = "\n".join(f"| `{os.path.relpath(p, stage).replace(os.sep, '/')}` | {format_disk_size(os.path.getsize(p))} |"
-                         for p in files[:40])
+        rows = "\n".join(f"| `{os.path.relpath(path, stage).replace(os.sep, '/')}` | "
+                         f"{format_disk_size(os.path.getsize(path))} |" for path in files[:40])
         more = f"\n\n{len(files) - 40} more files not shown." if len(files) > 40 else ""
         lines = "".join(f"- {note}\n" for note in notes)
         return (f"#### {target}: {len(files)} files, {format_disk_size(total)}\n\n{lines}\n"
@@ -657,28 +748,25 @@ class Release:
     # manifests ---------------------------------------------------------------
 
     def cmd_manifests(self, args: List[str]) -> int:
-        tag, repository = "", ""
-        for arg in args:
-            if arg.startswith("--tag="):
-                tag = arg.split("=", 1)[1]
-            elif arg.startswith("--repository="):
-                repository = arg.split("=", 1)[1]
-            else:
-                fail(f"manifests: unknown argument '{arg}'")
+        tag, given = self.tag(args, "manifests")
         tag = tag or f"v{self.version}"
-        repository = repository or os.environ.get("PK_RELEASES_REPO") or os.environ.get("GITHUB_REPOSITORY", "")
-        if not re.match(r"^[\w.-]+/[\w.-]+$", repository):
+        repository = given.get("repository") or os.environ.get("PK_RELEASES_REPO") or \
+            os.environ.get("GITHUB_REPOSITORY", "")
+        page = os.environ.get("CI_PROJECT_URL", "") if cihost.host() == "gitlab" and not repository else ""
+        if not page and not re.match(r"^[\w.-]+/[\w.-]+$", repository):
             fail("manifests: give --repository=OWNER/NAME (where the release's files are downloaded from)")
+        base = f"{page}/-/releases/{tag}/downloads" if page else f"https://github.com/{repository}/releases/download/{tag}"
+        page = page or f"https://github.com/{repository}"
+        owner = repository.split("/")[0] or os.environ.get("CI_PROJECT_NAMESPACE", "").split("/")[0]
         dist = os.path.join(self.root, DIST)
         if not os.path.isdir(dist):
             fail(f"{DIST} is not there: pack (and finalize) first")
-        base = f"https://github.com/{repository}/releases/download/{tag}"
         archives = sorted(name for name in os.listdir(dist) if name.endswith((".tar.gz", ".zip")))
         out_dir = os.path.join(self.root, WORK, "manifests")
         remove(out_dir)
         written = []
         formula = homebrew_formula(self.project, self.version, self.get("PK_RELEASE_DESCRIPTION"),
-                                   self.get("PK_RELEASE_HOMEPAGE") or f"https://github.com/{repository}",
+                                   self.get("PK_RELEASE_HOMEPAGE") or page,
                                    self.get("PK_RELEASE_LICENSE"),
                                    {name: (f"{base}/{name}", sha256(os.path.join(dist, name)))
                                     for name in archives if name.endswith(".tar.gz")})
@@ -686,7 +774,7 @@ class Release:
             path = os.path.join(out_dir, "homebrew", f"{formula_name(self.project)}.rb")
             write_text(path, formula)
             written.append(path)
-        publisher = self.get("PK_RELEASE_PUBLISHER") or repository.split("/")[0]
+        publisher = self.get("PK_RELEASE_PUBLISHER") or owner
         windows = {}
         for name in archives:
             if name.endswith(".zip"):
@@ -695,7 +783,7 @@ class Release:
         for relative, text in winget_manifests(self.project, self.version, publisher,
                                                self.get("PK_RELEASE_DESCRIPTION") or self.project,
                                                self.get("PK_RELEASE_LICENSE") or "Proprietary",
-                                               self.get("PK_RELEASE_HOMEPAGE") or f"https://github.com/{repository}",
+                                               self.get("PK_RELEASE_HOMEPAGE") or page,
                                                windows).items():
             path = os.path.join(out_dir, "winget", relative)
             write_text(path, text)
@@ -704,19 +792,13 @@ class Release:
             fail(f"no .tar.gz (Homebrew) or Windows .zip (winget) in {DIST}")
         for path in written:
             out(os.path.relpath(path, self.root).replace(os.sep, "/"))
-        gh_output(manifests=out_dir)
+        cihost.outputs(manifests=out_dir)
         return 0
 
     # finalize ----------------------------------------------------------------
 
     def cmd_finalize(self, args: List[str]) -> int:
-        tag = ""
-        for arg in args:
-            if arg.startswith("--tag="):
-                tag = arg.split("=", 1)[1]
-            else:
-                fail(f"finalize: unknown argument '{arg}'")
-        tag = tag or f"v{self.version}"
+        tag = self.tag(args, "finalize")[0] or f"v{self.version}"
         dist = os.path.join(self.root, DIST)
         os.makedirs(dist, exist_ok=True)
 
@@ -756,7 +838,7 @@ class Release:
                 template = file.read()
         notes = template
         for key, value in (("project", self.project), ("version", self.version), ("tag", tag),
-                           ("assets", table), ("repository", os.environ.get("GITHUB_REPOSITORY", ""))):
+                           ("assets", table), ("repository", cihost.repository())):
             notes = notes.replace("{" + key + "}", value)
 
         notes_path = os.path.join(self.root, WORK, "notes.md")
@@ -779,22 +861,63 @@ class Release:
             sync.append(f"{relative}={name}")
 
         out(notes)
-        gh_output(notes=notes_path, sums=sums, dist=dist, readme=readme, sync=" ".join(sync),
-                  title=f"{self.project} {tag[1:] if tag.startswith('v') else tag}")
+        if cihost.host() == "azure":  # the run's page is where these are found
+            self.summary(notes)
+        cihost.outputs(notes=notes_path, sums=sums, dist=dist, readme=readme, sync=" ".join(sync),
+                       title=self.title(tag))
+        return 0
+
+    def title(self, tag: str) -> str:
+        return f"{self.project} {tag[1:] if tag.startswith('v') else tag}"
+
+    # publish -----------------------------------------------------------------
+
+    def cmd_publish(self, args: List[str]) -> int:
+        tag = self.tag(args, "publish")[0] or f"v{self.version}"
+        if cihost.host() != "gitlab":
+            fail("publish makes the GitLab release, in a GitLab job: GitHub's workflow makes its own, and Azure keeps "
+                 "the files as the run's 'release' artifact")
+        dist, notes = os.path.join(self.root, DIST), os.path.join(self.root, WORK, "notes.md")
+        if not os.path.isfile(os.path.join(dist, "SHA256SUMS")) or not os.path.isfile(notes):
+            fail(f"no {DIST}/SHA256SUMS: '{SELF} finalize' comes first")
+        with open(notes, encoding="utf-8", errors="replace") as file:
+            description = file.read()
+        api = f"{os.environ['CI_API_V4_URL']}/projects/{os.environ['CI_PROJECT_ID']}"
+        if gitlab("GET", f"{api}/releases/{quote(tag, safe='')}", missing=True):
+            fail(f"release {tag} is already published: delete it or push a new tag")
+        # letters, digits and . _ - are all a package's name can have
+        package = re.sub(r"[^A-Za-z0-9._-]+", "-", self.project.replace("++", "pp")).strip("-")
+        links = []
+        for name in sorted(os.listdir(dist)):
+            path = os.path.join(dist, name)
+            if not os.path.isfile(path):
+                continue
+            url = f"{api}/packages/generic/{package}/{quote(tag[1:] if tag.startswith('v') else tag)}/{quote(name)}"
+            out(f"{format_disk_size(os.path.getsize(path)):>10}  {name}")
+            gitlab("PUT", url, path=path)
+            links.append({"name": name, "url": url, "direct_asset_path": f"/{name}",
+                          "link_type": "other" if name == "SHA256SUMS" else "package"})
+        gitlab("POST", f"{api}/releases", {"tag_name": tag, "name": self.title(tag), "description": description,
+                                           "assets": {"links": links}})
+        out(f"{C.green}released{C.reset} {os.environ.get('CI_PROJECT_URL', '')}/-/releases/{tag}")
         return 0
 
     # list --------------------------------------------------------------------
 
-    def cmd_list(self) -> int:
+    def cmd_list(self, args: List[str]) -> int:
+        self.tag(args, "list")
         chosen = set(commas_to_spaces(self.get("PK_RELEASE_TARGETS")))
         runners = self.runners()
-        out(f"{self.project} {self.version}, released targets marked *\n")
-        out(f"  {'TARGET':<30} {'CI RUNNER':<18} {'HERE':<5} NOTE")
+        where = {"github": "GitHub", "gitlab": "GitLab", "azure": "Azure"}[self.ci]
+        out(f"{self.project} {self.version} on {where}, released targets marked *\n")
+        wide = max(18, *(len(runner) for runner in runners.values()))
+        out(f"  {'TARGET':<30} {'CI RUNNER':<{wide}} {'HERE':<5} NOTE")
 
         for name, *_rest in targets.RECORDS:
             ok, reason = targets.availability(name, self.root, "strict") or (False, "")
             mark = "*" if name in chosen else " "
-            out(f"{mark} {name:<30} {runners.get(name, '-'):<18} {'yes' if ok else 'no':<5} {reason}")
+            out(f"{mark} {name:<30} {(runners[name] or 'any') if name in runners else '-':<{wide}} "
+                f"{'yes' if ok else 'no':<5} {reason}")
         return 0
 
 
@@ -1120,11 +1243,37 @@ class Portability:
             self.notes.append(f"needs macOS {minimum} or newer (PK_RELEASE_MACOS_MIN lowers it)")
 
 
+def gitlab(method: str, url: str, data: Optional[Dict[str, object]] = None, path: str = "",
+           missing: bool = False) -> bool:
+    """One call of GitLab's API with the job's own token. False when there is
+    no such thing and `missing` allows that."""
+    headers = {"JOB-TOKEN": os.environ.get("CI_JOB_TOKEN", "")}
+    body = None
+    if path:
+        headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(os.path.getsize(path))})
+        body = open(path, "rb")
+    elif data is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(data).encode("utf-8")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, body, headers, method=method), timeout=600) as answer:
+            answer.read()
+        return True
+    except urllib.error.HTTPError as error:
+        if missing and error.code in (403, 404):
+            return False
+        said = error.read().decode("utf-8", "replace").strip()
+        fail(f"GitLab refused {method} {url}: {error.code} {error.reason}\n{said}")
+    except OSError as error:
+        fail(f"{method} {url} failed: {error}")
+    finally:
+        if path:
+            body.close()
+    return False
+
+
 def annotate(message: str) -> None:
-    first, _, rest = message.partition("\n")
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        err(f"::error::{first}" + (f"%0A{rest.replace(chr(10), '%0A')}" if rest else ""))
-    else:
+    if not cihost.error(message):
         first, _, rest = message.partition("\n")
         report_problem(Problem("PK902", first, details=[line for line in rest.splitlines() if line.strip()]))
 
@@ -1158,8 +1307,10 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
             return release.cmd_finalize(args)
         if command == "manifests":
             return release.cmd_manifests(args)
+        if command == "publish":
+            return release.cmd_publish(args)
         if command == "list":
-            return release.cmd_list()
+            return release.cmd_list(args)
         if command in ("help", "-h", "--help"):
             usage()
             return 0

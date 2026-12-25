@@ -11,14 +11,88 @@ A tree can also leave optional parts out entirely, such as the build-time tool
 sample, `.clangd` or the pre-commit hooks.
 
 ```bash
+pk new rocket --layout=libs             # libs/rocket/ has all of a library
+pk new rocket --place=sources=src/.     # the sources right in src/
 pk new rocket --tree=minimal            # kit, scripts, settings, profiles in .pk/
 pk new rocket --omit=tools,pre-commit   # classic places, two parts left out
 pk tree                                 # this project's tree, drawn
-pk tree minimal                         # that tree, drawn
+pk tree list                            # the trees and layouts there are
+pk tree layout merged                   # headers next to their sources, from now on
+pk tree move tests test                 # one part somewhere else
 pk tree apply minimal                   # move an existing project to a tree
 pk tree draw                            # write .pk/tree.txt to edit
 pk tree apply .pk/tree.txt              # move the project to the edited drawing
 pk tree reset                           # go back to the last tree that worked
+```
+
+Contents:
+
+- [Where your code goes](#where-your-code-goes): layouts, and paths of your own
+- [Parts](#parts)
+- [Trees by name](#trees-by-name)
+- [Writing a tree](#writing-a-tree)
+- [pk tree apply](#pk-tree-apply)
+- [When a tree breaks](#when-a-tree-breaks)
+- [How the rest of the kit reads the tree](#how-the-rest-of-the-kit-reads-the-tree)
+
+## Where your code goes
+
+Four parts hold your code: `headers`, `sources`, `apps` and `tests`. A *layout* is
+a place for each of them:
+
+| Layout    | headers                    | sources          | apps         | tests              | For |
+|-----------|----------------------------|------------------|--------------|--------------------|-----|
+| `classic` | `include/NAME/`            | `src/NAME/`      | `apps/NAME/` | `tests/NAME/`      | any number of libraries (the default) |
+| `merged`  | `src/NAME/`                | `src/NAME/`      | `apps/NAME/` | `tests/NAME/`      | headers next to their sources |
+| `libs`    | `libs/NAME/include/NAME/`  | `libs/NAME/src/` | `apps/NAME/` | `libs/NAME/tests/` | a folder for all of a library |
+| `single`  | `include/NAME/`            | `src/`           | `app/`       | `tests/`           | one library, one app |
+| `flat`    | `include/`                 | `src/`           | `src/`       | `tests/`           | the same without `NAME` in a path |
+| `tiny`    | `./`                       | `./`             | `./`         | `tests/`           | a few files |
+
+`pk new --layout=NAME` starts with one, `pk tree layout NAME` moves a project to
+it. Files move, `#include` lines, `CMakeLists.txt` files and everything that names
+a path follow, and the project is built the same way as before.
+
+Any other place is as good. `--place=PART=PATH` puts one part somewhere, with `pk
+new`, `pk tree apply` and `pk tree layout`:
+
+| `PATH`          | A library `engine` has its files in | |
+|-----------------|-------------------------------------|---|
+| `code`          | `code/engine/`        | a folder for each library below the path |
+| `lib/{name}/api`| `lib/engine/api/`     | `{name}` stands for the library's or app's name, anywhere in the path |
+| `src/{name}`    | `src/engine/`         | the same as `src`; `headers` and `sources` can share it |
+| `src/.`         | `src/`                | right in the folder, which has room for one library |
+| `.`             | the project's own folder | only the files in it, not those in its folders |
+
+```bash
+pk new rocket --place=headers=lib/{name}/api,sources=lib/{name}/code,tests=lib/{name}/test
+```
+
+How a header is included follows from its place. Below a folder called like the
+library it is `<engine/core.hpp>`. In a folder without the name it is what comes
+after that folder: `include/core.hpp` is `<core.hpp>`.
+
+**Parts can share a folder.** pk and CMake then tell whose a file is by its name:
+
+- `core_test.cpp`, `test_core.cpp`, `tests_core.cpp`, `CoreTest.cpp`,
+  `fuzz_core.cpp` and `core_fuzz.cpp` are tests (when the tests share the folder)
+- `main.cpp` and `rocket_main.cpp` are the app's (when the apps do)
+- everything else is the library's
+
+A header next to its sources is public and gets installed. One in a folder called
+`private/` isn't.
+
+**Headers or sources can be left out.** A library of headers has no `sources`, and
+an application alone has neither: `pk new --kind=header-only` and `--kind=app` make
+those ([`PK.md`](PK.md#adding-code) for what brings a part back).
+
+Your own layouts go in `~/.pk/layouts/NAME.conf`, four lines like the ones above:
+
+```ini
+headers = lib/{name}/api
+sources = lib/{name}/code
+apps    = programs
+tests   = lib/{name}/test
 ```
 
 ## Parts
@@ -31,25 +105,35 @@ pk tree reset                           # go back to the last tree that worked
 | `profiles`     | `profiles`                     | Conan profiles: native, cross targets, CI       |          |
 | `toolchains`   | `cmake/toolchains`             | CMake toolchain files of the cross profiles     |          |
 | `cmake`        | `cmake`                        | package config templates (`<name>Config.cmake.in`) |       |
-| `headers`      | `include`                      | public headers, one folder per library          |          |
-| `sources`      | `src`                          | library sources, one folder per library         |          |
+| `headers`      | `include`                      | public headers, one folder per library          | without a library |
+| `sources`      | `src`                          | library sources, one folder per library         | for a library of headers |
 | `apps`         | `apps`                         | applications, one folder per app                | yes      |
-| `tests`        | `tests`                        | Catch2 tests, one folder per library            | yes      |
+| `tests`        | `tests`                        | tests, one folder per library                   | yes      |
 | `tools`        | `tools`                        | build-time tools (code generators)              | yes      |
+| `deps`         | `deps.json`                    | the packages the project uses (`pk dep`)        |          |
+| `lock`         | `conan.lock`                   | the versions Conan takes (`pk dep lock`)        |          |
+| `recipe`       | `conanfile.py`                 | the project's own Conan recipe                  |          |
 | `clang-format` | `.clang-format`                | clang-format style (`pk format`)                | yes      |
 | `clang-tidy`   | `.clang-tidy`                  | clang-tidy checks (`pk analyze`)                | yes      |
 | `clangd`       | `.clangd`                      | clangd editor settings                          | yes      |
 | `pre-commit`   | `.pre-commit-config.yaml`      | pre-commit hooks                                | yes      |
-| `verify-ci`    | `.github/workflows/verify.yml` | CI: verify every push                           | yes      |
-| `release-ci`   | `.github/workflows/release.yml`| CI: release on a `v*.*.*` tag                   | yes      |
+| `verify-ci`    | `.github/workflows/verify.yml` | GitHub's CI: verify every push                  | yes      |
+| `release-ci`   | `.github/workflows/release.yml`| GitHub's CI: release on a `v*.*.*` tag          | yes      |
 
-The folder parts can live anywhere inside the project. The single files stay
-where their tools look for them; they can only be kept or left out. Leaving
-out both CI workflows also leaves out `.github/actions/pk-setup`.
+The folder parts can live anywhere inside the project. `deps.json`, `conan.lock`
+and `conanfile.py` keep their names and can be in any folder: `--place=deps=conan`
+is `conan/deps.json`. The other single files stay where their tools look for them;
+they can only be kept or left out. Leaving out both GitHub workflows also leaves
+out `.github/actions/pk-setup`; `pk ci` has the other CIs' files
+([`CI.md`](CI.md)).
 
-These always stay at the root, since CMake, Conan and git only look for them
-there: `CMakeLists.txt`, `CMakePresets.json`, `conanfile.py`, `deps.json`,
-`conan.lock`, `README.md`, `.gitignore`, `.gitattributes`.
+These always stay at the root, since CMake and git only look for them there:
+`CMakeLists.txt`, `CMakePresets.json`, `README.md`, `.gitignore`,
+`.gitattributes`.
+
+A recipe that moves is changed for it: Conan runs it in its new folder, and it
+finds the project above it (`self.folders.root = ".."`). Conan by hand gets the
+folder, `conan install conan`, and the lockfile when it isn't next to the recipe.
 
 ### Parts of your own
 
@@ -126,6 +210,11 @@ kit      = .pk/projectkit
 scripts  = .pk/scripts
 helpers  = .pk/settings
 profiles = conan/profiles
+recipe   = conan
+deps     = conan
+lock     = conan
+headers  = lib/{name}/include/{name}
+sources  = lib/{name}/src
 omit     = tools clangd
 ```
 
@@ -172,30 +261,39 @@ rocket/
 2. The plan is shown: which folders move and what is left out.
 3. Every file of every moved part is moved (a part inside another part, such
    as the kit inside `cmake/`, moves on its own). Left-out parts are deleted.
-4. Files that name those paths are updated: `CMakeLists.txt` (module path,
-   `add_subdirectory`), `CMakePresets.json`, the recipe's `exports_sources`,
-   the CI workflows, the profiles (the path to the toolchain files),
-   the settings files, `.gitignore`, the pre-commit config and `README.md`.
+4. Files that name those paths are updated: the `CMakeLists.txt` files (module
+   path, `add_subdirectory`, the `pk_create_...()` calls, which move along with
+   their part), the `#include` lines, `CMakePresets.json`, the recipe's
+   `exports_sources`, the CI files, the profiles (the path to the toolchain
+   files), the settings files, `.gitignore`, `.clang-tidy`, the pre-commit config,
+   `README.md` and `AGENTS.md`.
 5. `.pk/tree.conf` is written (or removed, for the plain classic tree), and
    checked against the files.
 6. In a git repository the change is one commit, `pk tree: <tree>`
    (`--no-commit` only stages it).
 
+Going back to the tree a project had gives the same files again, byte for byte.
 If anything fails on the way, every file is put back where it was. Other
 files that still name an old path (your own scripts, docs) are left alone and
 listed with their line numbers. Build trees remember the old paths: run
 `pk rebuild` (or `pk full-clean`) before the next build.
 
-Flags: `--omit=PART,...` leaves more parts out, `--dry-run` shows the plan
+Flags: `--layout=NAME` and `--place=PART=PATH` change the new tree, also without a
+FILE or NAME, `--omit=PART,...` leaves more parts out, `--dry-run` shows the plan
 only, `--yes` skips the question, `--no-commit` stages without committing.
-Applying needs no uncommitted changes in the files that move.
+Applying needs no uncommitted changes in the files that move. `pk tree move PART
+PATH` and `pk tree layout NAME` are short for it.
 
-A part left out cannot be brought back by `apply`: its files are gone from the
-project (`apply` says which `--omit=` works without them). To bring one back,
-make a scratch project of the same name with it (`pk new NAME tmp`). Copy the
-files over, and the part's `add_subdirectory()` block from its `CMakeLists.txt`.
-Then take the part out of `omit` in `.pk/tree.conf` by hand; `pk tree check`
-says when it fits.
+A part that was left out comes back with what needs it:
+
+| Part | What brings it back |
+|------|---------------------|
+| `headers`, `sources`, `apps`, `tests` | `pk add` ([`PK.md`](PK.md#adding-code)) |
+| `verify-ci`, `release-ci` | `pk ci add github` |
+| the others | their files, from a scratch project that has them (`pk new NAME tmp`), then `pk tree apply` with a tree that names the part |
+
+`apply` says which parts' files are missing, and which `--omit=` works without
+them.
 
 ## When a tree breaks
 
@@ -218,12 +316,13 @@ the files. Two things can still go wrong, and both have one answer:
 
 | Reader                         | Reads                                          |
 |--------------------------------|------------------------------------------------|
-| CMake (`Layout.cmake`)         | `pk_tree_dir(<var> <part>)` for the creators' default folders, and yours |
-| `pk.py`, `verify.py`, `release.py`, `package.py`, `pk dep` | profiles, settings, apps, tests |
+| CMake (`Layout.cmake`)         | `pk_tree_dir(<var> <part>)` for the creators' default folders, `deps.json`, and yours |
+| `pk.py`, `verify.py`, `release.py`, `package.py`, `pk dep` | profiles, settings, apps, tests, `deps.json`, `conan.lock`, the recipe |
+| `pk add`                       | where a new library, app, test or class goes   |
 | the wrappers in `scripts/`     | where the kit is                               |
 | the global `pk`                | where the project's `pk.py` is                 |
 | `pk shell-init`'s `pk` function| where the project's `pk.py` is                 |
-| `pk-setup` (CI)                | where the profiles are, for the Conan cache key |
+| `pk-setup` (GitHub)            | where the profiles, `deps.json`, `conan.lock` and the recipe are, for the Conan cache key |
 | `pk sync`                      | where the kit and the scripts are             |
 
 `pk sync` maps QCDX's paths (always the classic tree) to this project's: an

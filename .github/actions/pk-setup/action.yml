@@ -269,19 +269,28 @@ runs:
     # Conan cache
     # -------------------------------------------------------------------------
 
-    # The profiles are under profiles/, or wherever .pk/tree.conf puts them.
-    - name: Find the Conan profiles
+    # The profiles are under profiles/ and Conan's files at the root, or wherever
+    # .pk/tree.conf puts them (conan is conan/deps.json there).
+    - name: Find Conan's files
       if: inputs.kit-only != 'true'
       id: tree
       shell: bash
       run: |
-        profiles=profiles
-        if [ -f .pk/tree.conf ]; then
-          value="$(awk -F= 'tolower($1) ~ /^[ \t]*(pk_tree_)?profiles[ \t]*$/ { v = $2 }
-            END { gsub(/["\r]/, "", v); gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' .pk/tree.conf)"
-          [ -n "$value" ] && profiles="$value"
-        fi
-        echo "profiles=$profiles" >> "$GITHUB_OUTPUT"
+        place() {
+          value=
+          if [ -f .pk/tree.conf ]; then
+            value="$(awk -F= -v part="$1" 'tolower($1) ~ "^[ \t]*(pk_tree_)?" part "[ \t]*$" { v = $2 }
+              END { sub(/#.*/, "", v); gsub(/["\r]/, "", v); gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' .pk/tree.conf)"
+          fi
+          echo "${value:-$2}"
+        }
+        echo "profiles=$(place profiles profiles)" >> "$GITHUB_OUTPUT"
+        for each in recipe:conanfile.py deps:deps.json lock:conan.lock; do
+          file="${each#*:}"
+          path="$(place "${each%%:*}" "$file")"
+          case "/$path" in */"$file") ;; *) path="$path/$file" ;; esac
+          echo "${each%%:*}=${path#./}" >> "$GITHUB_OUTPUT"
+        done
 
     # Windows keys start over at 'conan-w2': caches before it have packages
     # built by the wrong MSYS2 gcc (see "Point Conan at this MSYS2").
@@ -292,7 +301,9 @@ runs:
       env:
         PREFIX: ${{ runner.os == 'Windows' && 'conan-w2' || 'conan' }}
         TARGET: ${{ inputs.target }}
-        HASH: ${{ hashFiles('conanfile.py', 'deps.json', 'conan.lock', format('{0}/**', steps.tree.outputs.profiles)) }}
+        HASH: >-
+          ${{ hashFiles(steps.tree.outputs.recipe, steps.tree.outputs.deps, steps.tree.outputs.lock,
+          format('{0}/**', steps.tree.outputs.profiles)) }}
       run: |
         echo "key=$PREFIX-$TARGET-$HASH" >> "$GITHUB_OUTPUT"
         echo "prefix=$PREFIX-$TARGET-" >> "$GITHUB_OUTPUT"

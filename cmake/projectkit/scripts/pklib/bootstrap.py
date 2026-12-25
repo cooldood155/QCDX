@@ -12,23 +12,27 @@ from __future__ import annotations
 import os
 import re
 from sys import stdin
-from typing import Iterator, List, Optional, Set
+from typing import Dict, Iterator, List, Optional, Set
 
 from . import tree as pktree
 from .problems import Problem, fix_hint
 from .problems import report as report_problem
-from .names import kit_uses, name_forms, name_pattern, problem, template_folder
+from .names import CODE_EXTS, Names, Renamer, kit_uses, namespace_problem, problem, template_folder
 from .common import (KIT_DIR, C, capture, confirm, detect_project, entry, has_file, out, repo_root, run,
                      setup_output)
 
 USAGE = """\
 usage: {self} <new-name> [flag...]
+       {self} --namespace=NAMESPACE [flag...]
 
 Renames every directory, file name and file content occurrence of the current
 project name. The kit ({kit}) is excluded.
 
 flags:
   --from=NAME          current name, default: the name in project()
+  --namespace=NAME     the C++ namespace of its code, a::b too; default: the
+                       new name (my_lib for my-lib), in the place of the old
+                       name's. Alone it renames only the namespace
   --description=TEXT   replace DESCRIPTION in CMakeLists.txt and the recipe
   --url=URL            replace url in the recipe
   --version=X.Y.Z      replace VERSION in CMakeLists.txt
@@ -39,9 +43,10 @@ flags:
                        word; review every change with 'git diff' afterwards
   --help, -h           this message
 
-A name must match [a-z][a-z0-9_]+ (2-101 characters) and not be a reserved
-C++, CMake/CTest or Windows name; the sample sources use it as a C++ namespace,
-so hyphens don't work.
+A name is 2-101 letters, digits and _ - . + (a letter or a digit first) and not
+a name CMake, CTest or Windows keep for themselves. Each place gets the form it
+can have: for my-lib that is my-lib in folders, files, #include, CMake targets
+and strings, my_lib in C++ code and MY_LIB in macros and CMake options.
 
 Only whole parts of identifiers are renamed: for a project called 'name',
 'name_app' and 'NAME_BUILD_TESTS' change, 'names' and 'skip_name' do not."""
@@ -67,22 +72,38 @@ def is_kit(folder: str) -> bool:
     return os.path.isfile(os.path.join(folder, "ProjectKit.cmake"))
 
 
-def rename_text(pattern: "re.Pattern[bytes]", mapping: dict, data: bytes) -> bytes:
-    return pattern.sub(lambda m: m.group(1) + mapping[m.group(2)], data)
+def current_namespace(paths: List[str], default: str) -> str:
+    """The namespace the project's code is in: the name's own one, that one in
+    others (acme::name), or what its files open most."""
+    counts: Dict[str, int] = {}
+    for path in paths:
+        if path.lower().endswith(CODE_EXTS):
+            text = (read_text_bytes(path) or b"").decode("latin-1")
+            for found in re.finditer(r"^[ \t]*(?:inline[ \t]+)?namespace[ \t]+([A-Za-z_]\w*(?:::\w+)*)[ \t]*\{", text,
+                                     re.MULTILINE):
+                counts[found.group(1)] = counts.get(found.group(1), 0) + 1
+    whole = {found.group() for name in counts
+             for found in [re.match(rf"(?:\w+::)*{re.escape(default)}(?![\w])", name)] if found}
+    if default in whole or not counts:
+        return default
+    return min(whole, key=len) if whole else max(sorted(counts), key=lambda name: counts[name])
 
 
-def matching_lines(pattern: "re.Pattern[bytes]", top: str, skip: Set[str], suffixes: tuple = (),
-                   skip_paths: Set[str] = frozenset()) -> List[str]:
-    found = []
-    for path in text_files(top, skip, suffixes, skip_paths):
-        data = read_text_bytes(path)
-        if data is None or not pattern.search(data):
-            continue
-        for number, line in enumerate(data.splitlines(), 1):
-            if pattern.search(line):
-                text = line.decode("utf-8", "replace").strip()
-                found.append(f"{shown_path(path)}:{number}: {text[:100]}")
-    return found
+def app_namespace(text: str, project: Names) -> str:
+    """The app of the project's name has its generated app_paths() in the
+    project's namespace: pk_create_app() says so where that is another one than
+    the name gives."""
+    def change(found: "re.Match[str]") -> str:
+        call, gap, rest = found.group("call"), found.group("gap") or " ", found.group("rest")
+        given = re.search(r"\s+NAMESPACE\s+([^\s()]+)", rest)
+        if given and given.group(1) != project.namespace:
+            return found.group()
+        rest = rest.replace(given.group(), "", 1) if given else rest
+        return call + (f"{gap}NAMESPACE {project.namespace}" if project.namespace != Names(project.name).namespace
+                       else "") + rest
+
+    return re.sub(rf"(?P<call>\bpk_create_app\((?P<gap>\s*)NAME\s+{re.escape(project.name)}(?=[\s)]))(?P<rest>[^()]*)",
+                  change, text)
 
 
 def die(message: str) -> None:
@@ -108,13 +129,13 @@ def relative(path: str) -> str:
     return os.path.normpath(path).replace(os.sep, "/")
 
 
-def text_files(top: str, skip: Set[str], suffixes: tuple = (), skip_paths: Set[str] = frozenset()) -> Iterator[str]:
+def text_files(top: str, skip: Set[str], skip_paths: Set[str] = frozenset()) -> Iterator[str]:
     for directory, dirs, files in os.walk(top):
         dirs[:] = sorted(d for d in dirs if d not in skip and relative(os.path.join(directory, d)) not in skip_paths
                          and not is_kit(os.path.join(directory, d)))
         for name in sorted(files):
             path = os.path.join(directory, name)
-            if (suffixes and not name.endswith(suffixes)) or os.path.islink(path) or relative(path) in skip_paths:
+            if os.path.islink(path) or relative(path) in skip_paths:
                 continue
             yield path
 
@@ -129,9 +150,9 @@ def read_text_bytes(path: str) -> Optional[bytes]:
 
 
 def files_containing(top: str, skip: Set[str], needles: List[bytes], ignore_case: bool = False,
-                     suffixes: tuple = (), skip_paths: Set[str] = frozenset()) -> List[str]:
+                     skip_paths: Set[str] = frozenset()) -> List[str]:
     found = []
-    for path in text_files(top, skip, suffixes, skip_paths):
+    for path in text_files(top, skip, skip_paths):
         data = read_text_bytes(path)
         if data is None:
             continue
@@ -142,7 +163,7 @@ def files_containing(top: str, skip: Set[str], needles: List[bytes], ignore_case
 
 
 def in_project_call(text: str, pattern: str, replacement: str) -> str:
-    match = re.search(r"^[ \t]*project[ \t]*\(", text, re.MULTILINE)
+    match = re.search(r"^[ \t]*project[ \t]*\(", text, re.MULTILINE | re.IGNORECASE)
     if not match:
         return text
     index, depth, quoted = match.end(), 1, False
@@ -186,12 +207,14 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     kept |= {layout.rel("scripts", name) for name in pktree.SCRIPT_NAMES}
     self_name = "./" + layout.rel("scripts", "bootstrap.py")
 
-    new_name = old_name = description = url = version = ""
+    new_name = old_name = description = url = version = namespace = ""
     dry_run = assume_yes = force = allow_ambiguous = False
     for arg in argv:
         key, sep, value = arg.partition("=")
         if sep and key == "--from":
             old_name = value
+        elif sep and key == "--namespace":
+            namespace = value
         elif sep and key == "--description":
             description = value
         elif sep and key == "--url":
@@ -216,28 +239,32 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         else:
             return usage_error("PK106", f"rename: one new name at a time ({new_name}, {arg})")
 
-    if not new_name:
+    if not new_name and not namespace:
         return usage_error("PK106", "rename: what is the new name?")
-    if problem(new_name):
+    if new_name and problem(new_name):
         die(problem(new_name))
+    if namespace and namespace_problem(namespace):
+        die(f"--namespace: {namespace_problem(namespace)}")
 
     old_name = old_name or detect_project(root)
     if not old_name:
         die("cannot determine the current name: pass --from=NAME")
-    if old_name == new_name:
+    if old_name == new_name and not namespace:
         die(f"the project is already called '{new_name}'")
-
-    old_upper, old_title, _ = name_forms(old_name)
-    new_upper, new_title, _ = name_forms(new_name)
-    pattern = name_pattern(old_name)
-    mapping = {old.encode(): new.encode() for old, new in zip(name_forms(old_name), name_forms(new_name))}
+    new_name = new_name or old_name
 
     os.chdir(root)
+    old, new = Names(old_name), Names(new_name)
+    if namespace:
+        old = Names(old_name, current_namespace(list(text_files(".", GENERATED, kept)), old.namespace))
+        new = Names(new_name, namespace)
+    renamer = Renamer(old, new)
+
     # A project on a shared kit has none in its tree: the kit it runs is this one.
     kit = KIT_DIR if pktree.shared_kit(root) else os.path.join(*kit_path.split("/"))
     template = template_folder(os.environ.get("PK_QCDX_KIT", ""))
 
-    uses = kit_uses(old_name, kit, template)
+    uses = kit_uses(old_name, kit, template) if old_name != new_name else []
     # Trying to rename a project using the same name as a kit word:
     if uses and not allow_ambiguous:
         report_problem(Problem(
@@ -247,7 +274,7 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
                                        fix_hint("rename it by hand")], [f"  {line}" for line in uses[:5]]))
         return 1
     # Naming project a kit word:
-    to_kit_word = bool(kit_uses(new_name, kit, template))
+    to_kit_word = old_name != new_name and bool(kit_uses(new_name, kit, template))
     if to_kit_word:
         out(f"{C.yellow}warning{C.reset}  the kit uses '{new_name}' internally as its own word.\n"
             f"Renaming to '{new_name}' works, but renaming away from it later will be refused, because the\n"
@@ -271,22 +298,27 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         for directory, dirs, files in os.walk("."):
             dirs[:] = sorted(d for d in dirs if d not in GENERATED and not is_kit(os.path.join(directory, d))
                              and relative(os.path.join(directory, d)) not in kept)
-            found.extend(os.path.join(directory, n) for n in dirs + sorted(files) if pattern.search(n.encode()))
+            found.extend(os.path.join(directory, n) for n in dirs + sorted(files) if renamer.path(n) != n)
         return sorted(found, key=lambda p: p.count(os.sep), reverse=True)
 
     def files_to_edit() -> List[str]:
         found = []
         for path in text_files(".", GENERATED, skip_paths=kept):
             data = read_text_bytes(path)
-            if data is not None and pattern.search(data):
+            if data is not None and renamer.text(path, data) != data:
                 found.append(path)
         return found
 
     renames = paths_to_rename()
     edits = files_to_edit()
 
-    note(f"project name: {old_name} -> {new_name}")
-    note(f"identifiers:  {old_upper} -> {new_upper}, {old_title} -> {new_title}")
+    if old_name != new_name:
+        note(f"project name: {old_name} -> {new_name}")
+        note(f"identifiers:  {old.upper} -> {new.upper}, {old.title} -> {new.title}")
+    if old.namespace != old_name or new.namespace != new_name:
+        note(f"namespace:    {old.namespace} -> {new.namespace}" + (
+            f" ('{new.word}' is a word of C++, C or a system's headers)"
+            if new.namespace == f"{new.word}_" and not namespace else ""))
     out(f"\n{C.bold}paths to rename ({len(renames)}){C.reset}")
     for path in renames:
         out(f"  {shown_path(path)}")
@@ -310,38 +342,48 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         if not os.path.lexists(path):
             continue
         directory, base = os.path.split(path)
-        new_base = rename_text(pattern, mapping, base.encode()).decode()
+        new_base = renamer.path(base)
         if new_base == base:
             continue
-        target = os.path.join(directory, new_base)
-        if in_git and capture(["git", "ls-files", "--error-unmatch", path])[0] == 0:
-            if run(["git", "mv", path, target]) != 0:
-                die(f"git mv failed: {shown_path(path)}")
-        else:
-            try:
-                os.rename(path, target)
-            except OSError:
-                die(f"mv failed: {shown_path(path)}")
+        # Two steps where only the case changes: Windows and macOS say the new one is there
+        steps = [os.path.join(directory, new_base)]
+        if new_base.lower() == base.lower():
+            steps.insert(0, os.path.join(directory, f"{new_base}.pk-rename"))
+        for target in steps:
+            if in_git and capture(["git", "ls-files", "--error-unmatch", path])[0] == 0:
+                if run(["git", "mv", path, target]) != 0:
+                    die(f"git mv failed: {shown_path(path)}")
+            else:
+                try:
+                    os.rename(path, target)
+                except OSError:
+                    die(f"mv failed: {shown_path(path)}")
+            path = target
 
     for path in files_to_edit():
         data = read_text_bytes(path)
         if data is None:
             continue
-        updated = rename_text(pattern, mapping, data)
+        updated = renamer.text(path, data)
         if updated != data:
             with open(path, "wb") as file:
                 file.write(updated)
 
+    for path in text_files(".", GENERATED, kept):
+        if os.path.basename(path) == "CMakeLists.txt":
+            edit(path, lambda t: app_namespace(t, new))
+
+    recipe = os.path.join(*layout.rel("recipe").split("/"))
     if description:
         edit("CMakeLists.txt", lambda t: in_project_call(
             t, r'(DESCRIPTION\s*)"[^"]*"', f'"{description}"'))
-        if os.path.isfile("conanfile.py"):
-            edit("conanfile.py", lambda t: re.sub(
+        if os.path.isfile(recipe):
+            edit(recipe, lambda t: re.sub(
                 r'^([ \t]*description[ \t]*=[ \t]*)".*"', lambda m: f'{m.group(1)}"{description}"',
                 t, flags=re.MULTILINE))
 
-    if url and os.path.isfile("conanfile.py"):
-        edit("conanfile.py", lambda t: re.sub(
+    if url and os.path.isfile(recipe):
+        edit(recipe, lambda t: re.sub(
             r'^([ \t]*url[ \t]*=[ \t]*)".*"', lambda m: f'{m.group(1)}"{url}"', t, flags=re.MULTILINE))
 
     if version:
@@ -351,11 +393,15 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
             t, r"(VERSION\s*)[0-9]+\.[0-9]+\.[0-9]+", version))
 
     out()
-    if any(pattern.search(form.encode()) for form in name_forms(new_name)):
+    if old_name == new_name:
+        out(f"{C.green}renamed{C.reset} the namespace {old.namespace} to {new.namespace}")
+        return 0
+    if any(renamer.pattern.search(form) for form in vars(new).values()):
         out(f"{C.green}renamed{C.reset} ('{new_name}' contains '{old_name}', leftovers not checked)")
         out(NEXT.format(scripts=layout.rel("scripts")))
         return 0
-    left = matching_lines(pattern, ".", {".git", "build"}, skip_paths=kept)
+    left = [f"{shown_path(path)}:{number}: {line[:100]}" for path in text_files(".", {".git", "build"}, kept)
+            for number, line in renamer.left(path, read_text_bytes(path) or b"")]
     inside = files_containing(".", {".git", "build"}, [old_name.lower().encode()], ignore_case=True, skip_paths=kept)
     if left:
         out(f"{C.yellow}warning{C.reset}  still naming '{old_name}', a bug in the rename:")

@@ -20,6 +20,11 @@ function(pk_create_tool)
       "'pk_create_tool' (func): Expects a single-valued NAME argument to "
       "represent the executable target.")
   endif()
+  if(ARG_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR
+      "pk_create_tool (func): unrecognized arguments for '${ARG_NAME}': "
+      "${ARG_UNPARSED_ARGUMENTS}")
+  endif()
 
   if(NOT ARG_NAME_SEPARATORS)
     set(ARG_NAME_SEPARATORS "_" "-")
@@ -32,7 +37,21 @@ function(pk_create_tool)
   endforeach()
 
   string(JOIN "|" separator_regex ${escaped_separators})
-  string(REGEX REPLACE "${separator_regex}" ";" name_pieces "${ARG_NAME}")
+  # The project's own name is one piece, whatever is in it: my_lib_codegen is
+  # my_lib::codegen
+  set(name_pieces "")
+  set(rest "${ARG_NAME}")
+  string(LENGTH "${PROJECT_NAME}" length)
+  string(SUBSTRING "${ARG_NAME}" 0 ${length} start)
+  if(start STREQUAL PROJECT_NAME)
+    string(SUBSTRING "${ARG_NAME}" ${length} -1 after)
+    if(after MATCHES "^(${separator_regex})(.+)$")
+      set(name_pieces "${PROJECT_NAME}")
+      set(rest "${CMAKE_MATCH_2}")
+    endif()
+  endif()
+  string(REGEX REPLACE "${separator_regex}" ";" rest "${rest}")
+  list(APPEND name_pieces ${rest})
 
   if(NOT ARG_SOURCE_DIR AND NOT ARG_SOURCES)
     message(FATAL_ERROR
@@ -41,7 +60,7 @@ function(pk_create_tool)
   endif()
 
   pk_resolve_files(ARG_SOURCES "'${ARG_NAME}' SOURCES"
-    "\\.(c|cc|cpp|cxx|h|hh|hpp|hxx)$" ${ARG_SOURCES})
+    "${PK_SOURCE_REGEX}|${PK_HEADER_REGEX}" ${ARG_SOURCES})
 
   set(source_files ${ARG_SOURCES})
 

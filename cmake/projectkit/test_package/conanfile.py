@@ -19,7 +19,10 @@ class ProjectKitTestPackage(ConanFile):
   def generate(self):
     tc = CMakeToolchain(self)
     tc.user_presets_path = False
-    tc.cache_variables["PK_TESTED_PACKAGE"] = self.tested_reference_str.split("/")[0]
+    # Conan's name is in lower case, CMake's package is called what the recipe says
+    name = self.tested_reference_str.split("/")[0]
+    package = self.dependencies[name].cpp_info.get_property("cmake_file_name") or name
+    tc.cache_variables["PK_TESTED_PACKAGE"] = package
 
     source = os.environ.get("PK_TEST_SOURCE", "")
     if source:

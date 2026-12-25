@@ -1,0 +1,382 @@
+name: pk-setup
+description: >-
+  Toolchain, Conan, the Conan cache and optionally ccache for a verify/release
+  target. Used by workflows to only have to set up a target once. A project on
+  a shared kit ('pk kit', .pk/kit.conf) gets that kit installed too.
+
+inputs:
+  target:
+    description: >-
+      A target name from cmake/projectkit/scripts/pklib/targets.py. Not needed
+      with kit-only.
+    default: ''
+  kit-only:
+    description: >-
+      'true' only sets up Python and the project's shared kit (when it has
+      one): for jobs that run the kit's scripts but build nothing.
+    default: 'false'
+  msystem:
+    description: MSYS2 environment (UCRT64, CLANG64, CLANGARM64), Windows only.
+    default: ''
+  cache:
+    description: >-
+      'save' restores the Conan cache and saves it when the job succeeds,
+      'restore' doesn't save, 'manual' only restores and leaves saving to
+      caller (with the outputs conan-key and conan-hit).
+    default: save
+  compiler-cache:
+    description: >-
+      'true' installs ccache (kit uses when found) and restores its cache.
+      Saving is up to the caller.
+    default: 'false'
+  conan-version:
+    description: Conan version pip installs.
+    default: '2.33.0'
+  llvm-mingw-tag:
+    description: llvm-mingw release tag (cross-aarch64-mingw-llvm-w64 only).
+    default: '20260616'
+  llvm-mingw-asset:
+    description: Asset of that release to download (Linux x86_64 UCRT build).
+    default: llvm-mingw-20260616-ucrt-ubuntu-22.04-x86_64.tar.xz
+  llvm-mingw-sha256:
+    description: SHA-256 of that asset, checked before it is unpacked.
+    default: 534b92e067b22a6b4441f48ae9240a3341b17825d04d577eab0cf85c44b4deda
+  emsdk-version:
+    description: Emscripten SDK version emsdk installs (cross-wasm32-emscripten only).
+    default: '7.0.5'
+
+outputs:
+  conan-key:
+    description: Conan cache key for this target and its dependency files.
+    value: ${{ steps.conan-key.outputs.key }}
+  conan-hit:
+    description: "'true' when Conan cache was restored from conan-key."
+    value: ${{ steps.conan-save.outputs.cache-hit || steps.conan-restore.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    # -------------------------------------------------------------------------
+    #  kit-only: Python and the shared kit, nothing else
+    # -------------------------------------------------------------------------
+
+    - if: inputs.kit-only == 'true'
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      with:
+        python-version: '3.12'
+
+    # A project on a shared kit (.pk/kit.conf) has no kit in its tree. The kit
+    # is named by its version (a QCDX release, installed from PyPI) or is a
+    # saved kit, which only exists where it was saved.
+    - name: Find the shared kit
+      id: kit
+      shell: bash
+      run: |
+        [ -f .pk/kit.conf ] || exit 0
+        ref="$(sed -n 's/^[[:space:]]*kit[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' .pk/kit.conf | tail -1)"
+        if ! printf '%s' "$ref" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'; then
+          echo "::error::.pk/kit.conf names the saved kit '$ref', which CI cannot install: run 'pk kit pull --changes' where it is saved, and commit"
+          exit 1
+        fi
+        echo "version=$ref" >> "$GITHUB_OUTPUT"
+
+    # Windows Defender scans every file written and takes sooooo long,
+    # off on this throwaway runner
+    - name: Stop Windows Defender scanning
+      if: inputs.kit-only != 'true' && (runner.os == 'Windows')
+      continue-on-error: true
+      shell: pwsh
+      run: |
+        Set-MpPreference -DisableRealtimeMonitoring $true
+        Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+
+    # Only when less than 20 GB (takes ~2 minutes)
+    - name: Free disk space
+      if: inputs.kit-only != 'true' && (runner.os == 'Linux')
+      shell: bash
+      run: |
+        free_gb=$(df --output=avail -BG / | tail -1 | tr -dc '0-9')
+        echo "free: ${free_gb}G"
+        if [ "$free_gb" -lt 20 ]; then
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          df -h /
+        fi
+
+    # -------------------------------------------------------------------------
+    #  Linux and macOS
+    # -------------------------------------------------------------------------
+
+    - if: inputs.kit-only != 'true' && (runner.os != 'Windows')
+      uses: lukka/get-cmake@fffaaafeea488556c2c12dad60690008bc1caacb # v4.4.2
+
+    - if: inputs.kit-only != 'true' && (runner.os != 'Windows')
+      uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      with:
+        python-version: '3.12'
+
+    - name: Install Conan
+      if: inputs.kit-only != 'true' && (runner.os != 'Windows')
+      shell: bash
+      run: python -m pip install --disable-pip-version-check "conan==${{ inputs.conan-version }}"
+
+    # Linux builds with GCC 14 (Ubuntu 24.04's default is 13, which the cross
+    # targets keep testing). apt should only run when something is missing. Its
+    # update fails when one of the runner's extra sources does (Microsoft's), and
+    # Ubuntu's own are all it takes here.
+    - name: Install Linux packages
+      if: inputs.kit-only != 'true' && (runner.os == 'Linux')
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        CCACHE: ${{ inputs.compiler-cache }}
+      run: |
+        packages=()
+        command -v g++-14 >/dev/null || packages+=(g++-14)
+        if [ "$CCACHE" = true ]; then
+          command -v ccache >/dev/null || packages+=(ccache)
+        fi
+        case "$TARGET" in
+          cross-x86_64-mingw-w64)  packages+=(g++-mingw-w64-x86-64) ;;
+          cross-aarch64-linux-gnu) command -v aarch64-linux-gnu-gcc >/dev/null || packages+=(g++-aarch64-linux-gnu) ;;
+          cross-x86_64-linux-gnu)  command -v x86_64-linux-gnu-gcc  >/dev/null || packages+=(g++-x86-64-linux-gnu) ;;
+        esac
+        if [ ${#packages[@]} -gt 0 ]; then
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq --no-install-recommends "${packages[@]}"
+        fi
+        if [ "$TARGET" = cross-x86_64-mingw-w64 ]; then
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+        fi
+        echo "CC=gcc-14" >> "$GITHUB_ENV"
+        echo "CXX=g++-14" >> "$GITHUB_ENV"
+
+    # No auto update: it can take longer than everything else in this action.
+    # Not on an Intel Mac: Homebrew has no packages for those any more and would
+    # build ccache, CMake and the rest from source.
+    - name: Install ccache
+      if: inputs.kit-only != 'true' && (runner.os == 'macOS' && runner.arch == 'ARM64' && inputs.compiler-cache == 'true')
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      run: command -v ccache >/dev/null || brew install ccache
+
+    - name: Install llvm-mingw
+      if: inputs.kit-only != 'true' && (inputs.target == 'cross-aarch64-mingw-llvm-w64')
+      shell: bash
+      env:
+        TAG: ${{ inputs.llvm-mingw-tag }}
+        ASSET: ${{ inputs.llvm-mingw-asset }}
+        SHA256: ${{ inputs.llvm-mingw-sha256 }}
+      run: |
+        archive="$RUNNER_TEMP/$ASSET"
+        curl -fsSL -o "$archive" "https://github.com/mstorsjo/llvm-mingw/releases/download/${TAG}/${ASSET}"
+        echo "${SHA256}  ${archive}" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/llvm-mingw"
+        tar -xJf "$archive" -C "$RUNNER_TEMP/llvm-mingw" --strip-components=1
+        rm -f "$archive"
+        echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
+
+    - name: Install the Emscripten SDK
+      if: inputs.kit-only != 'true' && (inputs.target == 'cross-wasm32-emscripten')
+      shell: bash
+      env:
+        VERSION: ${{ inputs.emsdk-version }}
+      run: |
+        git clone --quiet --depth 1 --branch "$VERSION" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+        "$RUNNER_TEMP/emsdk/emsdk" install "$VERSION"
+        "$RUNNER_TEMP/emsdk/emsdk" activate "$VERSION"
+        echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+        echo "$RUNNER_TEMP/emsdk/upstream/emscripten" >> "$GITHUB_PATH"
+
+    # GitHub's runners carry an NDK: ANDROID_NDK_LATEST_HOME.
+    - name: Find the Android NDK
+      if: inputs.kit-only != 'true' && (inputs.target == 'cross-aarch64-linux-android')
+      shell: bash
+      run: |
+        if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:?no Android NDK on this runner}" >> "$GITHUB_ENV"
+        fi
+
+    - name: Point Conan at the runner temp directory
+      if: inputs.kit-only != 'true' && (runner.os != 'Windows')
+      shell: bash
+      run: echo "CONAN_HOME=$RUNNER_TEMP/conan2" >> "$GITHUB_ENV"
+
+    # -------------------------------------------------------------------------
+    # Windows (MSYS2)
+    # -------------------------------------------------------------------------
+
+    - if: inputs.kit-only != 'true' && (runner.os == 'Windows')
+      uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
+      with:
+        msystem: ${{ inputs.msystem }}
+        update: true
+        # base-devel: make, diffutils, autotools, etc. for Conan's autotools
+        # recipes (NO gcc, the compiler comes from pacboy's toolchain).
+        # python-yaml, python-markupsafe: Conan needs them and pip has no
+        # MinGW wheels
+        install: git base-devel
+        pacboy: >-
+          toolchain:p
+          cmake:p
+          ninja:p
+          python-pip:p
+          python-yaml:p
+          python-markupsafe:p
+          pkgconf:p
+          ${{ inputs.compiler-cache == 'true' && 'ccache:p' || '' }}
+
+    # Visual Studio is installed on the runner used, Conan prefers
+    # MSVC on Windows, CC/CXX override it.
+    - name: Select the MSYS2 compiler
+      if: inputs.kit-only != 'true' && (runner.os == 'Windows')
+      shell: pwsh
+      env:
+        MSYSTEM_NAME: ${{ inputs.msystem }}
+      run: |
+        if ($env:MSYSTEM_NAME -like 'CLANG*') { $cc = 'clang'; $cxx = 'clang++' } else { $cc = 'gcc'; $cxx = 'g++' }
+        "CC=$cc" >> $env:GITHUB_ENV
+        "CXX=$cxx" >> $env:GITHUB_ENV
+        "CONAN_HOME=$env:RUNNER_TEMP\conan2" >> $env:GITHUB_ENV
+
+    - name: Install Conan
+      if: inputs.kit-only != 'true' && (runner.os == 'Windows')
+      shell: msys2 {0}
+      run: python -m pip install --disable-pip-version-check --break-system-packages "conan==${{ inputs.conan-version }}"
+
+    - name: Install the shared kit
+      if: steps.kit.outputs.version && (inputs.kit-only == 'true' || runner.os != 'Windows')
+      shell: bash
+      env:
+        KIT: ${{ steps.kit.outputs.version }}
+      run: |
+        python -m pip install --disable-pip-version-check "qcdx==$KIT"
+        python -m qcdx kit install "$KIT"
+
+    - name: Install the shared kit
+      if: steps.kit.outputs.version && inputs.kit-only != 'true' && runner.os == 'Windows'
+      shell: msys2 {0}
+      env:
+        KIT: ${{ steps.kit.outputs.version }}
+      run: |
+        python -m pip install --disable-pip-version-check --break-system-packages "qcdx==$KIT"
+        python -m qcdx kit install "$KIT"
+
+    # -------------------------------------------------------------------------
+    # Conan cache
+    # -------------------------------------------------------------------------
+
+    # The profiles are under profiles/ and Conan's files at the root, or wherever
+    # .pk/tree.conf puts them (conan is conan/deps.json there).
+    - name: Find Conan's files
+      if: inputs.kit-only != 'true'
+      id: tree
+      shell: bash
+      run: |
+        place() {
+          value=
+          if [ -f .pk/tree.conf ]; then
+            value="$(awk -F= -v part="$1" 'tolower($1) ~ "^[ \t]*(pk_tree_)?" part "[ \t]*$" { v = $2 }
+              END { sub(/#.*/, "", v); gsub(/["\r]/, "", v); gsub(/^[ \t]+|[ \t]+$/, "", v); print v }' .pk/tree.conf)"
+          fi
+          echo "${value:-$2}"
+        }
+        echo "profiles=$(place profiles profiles)" >> "$GITHUB_OUTPUT"
+        for each in recipe:conanfile.py deps:deps.json lock:conan.lock; do
+          file="${each#*:}"
+          path="$(place "${each%%:*}" "$file")"
+          case "/$path" in */"$file") ;; *) path="$path/$file" ;; esac
+          echo "${each%%:*}=${path#./}" >> "$GITHUB_OUTPUT"
+        done
+
+    # Windows keys start over at 'conan-w2': caches before it have packages
+    # built by the wrong MSYS2 gcc (see "Point Conan at this MSYS2").
+    - name: Conan cache key
+      if: inputs.kit-only != 'true'
+      id: conan-key
+      shell: bash
+      env:
+        PREFIX: ${{ runner.os == 'Windows' && 'conan-w2' || 'conan' }}
+        TARGET: ${{ inputs.target }}
+        HASH: >-
+          ${{ hashFiles(steps.tree.outputs.recipe, steps.tree.outputs.deps, steps.tree.outputs.lock,
+          format('{0}/**', steps.tree.outputs.profiles)) }}
+      run: |
+        echo "key=$PREFIX-$TARGET-$HASH" >> "$GITHUB_OUTPUT"
+        echo "prefix=$PREFIX-$TARGET-" >> "$GITHUB_OUTPUT"
+
+    # The key is shared with verify.yml, and caches saved on main can be read
+    # from every branch and tag: release runs will reuse verify's packages,
+    # NEVER storing a wasteful second copy.
+    #
+    # The first restore key also matches '<key>-partial-...', the packages a
+    # verify run managed to build before it failed or ran out of time; the next
+    # run only builds what's missing.
+    - if: inputs.kit-only != 'true' && (inputs.cache == 'save')
+      id: conan-save
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/conan2/p
+        key: ${{ steps.conan-key.outputs.key }}
+        restore-keys: |
+          ${{ steps.conan-key.outputs.key }}
+          ${{ steps.conan-key.outputs.prefix }}
+
+    - if: inputs.kit-only != 'true' && (inputs.cache == 'restore' || inputs.cache == 'manual')
+      id: conan-restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/conan2/p
+        key: ${{ steps.conan-key.outputs.key }}
+        restore-keys: |
+          ${{ steps.conan-key.outputs.key }}
+          ${{ steps.conan-key.outputs.prefix }}
+
+    # -------------------------------------------------------------------------
+    # Compiler cache
+    # -------------------------------------------------------------------------
+
+    - name: Point ccache at the runner temp directory
+      if: inputs.kit-only != 'true' && (inputs.compiler-cache == 'true')
+      shell: bash
+      env:
+        DIR_VALUE: ${{ runner.temp }}/ccache
+      run: |
+        mkdir -p "$DIR_VALUE"
+        echo "CCACHE_DIR=$DIR_VALUE" >> "$GITHUB_ENV"
+        echo "CCACHE_MAXSIZE=500M" >> "$GITHUB_ENV"
+
+    - if: inputs.kit-only != 'true' && (inputs.compiler-cache == 'true')
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ccache
+        key: ccache-${{ inputs.target }}-${{ github.run_id }}
+        restore-keys: ccache-${{ inputs.target }}-
+
+    - name: Detect the default Conan profile
+      if: inputs.kit-only != 'true' && (runner.os != 'Windows')
+      shell: bash
+      run: conan profile detect --force
+
+    - name: Detect the default Conan profile
+      if: inputs.kit-only != 'true' && (runner.os == 'Windows')
+      shell: msys2 {0}
+      run: conan profile detect --force
+
+    # Autotools recipes (libjpeg, xz_utils, etc.) run in THIS MSYS2's bash (with
+    # base-devel) and this environment's compiler. Otherwise Conan installs its
+    # own MSYS2, whose gcc builds for msys-2.0.dll (undefined reference to
+    # '__getreent').
+    - name: Point Conan at this MSYS2
+      if: inputs.kit-only != 'true' && (runner.os == 'Windows')
+      shell: msys2 {0}
+      run: |
+        printf '%s\n' \
+          'tools.microsoft.bash:subsystem=msys2' \
+          "tools.microsoft.bash:path=$(cygpath -m /usr/bin/bash.exe)" \
+          "tools.build:compiler_executables={\"c\": \"$(cygpath -m "$(command -v "$CC")")\", \"cpp\": \"$(cygpath -m "$(command -v "$CXX")")\"}" \
+          >> "$(conan config home)/global.conf"
+        cat "$(conan config home)/global.conf"

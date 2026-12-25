@@ -102,8 +102,10 @@ with `+`, so the script never hides what it did.
 3. The name as given, which lets Conan resolve a profile from its own folder.
 
 With nothing given, the script uses `profiles/native` if the project has one,
-and otherwise Conan's `default` profile. So a fresh clone works before you have
+and otherwise Conan's `default` profile. A fresh clone works before you have
 written any profiles, and an established project picks up its own automatically.
+When Conan has no `default` profile yet, it is made as `conan profile detect`
+does.
 
 Cross packaging:
 
@@ -224,18 +226,40 @@ Starting over after a recipe change that Conan will not notice on its own:
 The script reads the recipe, so the recipe has to be right.
 
 `set_version` parsing `project(... VERSION ...)` from `CMakeLists.txt` keeps
-one version number in the project. `reference` will show whatever that parse
-produced, which makes it a quick check that the parse still works after you
-edit the top-level file.
+one version number in the project (`pk bump` raises it). `reference` will show
+whatever that parse produced, which makes it a quick check that the parse still
+works after you edit the top-level file.
 
-`package_info` must describe what the build actually installed. Hardcoding a
-single library name only holds while the library type is locked:
+The recipe's name is the project's in lower case, which is all Conan takes
+(`Notepad++` is `notepad++`); its CMake package and target keep the project's own
+spelling.
+
+`package_type` says what the package is, and what `package_info` has to say
+follows from it. `pk new --kind=...` writes the one that fits:
+
+| Project | `package_type` | `package_info` |
+| :-- | :-- | :-- |
+| a library | `library`, with the options `shared` and `fPIC` | its CMake names, `libs`, and the `..._STATIC_DEFINE` of a static build |
+| a library of headers | `header-library` | its CMake names, no `libdirs` and `bindirs`; `package_id()` clears the settings, one package is for every compiler |
+| an application | `application` | no `includedirs` and `libdirs`; the test package only installs it |
+
+`pk add lib` adds the new library's name to `libs`.
+
+The recipe can be in a folder of its own (`pk tree apply --place=recipe=conan`,
+see [`TREE.md`](TREE.md)), and so can `deps.json` and `conan.lock`. Conan is told
+where by every command here. By hand it is `conan create conan
+--lockfile=conan/conan.lock`.
+
+`package_info` must describe what the build actually installed. A library is
+called after its name, static or shared; only a build of both at once (the
+library type `STATIC+SHARED`, or `LOCKED_STATIC_SHARED` in
+`pk_create_library()`) calls them `etesca-static` and `etesca-shared`:
 
 ```python
 def package_info(self):
     self.cpp_info.set_property("cmake_file_name", "etesca")
     self.cpp_info.set_property("cmake_target_name", "etesca::etesca")
-    self.cpp_info.libs = ["etesca-shared"] if self.options.shared else ["etesca"]
+    self.cpp_info.libs = ["etesca"]
     if not self.options.shared:
         self.cpp_info.defines.append("ETESCA_STATIC_DEFINE")
 ```

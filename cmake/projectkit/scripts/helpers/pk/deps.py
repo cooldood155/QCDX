@@ -128,13 +128,13 @@ def find_root():
 
     here = os.getcwd()
     while True:
-        if os.path.isfile(os.path.join(here, "conanfile.py")) and \
+        if os.path.isfile(os.path.join(here, "CMakePresets.json")) and \
            os.path.isfile(os.path.join(here, "CMakeLists.txt")):
             return here
 
         parent = os.path.dirname(here)
         if parent == here:
-            raise PkDepError("no conanfile.py + CMakeLists.txt above {}; set "
+            raise PkDepError("no CMakePresets.json + CMakeLists.txt above {}; set "
                              "PK_REPO_ROOT".format(os.getcwd()))
         here = parent
 
@@ -169,8 +169,13 @@ def write_atomic(path, text):
 class Repo:
     def __init__(self, root, profiles, dry_run):
         self.root = root
-        self.manifest_path = os.path.join(root, "deps.json")
-        self.lock_path = os.path.join(root, "conan.lock")
+        tree = pktree.load_or_exit(root)
+        self.manifest = tree.rel("deps")
+        self.manifest_path = tree.path(root, "deps")
+        self.lock = tree.rel("lock")
+        self.lock_path = tree.path(root, "lock")
+        self.recipe = tree.rel("recipe")
+        self.recipe_dir = os.path.dirname(self.recipe) or "."
         self.dry_run = dry_run
         self.conan = os.environ.get("PK_CONAN", "conan")
         self.native = os.environ.get("PK_NATIVE_PROFILE", "native")
@@ -346,14 +351,14 @@ class Repo:
         """Create or extend conan.lock; already-locked packages keep their pins.
         One lock covers all profiles via their graph."""
         for index, profile in enumerate(self.profiles):
-            args = ["lock", "create", "."] + self.profile_args(profile)
+            args = ["lock", "create", self.recipe_dir] + self.profile_args(profile)
             args += ["-c", "tools.graph:skip_test=False"]
             if index > 0 or os.path.isfile(self.lock_path):
-                args += ["--lockfile=conan.lock", "--lockfile-partial"]
+                args += ["--lockfile=" + self.lock, "--lockfile-partial"]
             else:
                 args += ["--lockfile="]
 
-            args += ["--lockfile-out=conan.lock"]
+            args += ["--lockfile-out=" + self.lock]
             if update:
                 args.append("--update")
             self.run(args)
@@ -369,8 +374,8 @@ class Repo:
 
         used = set()
         for profile in self.all_profiles():
-            args = ["graph", "info", "."] + self.profile_args(profile)
-            args += ["-c", "tools.graph:skip_test=False", "--lockfile=conan.lock",
+            args = ["graph", "info", self.recipe_dir] + self.profile_args(profile)
+            args += ["-c", "tools.graph:skip_test=False", "--lockfile=" + self.lock,
                      "--lockfile-partial", "--format=json"]
             info("reading the Conan graph ({})".format(profile))
             proc = self.capture(args, check=False, quiet=True)
@@ -406,7 +411,7 @@ class Repo:
         if not os.path.isfile(self.lock_path) or not names:
             return
 
-        args = ["lock", "remove", "--lockfile=conan.lock", "--lockfile-out=conan.lock"]
+        args = ["lock", "remove", "--lockfile=" + self.lock, "--lockfile-out=" + self.lock]
         for name in names:
             args += ["--requires=" + name + "/*", "--build-requires=" + name + "/*"]
         self.run(args)
@@ -417,7 +422,7 @@ class Repo:
         digest = hashlib.sha1()
 
         tree = pktree.load_or_exit(self.root)
-        for rel in ("conanfile.py", "deps.json", "conan.lock",
+        for rel in (self.recipe, self.manifest, self.lock,
                     tree.rel("profiles", self.native), tree.rel("profiles", profile)):
             path = os.path.join(self.root, rel)
             if os.path.isfile(path):
@@ -430,7 +435,9 @@ class Repo:
             with open(cache, encoding="utf-8", errors="surrogateescape") as handle:
                 return json.load(handle)
 
-        args = ["graph", "info", "."] + self.profile_args(profile)
+        args = ["graph", "info", self.recipe_dir] + self.profile_args(profile)
+        if os.path.dirname(self.lock) != os.path.dirname(self.recipe) and os.path.isfile(self.lock_path):
+            args.append("--lockfile=" + self.lock)  # Conan only looks next to the recipe
         args += ["-c", "tools.graph:skip_test=False", "--format=json"]
         info("reading the Conan graph ({})".format(profile))
         proc = self.capture(args, quiet=True)
@@ -901,7 +908,7 @@ def load_usage(repo, tree=None):
         usage = json.load(handle)
 
     stamp = os.path.getmtime(path)
-    newer = [rel for rel in ["deps.json"] if os.path.isfile(os.path.join(repo.root, rel))
+    newer = [rel for rel in [repo.manifest] if os.path.isfile(os.path.join(repo.root, rel))
              and os.path.getmtime(os.path.join(repo.root, rel)) > stamp]
     for cmake_file in _cmake_files(repo.root):
         if os.path.getmtime(cmake_file) > stamp:
@@ -1111,6 +1118,76 @@ def _pin(manifest, entry, manager):
     return "-"
 
 
+def _search(repo, pattern):
+    """{name: its versions, the oldest first} of what matches in Conan's remotes."""
+    text = repo.capture(["search", pattern, "--format=json"], quiet=True).stdout
+    try:
+        answers = json.loads(text[text.index("{"):])
+    except ValueError:
+        raise PkDepError("conan search didn't answer:\n{}".format(text.strip()), "PK402")
+    found, silent = {}, []
+    for remote, refs in answers.items():
+        if set(refs) == {"error"}:
+            if "not found" not in str(refs["error"]).lower():
+                silent.append("{}: {}".format(remote, refs["error"]))
+            continue
+        for ref in refs:
+            name, _, version = ref.partition("/")
+            if version and "@" not in version:
+                found.setdefault(name, set()).add(version)
+    if not found and silent:
+        raise PkDepError("no answer from {}".format("\n".join(silent)), "PK402")
+    return {name: sorted(versions, key=version_key) for name, versions in sorted(found.items())}
+
+
+def _finished(versions):
+    """Without the previews (1.0-rc1), and the snapshots ConanCenter calls cci.DATE, where there are others."""
+    numbers = [version for version in versions if re.match(r"^v?[0-9]+(\.[0-9]+)*$", version)]
+    return numbers or versions
+
+
+def _range(version):
+    """What takes a version's fixes and not the next one that can break:
+    [>=11.2.0 <12], [>=0.4.1 <0.5]. A date, or anything else, only itself."""
+    parts = version.split(".")
+    if not all(part.isdigit() for part in parts) or int(parts[0]) > 999:
+        return version
+    if parts[0] == "0" and len(parts) > 1:
+        return "[>={} <0.{}]".format(version, int(parts[1]) + 1)
+    return "[>={} <{}]".format(version, int(parts[0]) + 1)
+
+
+def _newest_ref(repo, name):
+    """fmt -> fmt/[>=12.1.0 <13]."""
+    versions = _search(repo, "{}/*".format(name)).get(name)
+    if not versions:
+        near = [each for each in _search(repo, "*{}*".format(name[:12])) if each != name]
+        close = pkproblems.closest(name, near) or (near[0] if near else "")
+        raise PkDepError("no package '{}' in Conan's remotes".format(name), "PK403",
+                         *(["pk dep add {}".format(close)] if close else []),
+                         "pk dep search {}    (names that have it)".format(name))
+    newest = _finished(versions)[-1]
+    ref = "{}/{}".format(name, _range(newest))
+    info("{} {} is the newest: {}".format(name, newest, ref))
+    return ref
+
+
+def cmd_search(repo, args):
+    pattern = args.text if "*" in args.text or "/" in args.text else "*{}*".format(args.text)
+    found = _search(repo, pattern)
+    if not found:
+        raise PkDepError("no package's name has '{}' in it".format(args.text), "PK403",
+                         "https://conan.io/center has every package's description")
+    if len(found) == 1:
+        (name, versions), = found.items()
+        print("{}  {}".format(name, " ".join(reversed(versions))))
+        print("\npk dep add {}    (the newest: {})".format(name, _finished(versions)[-1]))
+        return 0
+    print(_table([[name, _finished(versions)[-1], str(len(versions))] for name, versions in found.items()],
+                 ["PACKAGE", "NEWEST", "VERSIONS"]))
+    return 0
+
+
 def _check_new_ref(ref):
     match = REF_RE.match(ref)
     if not match:
@@ -1291,8 +1368,11 @@ def _apply_managers(repo, manifest):
 
 
 def cmd_add(repo, args):
-    name = _check_new_ref(args.ref)
     manifest = repo.load_manifest(required=False)
+    if re.match(r"^[a-z0-9_][a-z0-9_+.-]+$", args.ref) and args.ref not in manifest["packages"] and \
+            (args.manager or pkmanagers.default_of(manifest)) == "conan":
+        args.ref = _newest_ref(repo, args.ref)
+    name = args.ref if args.ref in manifest["packages"] else _check_new_ref(args.ref)
     if name in manifest["packages"]:
         raise PkDepError("'{}' is already in deps.json; change it with 'pk dep set {}'".format(
             name, name))
@@ -1439,8 +1519,8 @@ def cmd_set(repo, args):
                 repo.lock_remove([name])
             if kind_changed and not ref_changed and pinned:
                 flag = "--build-requires=" if entry.get("kind") == "tool" else "--requires="
-                repo.run(["lock", "add", "--lockfile=conan.lock",
-                          "--lockfile-out=conan.lock"] + [flag + ref for _, ref in pinned])
+                repo.run(["lock", "add", "--lockfile=" + repo.lock,
+                          "--lockfile-out=" + repo.lock] + [flag + ref for _, ref in pinned])
             repo.lock_create(update=ref_changed)
 
         if repo.dry_run:
@@ -1682,8 +1762,8 @@ def cmd_check(repo, args):
         used_refs = set()
 
         for profile in repo.profiles:
-            probe = ["graph", "info", "."] + repo.profile_args(profile)
-            probe += ["-c", "tools.graph:skip_test=False", "--lockfile=conan.lock",
+            probe = ["graph", "info", repo.recipe_dir] + repo.profile_args(profile)
+            probe += ["-c", "tools.graph:skip_test=False", "--lockfile=" + repo.lock,
                       "--format=json"]
             proc = repo.capture(probe, check=False)
 
@@ -1849,7 +1929,9 @@ HELP = """\
 pk dep - manage third-party packages (deps.json, and conan.lock for Conan's)
 
   pk dep ls [--all] [--json]           packages, locked versions, users
-  pk dep add <name>/<range> [...]      add, lock, discover CMake names
+  pk dep search <text>                 packages of Conan's remotes by name
+  pk dep add <name>[/<range>] [...]    add, lock, discover CMake names; the
+                                       newest version without a range
                                        (--manager M: from another manager)
   pk dep set <name> [...]              change range, kind, options, traits, names
   pk dep rm <name> [--force]           remove (refuses while still used)
@@ -1924,10 +2006,13 @@ def build_parser():
     p.add_argument("--tree", help="build tree whose usage report to read")
 
     p = sub.add_parser("add", parents=[common])
-    p.add_argument("ref", help="name/version or 'name/[>=1.2 <2]'")
+    p.add_argument("ref", help="name (the newest version), name/version or 'name/[>=1.2 <2]'")
     edit_flags(p, True)
     p.add_argument("--no-discover", action="store_true",
                    help="do not install to discover CMake names")
+
+    p = sub.add_parser("search", parents=[common])
+    p.add_argument("text", help="a part of the name, or a pattern: 'boost*'; a name alone lists its versions")
 
     p = sub.add_parser("set", parents=[common])
     p.add_argument("name")
@@ -1963,7 +2048,7 @@ def build_parser():
     return parser
 
 
-COMMANDS = {"ls": cmd_ls, "list": cmd_ls, "add": cmd_add, "set": cmd_set,
+COMMANDS = {"ls": cmd_ls, "list": cmd_ls, "add": cmd_add, "search": cmd_search, "set": cmd_set,
             "rm": cmd_rm, "remove": cmd_rm, "update": cmd_update, "up": cmd_update,
             "lock": cmd_lock, "check": cmd_check, "why": cmd_why, "tree": cmd_tree}
 

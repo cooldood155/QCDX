@@ -1,0 +1,109 @@
+# The words a C++ namespace can't be. names.py and CMake (pk_namespace()) both
+# read them: 'pk new time' makes 'namespace time_'.
+
+# C++'s own, and what the standard keeps for itself
+alignas alignof and and_eq asm auto bitand bitor bool break case catch char char16_t char32_t char8_t class co_await
+co_return co_yield compl concept const const_cast consteval constexpr constinit continue contract_assert decltype
+default delete do double dynamic_cast else enum explicit export extern false float for friend goto if inline int long
+main mutable namespace new noexcept not not_eq nullptr operator or or_eq posix private protected public register
+reinterpret_cast requires return short signed sizeof static static_assert static_cast std struct switch template this
+thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t while xor
+xor_eq
+
+# Macros of GCC and Clang (in GNU modes) and of windows.h
+cdecl far hpux hyper i386 interface linux mips near pascal small sparc sun unix vax
+
+# The C library: what it declares outside std, which any C++ header can bring
+# along (glibc's, the BSDs', macOS' and Windows' UCRT). 'namespace time' next
+# to time() does not compile, but acme::time does. Taken from the compilers
+# themselves. A * is for what also has an f, l, f32, f64x ... at its end.
+acos* acosh* asin* asinh* atan* atan2* atanh* canonicalize* cbrt* ceil* copysign* cos* cosh* drem* erf* erfc* exp*
+exp10* exp2* expm1* fabs* fdim* finite* floor* fma* fmax* fmaximum* fmaximum_mag* fmaximum_mag_num* fmaximum_num*
+fmaxmag* fmin* fminimum* fminimum_mag* fminimum_mag_num* fminimum_num* fminmag* fmod* frexp* fromfp* fromfpx* gamma*
+getpayload* hypot* ilogb* isinf* isnan* j0* j1* jn* ldexp* lgamma* llogb* llrint* llround* log* log10* log1p* log2*
+logb* lrint* lround* modf* nan* nearbyint* nextafter* nextdown* nexttoward* nextup* pow* remainder* remquo* rint*
+round* roundeven* scalb* scalbln* scalbn* setpayload* setpayloadsig* significand* sin* sincos* sinh* sqrt* tan* tanh*
+tgamma* totalorder* totalordermag* trunc* ufromfp* ufromfpx* y0* y1* yn*
+
+a64l abort abs access acct adjtime alarm aligned_alloc alloca arc4random arc4random_buf arc4random_uniform asctime
+asctime_r asctime_s asprintf at_quick_exit atexit atof atoi atol atoll basename bcmp bcopy bind_textdomain_codeset
+bindtextdomain brk bsearch bsearch_s btowc bzero c16rtomb c32rtomb c8rtomb calloc canonicalize_file_name cgetcap
+cgetclose cgetent cgetfirst cgetmatch cgetnext cgetnum cgetset cgetstr cgetustr chdir chown chroot clearenv clearerr
+clearerr_s clearerr_unlocked clock clock_adjtime clock_getcpuclockid clock_getres clock_gettime clock_nanosleep
+clock_settime clone close close_range closefrom confstr copy_file_range crypt ctermid ctime ctime_r ctime_s cuserid
+daddl daemon daylight dcgettext dcngettext ddivl devname dfmal dgettext difftime digittoint div dmull dngettext
+dprintf drand48 drand48_data drand48_r dsqrtl dsubl dup dup2 dup3 duplocale dysize eaccess ecvt ecvt_r endusershell
+environ erand48 erand48_r errno euidaccess execl execle execlp execv execve execveat execvp execvpe exit
+explicit_bzero faccessat fadd faddl fchdir fchown fchownat fclose fcloseall fcvt fcvt_r fd_mask fd_set fdatasync fdiv
+fdivl fdopen feclearexcept fedisableexcept feenableexcept fegetenv fegetexcept fegetexceptflag fegetmode fegetround
+feholdexcept feof feof_unlocked feraiseexcept ferror ferror_unlocked fesetenv fesetexcept fesetexceptflag fesetmode
+fesetround fetestexcept fetestexceptflag feupdateenv fexecve fflush fflush_unlocked ffma ffmal ffs ffsl ffsll fgetc
+fgetc_unlocked fgetchar fgetln fgetpos fgetpos64 fgets fgets_unlocked fgetwc fgetwc_unlocked fgetws fgetws_unlocked
+fileno fileno_unlocked flockfile fls flsl flsll flushall fmemopen fmul fmull fopen fopen64 fopen_s fopencookie fork
+fpathconf fpclassify fprintf fprintf_s fpurge fputc fputc_unlocked fputchar fputs fputs_unlocked fputwc
+fputwc_unlocked fputws fputws_unlocked fread fread_s fread_unlocked free freelocale freopen freopen64 freopen_s fscanf
+fscanf_s fseek fseeko fseeko64 fsetpos fsetpos64 fsqrt fsqrtl fstat64 fsub fsubl fsync ftell ftello ftello64 ftime
+ftruncate ftruncate64 ftrylockfile funlockfile funopen futimes futimesat fwide fwprintf fwprintf_s fwrite
+fwrite_unlocked fwscanf fwscanf_s gcvt get_current_dir_name get_s getbsize getc getc_unlocked getchar getchar_unlocked
+getcpu getcwd getdate getdate_err getdate_r getdelim getdomainname getdtablesize getegid getentropy getenv getenv_s
+geteuid getgid getgroups gethostid gethostname getitimer getline getloadavg getlogin getlogin_r getmode getopt
+getpagesize getpass getpgid getpgrp getpid getppid getprogname getpt getresgid getresuid gets gets_s getsid getsubopt
+gettext gettid gettimeofday getuid getusershell getw getwc getwc_unlocked getwchar getwchar_unlocked getwd gmtime
+gmtime_r gmtime_s grantpt group_member gsignal heapsort imaxabs imaxdiv index initstate initstate_r is_wctype isalnum
+isalnum_l isalpha isalpha_l isascii isatty isblank isblank_l iscanonical iscntrl iscntrl_l iscsym iscsymf isctype
+isdigit isdigit_l iseqsig isfinite isgraph isgraph_l isgreater isgreaterequal ishexnumber isideogram isleadbyte isless
+islessequal islessgreater islower islower_l isnormal isnumber isphonogram isprint isprint_l ispunct ispunct_l isrune
+issetugid issignaling isspace isspace_l isspecial isunordered isupper isupper_l iswalnum iswalnum_l iswalpha
+iswalpha_l iswascii iswblank iswblank_l iswcntrl iswcntrl_l iswctype iswctype_l iswdigit iswdigit_l iswgraph
+iswgraph_l iswlower iswlower_l iswprint iswprint_l iswpunct iswpunct_l iswspace iswspace_l iswupper iswupper_l
+iswxdigit iswxdigit_l isxdigit isxdigit_l iszero itimerspec itimerval itoa jmp_buf jrand48 jrand48_r kill killpg l64a
+labs lchown lcong48 lcong48_r lconv ldiv lerp lgamma_r lgammaf_r lgammal_r link linkat llabs lldiv localeconv
+localeinfo_struct localtime localtime_r localtime_s lockf longjmp lrand48 lrand48_r lseek lseek64 ltoa lutimes malloc
+math_errhandling matherr mblen mbrlen mbrtoc16 mbrtoc32 mbrtoc8 mbrtowc mbsinit mbsnrtowcs mbsrtowcs mbsrtowcs_s
+mbstowcs mbstowcs_s mbtowc memccpy memchr memcmp memcpy memcpy_s memfrob memicmp memmem memmove memmove_s mempcpy
+memrchr memset mergesort mingw_getsp mingw_gettimeofday mkdtemp mkostemp mkostemp64 mkostemps mkostemps64 mkstemp
+mkstemp64 mkstemps mkstemps64 mktemp mktime mrand48 mrand48_r nanosleep newlocale ngettext nice nrand48 nrand48_r
+obstack obstack_printf obstack_vprintf on_exit onexit open_memstream open_wmemstream optarg opterr optind optopt
+pathconf pause pclose perror pipe pipe2 popen posix_memalign posix_openpt pread pread64 printf printf_s profil
+program_invocation_name program_invocation_short_name pselect psiginfo psignal psort pthreadlocinfo pthreadmbcinfo
+ptsname ptsname_r putc putc_unlocked putchar putchar_unlocked putenv puts putw putwc putwc_unlocked putwchar
+putwchar_unlocked pwrite pwrite64 qecvt qecvt_r qfcvt qfcvt_r qgcvt qsort qsort_r qsort_s quick_exit radixsort raise
+rand rand_r random random_data random_r rawmemchr read readlink readlinkat realloc reallocarray reallocf realpath
+remove rename renameat renameat2 revoke rewind rindex rmdir rmtmp rpmatch sa_handler sa_sigaction sbrk scanf scanf_s
+sched_get_priority_max sched_get_priority_min sched_getaffinity sched_getcpu sched_getparam sched_getscheduler
+sched_param sched_priority sched_rr_get_interval sched_setaffinity sched_setparam sched_setscheduler sched_yield
+secure_getenv seed48 seed48_r select sem_clockwait sem_close sem_destroy sem_getvalue sem_init sem_open sem_post
+sem_timedwait sem_trywait sem_unlink sem_wait setbuf setbuffer setdomainname setegid setenv seteuid setgid sethostid
+sethostname setitimer setjmp setlinebuf setlocale setlogin setmode setns setpgid setpgrp setprogname setregid
+setresgid setresuid setreuid setsid setstate setstate_r settimeofday setuid setusershell setvbuf si_addr si_addr_lsb
+si_arch si_band si_call_addr si_fd si_int si_lower si_overrun si_pid si_pkey si_ptr si_status si_stime si_syscall
+si_timerid si_uid si_upper si_utime si_value sigabbrev_np sigaction sigaddset sigaltstack sigandset sigblock
+sigcontext sigdelset sigdescr_np sigemptyset sigev_notify_attributes sigev_notify_function sigevent sigfillset
+siggetmask sighold sigignore siginterrupt sigisemptyset sigismember sigjmp_buf siglongjmp signal signbit signgam
+sigorset sigpause sigpending sigprocmask sigqueue sigrelse sigreturn sigset sigsetmask sigstack sigsuspend
+sigtimedwait sigval sigwait sigwaitinfo sleep snprintf snwprintf sprintf sprintf_s sradixsort srand srand48 srand48_r
+sranddev srandom srandom_r srandomdev sscanf sscanf_s ssignal stat stat64 stderr stdin stdout stpcpy stpncpy
+strcasecmp strcasecmp_l strcasestr strcat strcat_s strchr strchrnul strcmp strcmpi strcoll strcoll_l strcpy strcpy_s
+strcspn strdup strerror strerror_l strerror_r strerror_s strerrordesc_np strerrorname_np strfromd strfromf strfroml
+strfry strftime strftime_l stricmp strlcat strlcpy strlen strlwr strlwr_l strmode strncasecmp strncasecmp_l strncat
+strncat_s strncmp strncpy strncpy_s strndup strnicmp strnlen strnlen_s strnset strnstr strpbrk strptime strptime_l
+strrchr strrev strsep strset strsignal strspn strstr strtod strtod_l strtof strtof_l strtoimax strtok strtok_r
+strtok_s strtol strtol_l strtold strtold_l strtoll strtoll_l strtonum strtoq strtoul strtoul_l strtoull strtoull_l
+strtoumax strtouq strupr strverscmp strxfrm strxfrm_l swab swprintf swprintf_s swscanf swscanf_s symlink symlinkat
+sync syncfs sys_errlist sys_nerr syscall sysconf system sysv_signal tcgetpgrp tcsetpgrp tempnam textdomain tgkill
+threadlocaleinfostruct threadlocinfo threadmbcinfostruct time timeb timegm timelocal timer_create timer_delete
+timer_getoverrun timer_gettime timer_settime timespec timespec_get timespec_getres timeval timex timezone
+timingsafe_bcmp tm tmpfile tmpfile64 tmpfile_s tmpnam tmpnam_r tmpnam_s toascii tolower tolower_l toupper toupper_l
+towctrans towctrans_l towlower towlower_l towupper towupper_l truncate truncate64 ttyname ttyname_r ttyslot tzname
+tzset u_char u_int u_long u_short ualarm uint ulong ultoa undelete ungetc ungetwc unlink unlinkat unlockpt unsetenv
+unshare uselocale ushort usleep utimes va_list valloc vasprintf vdprintf vfork vfprintf vfprintf_s vfscanf vfscanf_s
+vfwprintf vfwprintf_s vfwscanf vfwscanf_s vhangup vprintf vprintf_s vscanf vscanf_s vsnprintf vsnprintf_s vsnwprintf
+vsprintf vsprintf_s vsscanf vsscanf_s vswprintf vswprintf_s vswscanf vswscanf_s vwprintf vwprintf_s vwscanf vwscanf_s
+wait wait3 wait4 waitid waitpid wcpcpy wcpncpy wcrtomb wcrtomb_s wcscasecmp wcscasecmp_l wcscat wcscat_s wcschr
+wcschrnul wcscmp wcscoll wcscoll_l wcscpy wcscpy_s wcscspn wcsdup wcsftime wcsftime_l wcsicmp wcsicoll wcslcat wcslcpy
+wcslen wcslwr wcsncasecmp wcsncasecmp_l wcsncat wcsncat_s wcsncmp wcsncpy wcsncpy_s wcsnicmp wcsnlen wcsnlen_s
+wcsnrtombs wcsnset wcspbrk wcsrchr wcsrev wcsrtombs wcsrtombs_s wcsset wcsspn wcsstr wcstod wcstod_l wcstof wcstof_l
+wcstoimax wcstok wcstok_s wcstol wcstol_l wcstold wcstold_l wcstoll wcstoll_l wcstombs wcstombs_s wcstoq wcstoul
+wcstoul_l wcstoull wcstoull_l wcstoumax wcstouq wcsupr wcswcs wcswidth wcsxfrm wcsxfrm_l wctob wctomb wctomb_s wctrans
+wctrans_l wctype wctype_l wcwidth wmemchr wmemcmp wmemcpy wmemcpy_s wmemmove wmemmove_s wmempcpy wmemset wpopen
+wprintf wprintf_s write wscanf wscanf_s zopen

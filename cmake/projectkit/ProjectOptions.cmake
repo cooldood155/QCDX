@@ -158,19 +158,33 @@ macro(pk_add_options_target)
     else()
       set(_pk_sanitize_flag "/fsanitize=address")
 
+      # cl refuses it with the runtime checks that CMake asks for in Debug: in
+      # the flags, or with a property since CMake 4
+      foreach(_pk_lang IN ITEMS C CXX)
+        string(REGEX REPLACE "(^| )[/-]RTC[1csu]+" ""
+          CMAKE_${_pk_lang}_FLAGS_DEBUG "${CMAKE_${_pk_lang}_FLAGS_DEBUG}")
+      endforeach()
+      set(CMAKE_MSVC_RUNTIME_CHECKS "")
+
+      # The linker takes the library from what the objects say. Packages are
+      # built without the sanitizer, and don't link with a standard library
+      # that watches its strings and vectors with it
       target_compile_options(${_pk_target} INTERFACE
         "$<${_pk_msvc}:${_pk_sanitize_flag}>"
         "$<${_pk_msvc}:/Zi>"
         "$<${_pk_msvc}:/Oy->")
-      target_link_options(${_pk_target} INTERFACE
-        "$<${_pk_msvc}:${_pk_sanitize_flag}>"
-        "$<${_pk_msvc}:/INCREMENTAL:NO>")
+      target_compile_definitions(${_pk_target} INTERFACE
+        "$<${_pk_msvc}:_DISABLE_VECTOR_ANNOTATION=>"
+        "$<${_pk_msvc}:_DISABLE_STRING_ANNOTATION=>")
+      target_link_options(${_pk_target} INTERFACE "$<${_pk_msvc}:/INCREMENTAL:NO>")
     endif()
 
     string(MAKE_C_IDENTIFIER
       "${PK_PREFIX}_HAS_SANITIZE_${${PK_PREFIX}_SANITIZE}" _pk_sanitize_probe)
 
-    set(CMAKE_REQUIRED_LINK_OPTIONS "${_pk_sanitize_flag}")
+    if(${PK_PREFIX}_COMPILER_LIKE_GNU)
+      set(CMAKE_REQUIRED_LINK_OPTIONS "${_pk_sanitize_flag}")
+    endif()
     check_compiler_flag(${_pk_main_lang} "${_pk_sanitize_flag}"
       ${_pk_sanitize_probe})
     unset(CMAKE_REQUIRED_LINK_OPTIONS)
@@ -178,9 +192,9 @@ macro(pk_add_options_target)
     if(NOT ${_pk_sanitize_probe})
       if(MINGW AND CMAKE_${_pk_main_lang}_COMPILER_ID STREQUAL "GNU")
         message(FATAL_ERROR
-          "Windows/MinGW has no sanitizer runtimes for Windows targets. "
-          "Use Clang (pacman -S mingw-w64-ucrt-x86_64-clang) or build under "
-          "WSL.")
+          "GCC has no sanitizers on Windows. Visual Studio's compiler has the "
+          "address sanitizer, and Clang in MSYS2's CLANG64 environment has "
+          "address and undefined")
       else()
         message(FATAL_ERROR
           "This toolchain cannot build with ${_pk_sanitize_flag}; the runtime "

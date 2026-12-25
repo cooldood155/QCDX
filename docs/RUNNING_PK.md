@@ -268,7 +268,9 @@ pk config set new.author "Evan R. Reumann <evanrileyreumann@gmail.com>"
 pk config set new.url "https://github.com/cooldood155/{name}"
 pk config set new.tree minimal
 pk config set new.cxx-std 20
+pk config set new.layout merged        # headers next to their sources
 pk config set new.ide vscode           # VS Code's files in every new project
+pk config set new.ci gitlab            # GitLab's CI file instead of GitHub's
 pk config set new.vcs none             # no git repository
 pk config                         # every setting, and the file's path
 pk config get new.tree            # one value (exit 1 when unset)
@@ -278,7 +280,13 @@ pk config --help                  # every key and the values it takes
 
 | Key | Same as |
 | --- | --- |
+| `new.kind` | `pk new --kind=`: `full`, `library`, `header-only` or `app` |
+| `new.lang` | `pk new --lang=`: `c++` or `c` |
+| `new.ext` | `pk new --ext=`: `hpp/cpp`, `h/cpp`, `hh/cc`, ... |
+| `new.namespace` | `pk new --namespace=`; `{name}` becomes the project's name: `acme::{name}` |
 | `new.tree` | `pk new --tree=` |
+| `new.layout` | `pk new --layout=`: `classic`, `single`, `flat`, `merged`, `libs`, `tiny` or yours |
+| `new.place` | `pk new --place=` (a comma separated list: `tests=test,sources=src/.`) |
 | `new.omit` | `pk new --omit=` (a comma separated list) |
 | `new.author` | `pk new --author=` |
 | `new.license` | `pk new --license=` |
@@ -294,6 +302,7 @@ pk config --help                  # every key and the values it takes
 | `new.tests` | `pk new --tests=`: `catch2`, `gtest`, `doctest`, `boost` or `none` |
 | `new.kit` | `pk new --kit=`: `vendored` (a copy in each project), `shared`, or a kit `pk kit list` shows |
 | `new.ide` | `pk new --ide=`: `vscode`, `vs` or both, comma separated |
+| `new.ci` | `pk new --ci=`: `github`, `gitlab`, `azure` (comma separated), or `none` |
 
 `pk config set` refuses a value nothing can use (a tree, kit or generator there
 is none of), and says when the compiler of `build.toolchain` isn't here.
@@ -438,8 +447,8 @@ where it found each one. Point it at the program with `PK_CMAKE=/path/to/cmake`
 [Tools](../cmake/projectkit/docs/PK.md#tools).
 
 **error PK206 after cloning a project.** The project is on a shared kit
-(`.pk/kit.conf`) this machine does not have yet: `pk kit install VERSION`, as
-the error says ([`KIT.md`](../cmake/projectkit/docs/KIT.md)). Plain CMake
+(`.pk/kit.conf`) this machine does not have yet: `pk kit install` in the project
+installs that one ([`KIT.md`](../cmake/projectkit/docs/KIT.md)). Plain CMake
 downloads it by itself and only stops when it can't.
 
 **error PK402, nothing can be downloaded.** The message names the server. On a

@@ -38,13 +38,6 @@ python -m pytest -q
 The latest `ci` run on `main` must have passed. Docs-only commits don't run
 it; when in doubt, run it by hand (Actions, ci, Run workflow).
 
-So must the stress test, which `ci` doesn't run because it takes an hour or
-two. Start it the day before, and look at every red job in it:
-
-```bash
-gh workflow run stress.yml
-```
-
 ### 2. Bump the version
 
 One file holds it, everything else reads it:
@@ -72,21 +65,41 @@ In `CHANGELOG.md`:
 python -m pytest -q tests/test_changelog.py
 ```
 
-### 4. Commit and push
+### 4. Commit, and test that commit
+
+`main` only takes what `ci` passed on, so the commit has a pull request first:
 
 ```bash
+git switch -c release-X.Y.Z
 git add cmake/projectkit/VERSION CHANGELOG.md
 git commit -m "Release X.Y.Z"
-git push
+git push -u origin release-X.Y.Z
+gh pr create --fill
+gh workflow run stress.yml --ref release-X.Y.Z
 ```
 
-Wait for `ci` on that commit to pass. The release runs it again, but a failure
-found now costs a commit instead of a tag.
+The second one is the stress test, which `ci` doesn't run because it takes two
+hours or more. Look at every red job in it. A failure found now costs a commit
+instead of a tag.
+
+When both are green, move `main` to that very commit instead of pressing
+**Merge**. The merge would be a commit after the release, and the release's page
+would say "1 commit to main since this release":
+
+```bash
+git push origin release-X.Y.Z:main      # GitHub marks the pull request as merged
+git push origin --delete release-X.Y.Z
+git switch main && git pull --ff-only
+```
+
+If `main`'s ruleset insists on a pull request, merge it and tag the merge: what
+counts is that the tag is on the last commit.
 
 ### 5. Tag
 
 ```bash
-git tag -s vX.Y.Z -m "QCDX X.Y.Z"
+git log -1 origin/main                  # what is released
+git tag -s vX.Y.Z -m "QCDX X.Y.Z" origin/main
 git push origin vX.Y.Z
 ```
 

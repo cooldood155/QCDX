@@ -15,8 +15,9 @@ default_install_hook_types: [pre-commit]
 default_stages: [pre-commit, manual]
 
 # Fixing the vendored kits files (belonging to 'pk sync') would turn every
-# 'pk sync' call made afterwards into a merge conflict.
-exclude: ^(cmake/projectkit/|\.github/actions/pk-setup/|scripts/(pk|verify|package|release|bootstrap)\.py$)
+# 'pk sync' call made afterwards into a merge conflict. And what fuzz tests are
+# given (corpus/) stays as it is.
+exclude: ^(cmake/projectkit/|\.github/actions/pk-setup/|scripts/(pk|verify|package|release|bootstrap)\.py$|(.*/)?corpus/[^/]*fuzz[^/]*/)
 
 repos:
   # Whitespace, line endings, merge leftovers.

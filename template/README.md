@@ -13,6 +13,7 @@ pk doctor          # check the tools
 pk build           # install dependencies, configure and build (Debug)
 pk run             # run the qcdx application
 pk test            # build and run the tests
+pk watch test      # the tests again after every change
 pk build release   # optimized build
 ```
 
@@ -64,7 +65,10 @@ Settings: `scripts/helpers/release/release.conf`, details in
 | Document | Covers |
 | :-- | :-- |
 | [`PK.md`](cmake/projectkit/docs/PK.md) | every `pk` command, flag and setting |
+| [`CMAKE.md`](cmake/projectkit/docs/CMAKE.md) | the functions in the `CMakeLists.txt` files, and their arguments |
 | [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md) | `deps.json`, `conan.lock`, `pk dep` |
-| [`VERIFY.md`](cmake/projectkit/docs/VERIFY.md) | the verification pipeline (CI) |
+| [`TREE.md`](cmake/projectkit/docs/TREE.md) | where each part of the project lives, and how to move it |
+| [`VERIFY.md`](cmake/projectkit/docs/VERIFY.md) | the verification pipeline |
+| [`CI.md`](cmake/projectkit/docs/CI.md) | the CI's files: GitHub, GitLab, Azure |
 | [`RELEASE.md`](cmake/projectkit/docs/RELEASE.md) | tagged releases |
 | [`PACKAGE.md`](cmake/projectkit/docs/PACKAGE.md) | Conan packaging |

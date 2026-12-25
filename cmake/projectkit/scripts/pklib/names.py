@@ -1,140 +1,40 @@
+"""What a project can be called, and what it is called where.
+
+The name itself is on folders, files, #include paths, CMake's targets and
+packages and the programs: letters, digits and _ - . + go. C++ and CMake's
+variables get an identifier made of it (my-lib: my_lib, MY_LIB_EXPORT), the
+C++ namespace is that too unless 'pk new --namespace' says otherwise, and
+Conan's package is the name in lower case. CMake makes the same identifier and
+namespace in ProjectSetup.cmake (pk_identifier(), pk_namespace()).
+"""
+
 from __future__ import annotations
 
 import os
 import re
-from typing import List, Tuple
+import unicodedata
+from typing import Dict, FrozenSet, Iterator, List, Tuple
 
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{1,100}")
 RESERVED_CMAKE_CTEST = {
     "all", "clean", "edit_cache", "help", "install", "list_install_components", "package",
     "package_source", "rebuild_cache", "test",
 }
-RESERVED_CXX_NAMESPACE = {
-    "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break", "case",
-    "catch", "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept", "const",
-    "consteval", "constexpr", "constinit", "const_cast", "continue", "contract_assert", "co_await",
-    "co_return", "co_yield", "decltype", "default", "delete", "do", "double", "dynamic_cast", "else",
-    "enum", "explicit", "export", "extern", "false", "float", "for", "friend", "goto", "if", "inline",
-    "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq", "nullptr", "operator",
-    "or", "or_eq", "private", "protected", "public", "register", "reinterpret_cast", "requires",
-    "return", "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct",
-    "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef", "typeid",
-    "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while", "xor",
-    "xor_eq", "std", "posix", "main",
-}
-RESERVED_MACROS = {"linux", "unix", "i386", "sun", "vax", "mips", "sparc", "hpux"}
-# windows.h (or a header it takes along) makes these words disappear
-WINDOWS_MACROS = {"near", "far", "small", "hyper", "interface", "cdecl", "pascal"}
 # if(off) is false in CMake, whatever a variable of the same name holds
-CMAKE_FALSE = {"off", "no", "ignore", "notfound"}
+CMAKE_FALSE = {"off", "no", "false", "ignore", "notfound"}
 # target_link_libraries() reads these as something else than a target
 LINK_KEYWORDS = {"debug", "optimized", "general"}
 # .gitignore leaves these folders out wherever they are, src/<name>/ too
 IGNORED_FOLDERS = {"build", "stage", "release"}
 # Targets the kit makes next to the project's own: <name>::options ...
-KIT_TARGETS = {"options", "warnings", "codegen"}
-# libNAME.so of the C library itself: musl's loader (Alpine) never opens another one of that name
-C_LIBRARIES = {"dl", "pthread", "rt", "util", "xnet"}
+KIT_TARGETS = {"options", "warnings", "codegen", "fuzzing", "static", "shared"}
+# libNAME.so of the C library itself: musl's loader (Alpine) never opens another one of that name. And C++'s own
+C_LIBRARIES = {"dl", "pthread", "rt", "util", "xnet", "c++", "stdc++"}
 RESERVED_WINDOWS = {"con", "prn", "aux", "nul"} | {f"com{n}" for n in range(10)} | {f"lpt{n}" for n in range(10)}
 KIT_CODE = (".cmake", ".in", ".sh", ".py", ".conf")
 # Modules that list the names of other programs and systems, which no project's files use.
 KIT_DATA = ("names.py", "shells.py", "systems.py")
 COMMENT = re.compile(rb"\s*(?://|#(?!\s*(?:include|define|undef|if|el|endif|pragma|error)))")
-
-# What the C library declares outside std, which any C++ header can bring along
-# (glibc's, the BSDs', macOS' and Windows' UCRT): 'namespace time' next to
-# time() does not compile. Taken from the compilers themselves.
-C_MATH = frozenset("""
-acos acosh asin asinh atan atan2 atanh canonicalize cbrt ceil copysign cos cosh drem erf erfc exp exp10 exp2 expm1
-fabs fdim finite floor fma fmax fmaximum fmaximum_mag fmaximum_mag_num fmaximum_num fmaxmag fmin fminimum fminimum_mag
-fminimum_mag_num fminimum_num fminmag fmod frexp fromfp fromfpx gamma getpayload hypot ilogb isinf isnan j0 j1 jn
-ldexp lgamma llogb llrint llround log log10 log1p log2 logb lrint lround modf nan nearbyint nextafter nextdown
-nexttoward nextup pow remainder remquo rint round roundeven scalb scalbln scalbn setpayload setpayloadsig significand
-sin sincos sinh sqrt tan tanh tgamma totalorder totalordermag trunc ufromfp ufromfpx y0 y1 yn
-""".split())  # also with f, l, f32, f64x ... at the end
-C_LIBRARY = frozenset("""
-a64l abort abs access acct adjtime alarm aligned_alloc alloca arc4random arc4random_buf arc4random_uniform asctime
-asctime_r asctime_s asprintf at_quick_exit atexit atof atoi atol atoll basename bcmp bcopy bind_textdomain_codeset
-bindtextdomain brk bsearch bsearch_s btowc bzero c16rtomb c32rtomb c8rtomb calloc canonicalize_file_name cgetcap
-cgetclose cgetent cgetfirst cgetmatch cgetnext cgetnum cgetset cgetstr cgetustr chdir chown chroot clearenv clearerr
-clearerr_s clearerr_unlocked clock clock_adjtime clock_getcpuclockid clock_getres clock_gettime clock_nanosleep
-clock_settime clone close close_range closefrom confstr copy_file_range crypt ctermid ctime ctime_r ctime_s cuserid
-daddl daemon daylight dcgettext dcngettext ddivl devname dfmal dgettext difftime digittoint div dmull dngettext
-dprintf drand48 drand48_data drand48_r dsqrtl dsubl dup dup2 dup3 duplocale dysize eaccess ecvt ecvt_r endusershell
-environ erand48 erand48_r errno euidaccess execl execle execlp execv execve execveat execvp execvpe exit
-explicit_bzero faccessat fadd faddl fchdir fchown fchownat fclose fcloseall fcvt fcvt_r fd_mask fd_set fdatasync fdiv
-fdivl fdopen feclearexcept fedisableexcept feenableexcept fegetenv fegetexcept fegetexceptflag fegetmode fegetround
-feholdexcept feof feof_unlocked feraiseexcept ferror ferror_unlocked fesetenv fesetexcept fesetexceptflag fesetmode
-fesetround fetestexcept fetestexceptflag feupdateenv fexecve fflush fflush_unlocked ffma ffmal ffs ffsl ffsll fgetc
-fgetc_unlocked fgetchar fgetln fgetpos fgetpos64 fgets fgets_unlocked fgetwc fgetwc_unlocked fgetws fgetws_unlocked
-fileno fileno_unlocked flockfile fls flsl flsll flushall fmemopen fmul fmull fopen fopen64 fopen_s fopencookie fork
-fpathconf fpclassify fprintf fprintf_s fpurge fputc fputc_unlocked fputchar fputs fputs_unlocked fputwc
-fputwc_unlocked fputws fputws_unlocked fread fread_s fread_unlocked free freelocale freopen freopen64 freopen_s fscanf
-fscanf_s fseek fseeko fseeko64 fsetpos fsetpos64 fsqrt fsqrtl fstat64 fsub fsubl fsync ftell ftello ftello64 ftime
-ftruncate ftruncate64 ftrylockfile funlockfile funopen futimes futimesat fwide fwprintf fwprintf_s fwrite
-fwrite_unlocked fwscanf fwscanf_s gcvt get_current_dir_name get_s getbsize getc getc_unlocked getchar getchar_unlocked
-getcpu getcwd getdate getdate_err getdate_r getdelim getdomainname getdtablesize getegid getentropy getenv getenv_s
-geteuid getgid getgroups gethostid gethostname getitimer getline getloadavg getlogin getlogin_r getmode getopt
-getpagesize getpass getpgid getpgrp getpid getppid getprogname getpt getresgid getresuid gets gets_s getsid getsubopt
-gettext gettid gettimeofday getuid getusershell getw getwc getwc_unlocked getwchar getwchar_unlocked getwd gmtime
-gmtime_r gmtime_s grantpt group_member gsignal heapsort imaxabs imaxdiv index initstate initstate_r is_wctype isalnum
-isalnum_l isalpha isalpha_l isascii isatty isblank isblank_l iscanonical iscntrl iscntrl_l iscsym iscsymf isctype
-isdigit isdigit_l iseqsig isfinite isgraph isgraph_l isgreater isgreaterequal ishexnumber isideogram isleadbyte isless
-islessequal islessgreater islower islower_l isnormal isnumber isphonogram isprint isprint_l ispunct ispunct_l isrune
-issetugid issignaling isspace isspace_l isspecial isunordered isupper isupper_l iswalnum iswalnum_l iswalpha
-iswalpha_l iswascii iswblank iswblank_l iswcntrl iswcntrl_l iswctype iswctype_l iswdigit iswdigit_l iswgraph
-iswgraph_l iswlower iswlower_l iswprint iswprint_l iswpunct iswpunct_l iswspace iswspace_l iswupper iswupper_l
-iswxdigit iswxdigit_l isxdigit isxdigit_l iszero itimerspec itimerval itoa jmp_buf jrand48 jrand48_r kill killpg l64a
-labs lchown lcong48 lcong48_r lconv ldiv lerp lgamma_r lgammaf_r lgammal_r link linkat llabs lldiv localeconv
-localeinfo_struct localtime localtime_r localtime_s lockf longjmp lrand48 lrand48_r lseek lseek64 ltoa lutimes malloc
-math_errhandling matherr mblen mbrlen mbrtoc16 mbrtoc32 mbrtoc8 mbrtowc mbsinit mbsnrtowcs mbsrtowcs mbsrtowcs_s
-mbstowcs mbstowcs_s mbtowc memccpy memchr memcmp memcpy memcpy_s memfrob memicmp memmem memmove memmove_s mempcpy
-memrchr memset mergesort mingw_getsp mingw_gettimeofday mkdtemp mkostemp mkostemp64 mkostemps mkostemps64 mkstemp
-mkstemp64 mkstemps mkstemps64 mktemp mktime mrand48 mrand48_r nanosleep newlocale ngettext nice nrand48 nrand48_r
-obstack obstack_printf obstack_vprintf on_exit onexit open_memstream open_wmemstream optarg opterr optind optopt
-pathconf pause pclose perror pipe pipe2 popen posix_memalign posix_openpt pread pread64 printf printf_s profil
-program_invocation_name program_invocation_short_name pselect psiginfo psignal psort pthreadlocinfo pthreadmbcinfo
-ptsname ptsname_r putc putc_unlocked putchar putchar_unlocked putenv puts putw putwc putwc_unlocked putwchar
-putwchar_unlocked pwrite pwrite64 qecvt qecvt_r qfcvt qfcvt_r qgcvt qsort qsort_r qsort_s quick_exit radixsort raise
-rand rand_r random random_data random_r rawmemchr read readlink readlinkat realloc reallocarray reallocf realpath
-remove rename renameat renameat2 revoke rewind rindex rmdir rmtmp rpmatch sa_handler sa_sigaction sbrk scanf scanf_s
-sched_get_priority_max sched_get_priority_min sched_getaffinity sched_getcpu sched_getparam sched_getscheduler
-sched_param sched_priority sched_rr_get_interval sched_setaffinity sched_setparam sched_setscheduler sched_yield
-secure_getenv seed48 seed48_r select sem_clockwait sem_close sem_destroy sem_getvalue sem_init sem_open sem_post
-sem_timedwait sem_trywait sem_unlink sem_wait setbuf setbuffer setdomainname setegid setenv seteuid setgid sethostid
-sethostname setitimer setjmp setlinebuf setlocale setlogin setmode setns setpgid setpgrp setprogname setregid
-setresgid setresuid setreuid setsid setstate setstate_r settimeofday setuid setusershell setvbuf si_addr si_addr_lsb
-si_arch si_band si_call_addr si_fd si_int si_lower si_overrun si_pid si_pkey si_ptr si_status si_stime si_syscall
-si_timerid si_uid si_upper si_utime si_value sigabbrev_np sigaction sigaddset sigaltstack sigandset sigblock
-sigcontext sigdelset sigdescr_np sigemptyset sigev_notify_attributes sigev_notify_function sigevent sigfillset
-siggetmask sighold sigignore siginterrupt sigisemptyset sigismember sigjmp_buf siglongjmp signal signbit signgam
-sigorset sigpause sigpending sigprocmask sigqueue sigrelse sigreturn sigset sigsetmask sigstack sigsuspend
-sigtimedwait sigval sigwait sigwaitinfo sleep snprintf snwprintf sprintf sprintf_s sradixsort srand srand48 srand48_r
-sranddev srandom srandom_r srandomdev sscanf sscanf_s ssignal stat stat64 stderr stdin stdout stpcpy stpncpy
-strcasecmp strcasecmp_l strcasestr strcat strcat_s strchr strchrnul strcmp strcmpi strcoll strcoll_l strcpy strcpy_s
-strcspn strdup strerror strerror_l strerror_r strerror_s strerrordesc_np strerrorname_np strfromd strfromf strfroml
-strfry strftime strftime_l stricmp strlcat strlcpy strlen strlwr strlwr_l strmode strncasecmp strncasecmp_l strncat
-strncat_s strncmp strncpy strncpy_s strndup strnicmp strnlen strnlen_s strnset strnstr strpbrk strptime strptime_l
-strrchr strrev strsep strset strsignal strspn strstr strtod strtod_l strtof strtof_l strtoimax strtok strtok_r
-strtok_s strtol strtol_l strtold strtold_l strtoll strtoll_l strtonum strtoq strtoul strtoul_l strtoull strtoull_l
-strtoumax strtouq strupr strverscmp strxfrm strxfrm_l swab swprintf swprintf_s swscanf swscanf_s symlink symlinkat
-sync syncfs sys_errlist sys_nerr syscall sysconf system sysv_signal tcgetpgrp tcsetpgrp tempnam textdomain tgkill
-threadlocaleinfostruct threadlocinfo threadmbcinfostruct time timeb timegm timelocal timer_create timer_delete
-timer_getoverrun timer_gettime timer_settime timespec timespec_get timespec_getres timeval timex timezone
-timingsafe_bcmp tm tmpfile tmpfile64 tmpfile_s tmpnam tmpnam_r tmpnam_s toascii tolower tolower_l toupper toupper_l
-towctrans towctrans_l towlower towlower_l towupper towupper_l truncate truncate64 ttyname ttyname_r ttyslot tzname
-tzset u_char u_int u_long u_short ualarm uint ulong ultoa undelete ungetc ungetwc unlink unlinkat unlockpt unsetenv
-unshare uselocale ushort usleep utimes va_list valloc vasprintf vdprintf vfork vfprintf vfprintf_s vfscanf vfscanf_s
-vfwprintf vfwprintf_s vfwscanf vfwscanf_s vhangup vprintf vprintf_s vscanf vscanf_s vsnprintf vsnprintf_s vsnwprintf
-vsprintf vsprintf_s vsscanf vsscanf_s vswprintf vswprintf_s vswscanf vswscanf_s vwprintf vwprintf_s vwscanf vwscanf_s
-wait wait3 wait4 waitid waitpid wcpcpy wcpncpy wcrtomb wcrtomb_s wcscasecmp wcscasecmp_l wcscat wcscat_s wcschr
-wcschrnul wcscmp wcscoll wcscoll_l wcscpy wcscpy_s wcscspn wcsdup wcsftime wcsftime_l wcsicmp wcsicoll wcslcat wcslcpy
-wcslen wcslwr wcsncasecmp wcsncasecmp_l wcsncat wcsncat_s wcsncmp wcsncpy wcsncpy_s wcsnicmp wcsnlen wcsnlen_s
-wcsnrtombs wcsnset wcspbrk wcsrchr wcsrev wcsrtombs wcsrtombs_s wcsset wcsspn wcsstr wcstod wcstod_l wcstof wcstof_l
-wcstoimax wcstok wcstok_s wcstol wcstol_l wcstold wcstold_l wcstoll wcstoll_l wcstombs wcstombs_s wcstoq wcstoul
-wcstoul_l wcstoull wcstoull_l wcstoumax wcstouq wcsupr wcswcs wcswidth wcsxfrm wcsxfrm_l wctob wctomb wctomb_s wctrans
-wctrans_l wctype wctype_l wcwidth wmemchr wmemcmp wmemcpy wmemcpy_s wmemmove wmemmove_s wmempcpy wmemset wpopen
-wprintf wprintf_s write wscanf wscanf_s zopen
-""".split())
 
 
 # Signs CMake or Ninja read as something else, in the path of a project.
@@ -171,49 +71,227 @@ def path_fixes(path: str, windows: bool = os.name == "nt") -> List[str]:
     return [f"net use P: {share}    (gives the share a drive letter; then cd P:{path[len(share):]})"]
 
 
-def in_c_library(name: str) -> bool:
-    return name in C_LIBRARY or name.startswith("pthread_") or name.endswith("_t") or \
-        name in C_MATH or re.sub(r"(?:f|l|b?f(?:16|32|64|128)x?)$", "", name) in C_MATH
+_words: Tuple[FrozenSet[str], ...] = ()
 
 
-def problem(name: str) -> str:
-    if not re.fullmatch(r"[a-z][a-z0-9_]{1,100}", name):
-        return f"'{name}' must match [a-z][a-z0-9_]+ (2-101 characters), it is also the C++ namespace"
-    if "__" in name:
-        return f"'{name}' cannot contain '__', reserved by C++"
-    if name in RESERVED_CMAKE_CTEST:
-        return f"'{name}' is a reserved CMake/CTest target name"
-    if name in CMAKE_FALSE:
-        return f"'{name}' means false in CMake"
-    if name in RESERVED_CXX_NAMESPACE or re.fullmatch(r"std[0-9]+", name):
-        return f"'{name}' is a reserved C++ keyword or namespace name"
-    if name in RESERVED_MACROS:
-        return f"'{name}' is a macro GCC/Clang predefine in GNU modes"
-    if name in RESERVED_WINDOWS:
-        return f"'{name}' is a reserved Windows device name"
-    if name in WINDOWS_MACROS:
-        return f"'{name}' is a macro of windows.h"
-    if name in LINK_KEYWORDS:
-        return f"'{name}' is a keyword of CMake's target_link_libraries()"
-    if name in IGNORED_FOLDERS:
-        return f"'{name}' is a folder git ignores (.gitignore), so src/{name}/ would never be committed"
-    if name in KIT_TARGETS:
-        return f"'{name}' is a target the kit makes itself (NAME::{name})"
-    if name in C_LIBRARIES:
-        return f"'{name}' is a library of the C library's own (-l{name}), so programs would not find yours"
-    if in_c_library(name):
-        return f"'{name}' is a name of the C library, which a C++ namespace can't have too"
+def taken(word: str, inner: bool = False) -> bool:
+    """Whether C++, its C library or a system's headers have this word already
+    (names.txt), so that no namespace can be called that. In another namespace
+    (`inner`) only keywords and macros are in the way."""
+    global _words
+    if not _words:
+        kit = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(kit, "names.txt"), encoding="utf-8") as file:
+            language, _, library = file.read().partition("\n# The C library")
+        _words = tuple(frozenset(each for line in part.splitlines() if not line.startswith("#")
+                                 for each in line.split()) for part in (language, library))
+    language, library = _words
+    return word in language or not inner and (
+        word in library or word.startswith("pthread_") or word.endswith("_t") or f"{word}*" in library
+        or re.fullmatch(r"std[0-9]+", word) is not None
+        or re.sub(r"(?:f|l|b?f(?:16|32|64|128)x?)$", "", word) + "*" in library)
+
+
+def identifier(name: str) -> str:
+    """The name as C++ and CMake's variables can have it: my-lib is my_lib,
+    notepad++ is notepadpp, and 3d is n3d."""
+    word = re.sub(r"[^A-Za-z0-9_]", "_", name.replace("++", "pp"))
+    return f"n{word}" if word[:1].isdigit() else word
+
+
+def namespace(name: str) -> str:
+    """The C++ namespace of a name: time is time_, C has a time() already."""
+    word = identifier(name)
+    return f"{word}_" if taken(word) else word
+
+
+def namespace_problem(words: str) -> str:
+    """Why C++ can't have this namespace (a::b is one in another), or ''."""
+    for place, word in enumerate(words.split("::")):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", word):
+            return f"'{words}' is no C++ namespace: letters, digits and _, no digit first, and :: between two"
+        if "__" in word or word.startswith("_"):
+            return f"'{word}' is C++'s own: names with '__', or a '_' first, are kept for the compiler"
+        if taken(word, inner=place > 0):
+            return f"C++, its C library or a system's headers have a '{word}' already"
     return ""
 
 
-def name_forms(name: str) -> List[str]:
-    return [name.upper(), name[:1].upper() + name[1:], name]
+_PROJECT = re.compile(r"^[ \t]*project[ \t]*\(\s*(?:\"([^\"\n$]+)\"|([A-Za-z0-9_.+-]+))", re.MULTILINE | re.IGNORECASE)
 
 
-def name_pattern(name: str) -> "re.Pattern[bytes]":
-    upper, title, lower = (re.escape(form.encode()) for form in name_forms(name))
-    forms = upper + rb"(?![A-Za-z0-9])|" + title + rb"(?![a-z0-9])|" + lower + rb"(?![a-z0-9])"
-    return re.compile(rb"(?<![A-Za-z0-9_])(_*)(" + forms + rb")")
+def project_name(text: str) -> str:
+    """The name in a CMakeLists.txt's project() call, or ''."""
+    found = _PROJECT.search(text)
+    return found.group(1) or found.group(2) if found else ""
+
+
+def suggestion(name: str) -> str:
+    """The name with nothing in it that can't be, or ''."""
+    plain = unicodedata.normalize("NFKD", name.replace("\u00df", "ss")).encode("ascii", "ignore").decode()
+    plain = re.sub(r"([-_.])[-_.]+", r"\1", re.sub(r"[^A-Za-z0-9_.+-]+", "-", plain)).strip("-_.+")
+    return plain if plain != name and not problem(plain) else ""
+
+
+def problem(name: str) -> str:
+    """Why a project can't be called that, or ''."""
+    lower = name.lower()
+    if not NAME.fullmatch(name) or "__" in identifier(name) or name[-1] in "-.":
+        why = "has two signs in a row" if NAME.fullmatch(name) and "__" in identifier(name) else \
+            f"ends with a '{name[-1]}'" if NAME.fullmatch(name) else "can't be a project's name"
+        better = suggestion(name)
+        return f"'{name}' {why}: a name is 2-101 letters (A-Z), digits and _ - . +, a letter or a digit first" + \
+            (f", like {better}" if better else "")
+    if name in RESERVED_CMAKE_CTEST:
+        return f"'{name}' is a reserved CMake/CTest target name"
+    if lower in CMAKE_FALSE or lower.endswith("-notfound"):
+        return f"'{name}' means false in CMake"
+    if lower.split(".")[0] in RESERVED_WINDOWS:
+        return f"'{name}' is a reserved Windows device name"
+    if name in LINK_KEYWORDS:
+        return f"'{name}' is a keyword of CMake's target_link_libraries()"
+    if lower in IGNORED_FOLDERS:
+        return f"'{name}' is a folder git ignores (.gitignore), so src/{name}/ would never be committed"
+    if name in KIT_TARGETS:
+        return f"'{name}' is a target the kit makes itself (NAME::{name})"
+    if lower in C_LIBRARIES:
+        return f"'{name}' is a library of the compiler's own (-l{name}), so programs would not find yours"
+    return ""
+
+
+CODE_EXTS = tuple(f".{ext}" for ext in (
+    "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "ipp", "tpp", "txx", "inl", "ixx", "cppm", "m",
+    "mm", "cu"))
+# C and C++ that is no code: comments, strings, and what #include names
+_C_PARTS = re.compile(r"""
+    (?P<comment> //(?:\\\r?\n|[^\n])* | /\*.*?(?:\*/|\Z) )
+  | (?P<text> \#[ \t]*(?:include|import)[ \t]*(?:<[^>\n]*>|"[^"\n]*") | __has_include[ \t]*\([^)\n]*\)
+    | (?:u8|[uUL])?R"(?P<end>[^()\\\s]{0,16})\(.*?(?:\)(?P=end)"|\Z)
+    | "(?:\\.|[^"\\\n])*" | (?<![A-Za-z0-9_])'(?:\\.|[^'\\\n])+' )""", re.DOTALL | re.VERBOSE)
+_PYTHON_PARTS = re.compile(r"""
+    (?P<text> \#[^\n]* | (?P<end>\"\"\"|\'\'\').*?(?:(?P=end)|\Z) | "(?:\\.|[^"\\\n])*" | '(?:\\.|[^'\\\n])*' )""",
+                           re.DOTALL | re.VERBOSE)
+_FENCE = re.compile(r"^[ \t]*```[ \t]*(?:c|cc|cpp|c\+\+|cxx|h|hpp)[ \t]*\r?\n(?P<code>.*?)^[ \t]*```",
+                    re.DOTALL | re.MULTILINE | re.IGNORECASE)
+# What CMake calls after the name as it is, not after a prefix in capitals
+_CMAKES = re.compile(r"_(?:FOUND|NOT_FOUND_MESSAGE|DIR|ROOT|FIND_[A-Z_]+|CONFIG|CONSIDERED_[A-Z]+|SOURCE_DIR|"
+                     r"BINARY_DIR|IS_TOP_LEVEL|DESCRIPTION|HOMEPAGE_URL|VERSION(?:_(?:MAJOR|MINOR|PATCH|TWEAK))?)(?![A-Za-z0-9_])")
+
+
+class Names:
+    """Everything a project called `name` is called."""
+
+    def __init__(self, name: str, spaces: str = "") -> None:
+        self.name = name
+        self.word = identifier(name)
+        self.namespace = spaces or namespace(name)
+        self.upper = self.word.upper()
+        self.title = self.word[:1].upper() + self.word[1:]
+        self.package = name.lower()
+
+
+class Renamer:
+    """Gives the files of a project another name, each place its own form of it."""
+
+    def __init__(self, old: Names, new: Names) -> None:
+        self.old, self.new = old, new
+        forms: Dict[str, str] = {}
+        for form in (old.name, old.word, old.package, old.upper, old.title):  # the one it is read as at a tie
+            forms.setdefault(form, r"(?![A-Za-z0-9])" if form == old.upper not in (old.name, old.title) else
+                             r"(?![a-z0-9])")
+        if old.namespace != old.word:
+            forms[old.namespace] = r"(?![A-Za-z0-9_])"
+        spelled = "|".join(re.escape(form) + forms[form] for form in sorted(forms, key=len, reverse=True))
+        self.pattern = re.compile(rf"(?<![A-Za-z0-9_])(?P<under>_*)(?P<form>{spelled})")
+
+    def _form(self, found: "re.Match[str]", code: str) -> str:
+        """What the form found becomes, in `code` ('c', 'python' or '')."""
+        old, new, text, after = self.old, self.new, found.group("form"), found.string[found.end():found.end() + 40]
+        before = found.string[max(0, found.start() - 40):found.start()]
+        under, longer = found.group("under"), re.match(r"_[A-Za-z0-9]", after) is not None
+        if text == old.upper and re.match(r"_[A-Z0-9]", after) and not _CMAKES.match(after):
+            return new.upper
+        names_a_space = re.search(r"\b(?:namespace|NAMESPACE)[ \t]+(?:\w+::)*$", before) is not None
+        if text == old.namespace and not under and not longer and (code == "c" or names_a_space):
+            outer = new.namespace[:-len(old.namespace)] if new.namespace.endswith(f"::{old.namespace}") else ""
+            return text if outer and before.endswith(outer) else new.namespace
+        if code == "c":
+            if text == old.word:
+                whole = text + re.match(r"\w*", after).group()  # type: ignore[union-attr]
+                # time() and time_t are C's, whatever the project is called
+                return text if old.namespace != old.word and not under and taken(whole) else new.word
+            order = ("upper", "title", "name", "package")
+        elif code == "python":
+            order = ("title", "word", "upper", "name", "package") if after[:1].isupper() else \
+                ("word", "upper", "title", "name", "package")
+        elif under:
+            order = ("word", "upper", "title", "name", "package")
+        elif re.match(r"/(?:[0-9]|\[|\{)", after) or code == "recipe":  # a Conan reference, or the recipe's name
+            order = ("package", "name", "word", "upper", "title")
+        else:
+            order = ("name", "package", "word", "upper", "title")
+        if text == f"{old.word}_":  # read as the namespace, but this is the name and a _ after it
+            return f"{getattr(new, order[0])}_"
+        return next((getattr(new, each) for each in order if text == getattr(old, each)), text)
+
+    def _some(self, text: str, code: str = "") -> str:
+        return self.pattern.sub(lambda found: found.group("under") + self._form(found, code), text)
+
+    def _parts(self, text: str, parts: "re.Pattern[str]", code: str) -> str:
+        pieces, at = [], 0
+        for part in parts.finditer(text):
+            pieces.append(self._some(text[at:part.start()], code))
+            inside = part.group()
+            if part.lastgroup == "comment" or parts is _C_PARTS and part.group("comment"):
+                # what a comment says of name:: or of a namespace is about the code
+                pieces.append(self.pattern.sub(lambda found: found.group("under") + self._form(
+                    found, "c" if found.string.startswith("::", found.end()) else ""), inside))
+            else:
+                pieces.append(self._some(inside))
+            at = part.end()
+        return "".join([*pieces, self._some(text[at:], code)])
+
+    def path(self, name: str) -> str:
+        """A file's or folder's name."""
+        return self._some(name)
+
+    def text(self, path: str, data: bytes) -> bytes:
+        """What the file at `path` has in it."""
+        text = data.decode("latin-1")  # every byte is one letter, whatever the file is written in
+        base = os.path.basename(path).lower()
+        base = base[:-3] if base.endswith(".in") else base
+        if not self.pattern.search(text):
+            return data
+        if base.endswith(CODE_EXTS):
+            text = self._parts(text, _C_PARTS, "c")
+        elif base.endswith(".py"):
+            if base == "conanfile.py":
+                text = re.sub(r"^([ \t]*name[ \t]*=[ \t]*)([\"'])(.*?)\2",
+                              lambda m: f"{m.group(1)}{m.group(2)}{self._some(m.group(3), 'recipe')}{m.group(2)}\0",
+                              text, count=1, flags=re.MULTILINE)
+                done, _, rest = text.rpartition("\0")
+                line = done.rfind("\n") + 1 if done else 0
+                text = self._parts(done[:line], _PYTHON_PARTS, "python") + done[line:] + \
+                    self._parts(rest, _PYTHON_PARTS, "python")
+            else:
+                text = self._parts(text, _PYTHON_PARTS, "python")
+        elif base.endswith((".md", ".markdown")):
+            pieces, at = [], 0
+            for fence in _FENCE.finditer(text):
+                pieces += [self._some(text[at:fence.start("code")]), self._parts(fence.group("code"), _C_PARTS, "c")]
+                at = fence.end("code")
+            text = "".join([*pieces, self._some(text[at:])])
+        else:
+            text = self._some(text)
+        return text.encode("latin-1")
+
+    def left(self, path: str, data: bytes) -> Iterator[Tuple[int, str]]:
+        """The lines that have the old name although all was renamed."""
+        renamed = self.text(path, data)
+        if renamed != data:
+            for number, (now, then) in enumerate(zip(data.splitlines(), renamed.splitlines()), 1):
+                if now != then:
+                    yield number, now.decode("utf-8", "replace").strip()
 
 
 def template_folder(kit_root: str) -> str:
@@ -223,6 +301,10 @@ def template_folder(kit_root: str) -> str:
         if kit_root and os.path.isfile(os.path.join(folder, "CMakePresets.json")):
             return folder
     return ""
+
+
+def _bytes(pattern: "re.Pattern[str]") -> "re.Pattern[bytes]":
+    return re.compile(pattern.pattern.encode("ascii"))
 
 
 def _lines_with(pattern: "re.Pattern[bytes]", top: str, suffixes: Tuple[str, ...] = ()) -> List[str]:
@@ -254,7 +336,9 @@ def kit_uses(name: str, kit: str, template: str = "") -> List[str]:
     can have it without meaning the project: in the files a new project gets
     (`template`), and as a keyword of the kit's CMake functions. Without the
     template any word of the kit's code counts, which is more than needed."""
+    names = Names(name)
+    words = _bytes(Renamer(names, names).pattern)
     if not template:
-        return _lines_with(name_pattern(name), kit, KIT_CODE)
-    keyword = re.compile(rb"(?<![A-Za-z0-9_])" + re.escape(name.upper().encode()) + rb"(?![A-Za-z0-9])")
-    return _lines_with(name_pattern(name), template) + _lines_with(keyword, kit, (".cmake",))
+        return _lines_with(words, kit, KIT_CODE)
+    keyword = re.compile(rb"(?<![A-Za-z0-9_])" + names.upper.encode() + rb"(?![A-Za-z0-9])")
+    return _lines_with(words, template) + _lines_with(keyword, kit, (".cmake",))

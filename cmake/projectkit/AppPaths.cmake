@@ -1,17 +1,20 @@
 include_guard(GLOBAL)
 
-# pk_add_app_paths(NAME <app> TARGETS <executable>... [LANGUAGE C|CXX])
+# pk_add_app_paths(NAME <app> TARGETS <executable>... [LANGUAGE C|CXX]
+#   [NAMESPACE <namespace>])
 #
 # Generates <build>/generated/<app>/app_paths.{hpp,cpp} (CXX) or
 # app_paths.{h,c} (C) from the templates in templates/app_paths/ and compiles
 # them into each target. C++ code includes <<app>/app_paths.hpp> and calls
 # '<app>::app_paths()'; C code includes <<app>/app_paths.h> and calls
 # '<app>_app_paths()'. LANGUAGE defaults to CXX when C++ is enabled, else C.
+# NAMESPACE is another C++ namespace than the app's name (a::b too); one that
+# can't be a namespace gets the form pk_namespace() gives it (my-app: my_app).
 #
 # pk_create_app calls this for every application (opt out with
 # NO_APP_PATHS); call it yourself for executables made with add_executable.
 function(pk_add_app_paths)
-  set(one_value_args NAME LANGUAGE)
+  set(one_value_args NAME LANGUAGE NAMESPACE)
   set(multi_value_args TARGETS)
   cmake_parse_arguments(ARG "" "${one_value_args}" "${multi_value_args}" ${ARGN})
 
@@ -56,11 +59,16 @@ function(pk_add_app_paths)
   # configure_file replaces @NAME@ with the value of the CMake variable NAME;
   # each value is just a variable set in this function's scope.
 
-  string(MAKE_C_IDENTIFIER "${ARG_NAME}" PK_APP_NAMESPACE)
+  if(ARG_NAMESPACE)
+    set(PK_APP_NAMESPACE "${ARG_NAMESPACE}")
+  else()
+    pk_namespace(PK_APP_NAMESPACE "${ARG_NAME}")
+  endif()
   set(PK_APP_NAME "${ARG_NAME}")
   set(PK_APP_VERSION "${PROJECT_VERSION}")
-  set(PK_APP_C_PREFIX "${PK_APP_NAMESPACE}")
-  string(TOUPPER "${PK_APP_NAMESPACE}" PK_APP_C_MACRO_PREFIX)
+  pk_identifier(PK_APP_C_PREFIX "${ARG_NAME}")
+  string(TOUPPER "${PK_APP_C_PREFIX}" PK_APP_C_MACRO_PREFIX)
+  string(TOLOWER "${PK_APP_C_PREFIX}" file_set)
 
   # CMAKE_INSTALL_PREFIX should NOT reach generated code.
   if(IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
@@ -115,7 +123,7 @@ function(pk_add_app_paths)
   # build. @ONLY will only expand '@...@' and not '${...}'. Generated files go
   # to the build tree, not source tree.
 
-  set(template_dir "${PK_MODULE_DIR}/templates/app_paths")
+  set(template_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/app_paths")
   set(generated_root "${PROJECT_BINARY_DIR}/generated")
   set(out_dir "${generated_root}/${ARG_NAME}")
 
@@ -153,7 +161,7 @@ function(pk_add_app_paths)
         "${source}")
     target_sources(${target}
       PRIVATE
-        FILE_SET    pk_app_paths_${PK_APP_NAMESPACE}_${source_ext}
+        FILE_SET    pk_app_paths_${file_set}_${source_ext}
         TYPE        HEADERS
         BASE_DIRS   "${generated_root}"
         FILES       "${header}")

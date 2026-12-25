@@ -152,3 +152,26 @@ def test_pk_setup_stops_at_a_saved_kit(tmp_path):
     code, out, found = shared_kit(tmp_path, "kit = mykit\n")
     assert (code, found) == (1, "")
     assert "names the saved kit 'mykit'" in out and "pk kit pull --changes" in out
+
+
+# The cache of Conan's packages is made again when a file that says which packages changes, wherever the tree has it
+@needs_bash
+@pytest.mark.parametrize("conf, expected", [
+    ("", ("profiles", "conanfile.py", "deps.json", "conan.lock")),
+    ("deps = conan\nlock=conan/conan.lock   # both\nPK_TREE_RECIPE = \"conan\"\nprofiles = conan/profiles\r\n",
+     ("conan/profiles", "conan/conanfile.py", "conan/deps.json", "conan/conan.lock")),
+    ("deps = .\nomit = tools\n", ("profiles", "conanfile.py", "deps.json", "conan.lock"))])
+def test_the_cache_key_follows_the_tree(tmp_path, conf, expected):
+    action = yaml.safe_load((ROOT / ".github/actions/pk-setup/action.yml").read_text(encoding="utf-8"))
+    step = next(step for step in action["runs"]["steps"] if step.get("id") == "tree")
+    if conf:
+        (tmp_path / ".pk").mkdir()
+        (tmp_path / ".pk/tree.conf").write_bytes(conf.encode())
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
+                          env={**os.environ, "GITHUB_OUTPUT": str(tmp_path / "output")})
+    assert done.returncode == 0, done.stderr
+    outputs = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+    assert (outputs["profiles"], outputs["recipe"], outputs["deps"], outputs["lock"]) == expected
+    key = next(step for step in action["runs"]["steps"] if step.get("id") == "conan-key")
+    for name in outputs:
+        assert f"steps.tree.outputs.{name}" in key["env"]["HASH"]

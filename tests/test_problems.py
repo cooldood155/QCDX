@@ -15,7 +15,7 @@ from conftest import ROOT, requires_git
 sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 
 from pklib import problems as P  # noqa: E402
-from pklib import readers, steps  # noqa: E402
+from pklib import readers, steps, systems  # noqa: E402
 
 KIT_DOCS = ROOT / "cmake" / "projectkit" / "docs"
 
@@ -441,6 +441,23 @@ def test_a_missing_runtime_library(step, tool, text, tmp_path):
 def test_visual_studios_runtime_library(step, tool, text):
     code, why, fixes, *_ = P.diagnose(step, tool, text)
     assert code == "PK300" and "gcc" not in why and "C++ AddressSanitizer" in fixes[0]["say"], (why, fixes)
+
+
+# On Windows the hint names a compiler that has them: not GCC, nor Clang next to it in MSYS2
+@pytest.mark.parametrize("text, wanted", [
+    ("  GCC has no sanitizers on Windows. Visual Studio's compiler has the\n  address sanitizer, and Clang\n",
+     "CLANG64"),
+    ("-- The CXX compiler identification is Clang 23.1.8\n  This toolchain cannot build with\n"
+     "  -fsanitize=address,undefined; the runtime library is probably not\n  installed\n", "CLANG64"),
+    ("-- The CXX compiler identification is Clang 21.1.0 with MSVC-like command-line\n  This toolchain cannot build "
+     "with /fsanitize=address; the runtime library\n  is probably not installed\n", "CLANG64"),
+    ("  The current compiler (Clang) cannot link libFuzzer, which comes with Clang\n", "pk fuzz")])
+def test_sanitizers_on_windows(text, wanted, monkeypatch):
+    monkeypatch.setattr(systems, "host_platform", lambda: "windows")
+    monkeypatch.setenv("MINGW_PACKAGE_PREFIX", "mingw-w64-ucrt-x86_64")
+    code, _why, fixes, *_ = P.diagnose("configure", "cmake", f"CMake Error at x.cmake:1 (message):\n{text}")
+    said = "\n".join(fix["say"] for fix in fixes)
+    assert code == "PK300" and "--toolchain=msvc" in said and wanted in said and "compiler-rt" not in said, said
 
 
 # Build files a crash or a full disk left broken, which pk makes again by itself

@@ -73,16 +73,21 @@ def no_runtime(text: str, context: Context) -> Optional[Diagnosis]:
         return None
     msvc = re.search(r"\bLNK\d+: $", text[:found.start()])
     return Diagnosis("PK300", f"the compiler's runtime library for this option is not installed: {found.group(1)}",
-                     runtime_fixes("msvc" if msvc else "clang" if "clang_rt" in found.group(1) else "gcc"))
+                     runtime_fixes("msvc" if msvc else "clang" if "clang_rt" in found.group(1) else "gcc",
+                                   not re.search(r"profile|gcov", found.group(1))))
 
 
-def runtime_fixes(kind: str) -> List[Dict[str, object]]:
-    """How to get the runtime of the sanitizers and coverage."""
+def runtime_fixes(kind: str, sanitizer: bool) -> List[Dict[str, object]]:
+    """How to get the runtime of a sanitizer or of coverage."""
     from .. import systems
 
-    return [fix_hint(systems.runtime_hint(kind)),
-            fix_hint("another compiler (pk build --toolchain=NAME), or build without the option (--no-coverage, "
-                     "--no-sanitize)")]
+    environment = os.environ.get("MINGW_PACKAGE_PREFIX", "")
+    if kind == "clang-cl" or sanitizer and kind == "clang" and environment and "-clang-" not in environment:
+        hints = systems.sanitizer_hints()
+    else:
+        hints = [systems.runtime_hint(kind)]
+    return [*map(fix_hint, hints), fix_hint("another compiler (pk build --toolchain=NAME), or build without the "
+                                            "option (--no-coverage, --no-sanitize)")]
 
 
 @reader("build", order=40)

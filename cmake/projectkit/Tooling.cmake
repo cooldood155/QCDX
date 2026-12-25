@@ -12,11 +12,11 @@ macro(pk_setup_tooling)
     PROPERTY STRINGS memcheck helgrind drd)
 
   set(${PK_PREFIX}_FUZZER "off" CACHE STRING
-    "Fuzzing engine for fuzz/ targets: off, libfuzzer or afl")
+    "What runs the fuzz tests: off (the inputs that are there), libfuzzer or afl")
   set_property(CACHE ${PK_PREFIX}_FUZZER PROPERTY STRINGS off libfuzzer afl)
 
   set(${PK_PREFIX}_FUZZ_SECONDS "45" CACHE STRING
-    "How long each fuzz target runs when driven by ctest")
+    "How long libFuzzer looks for inputs in each fuzz test")
 
   if(NOT ${PK_PREFIX}_VALGRIND_TOOL MATCHES "^(memcheck|helgrind|drd)$")
     message(FATAL_ERROR
@@ -28,6 +28,12 @@ macro(pk_setup_tooling)
     message(FATAL_ERROR
       "${PK_PREFIX}_FUZZER must be off, libfuzzer or afl, NOT "
       "'${${PK_PREFIX}_FUZZER}'")
+  endif()
+
+  if(NOT ${PK_PREFIX}_FUZZ_SECONDS MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR
+      "${PK_PREFIX}_FUZZ_SECONDS must be a whole number of seconds, NOT "
+      "'${${PK_PREFIX}_FUZZ_SECONDS}'")
   endif()
 
   set(_pk_tooling_labels "")
@@ -80,43 +86,58 @@ macro(pk_setup_tooling)
     add_library(${PROJECT_NAME}::fuzzing ALIAS ${PROJECT_NAME}_fuzzing)
 
     if(${PK_PREFIX}_FUZZER STREQUAL "libfuzzer")
-      include(CheckCXXSourceCompiles)
+      include(CheckSourceCompiles)
+      pk_main_language(_pk_fuzz_lang)
 
+      # Every target of the project counts what of its code an input reaches,
+      # which is how libFuzzer finds the next one; only a fuzz test links its
+      # main(). MSVC's comes in with the compile option.
       if(${PK_PREFIX}_COMPILER_IS_MSVC)
         set(_pk_fuzz_flag "/fsanitize=fuzzer")
-        set(_pk_fuzz_no_link_flag "/fsanitize=fuzzer-no-link")
+        target_compile_options(${PROJECT_NAME}_fuzzing INTERFACE "${_pk_fuzz_flag}")
+        target_compile_options(${PROJECT_NAME}_options INTERFACE
+          "/fsanitize-coverage=edge"
+          "/fsanitize-coverage=inline-8bit-counters"
+          "/fsanitize-coverage=trace-cmp"
+          "/fsanitize-coverage=trace-div")
       else()
         set(_pk_fuzz_flag "-fsanitize=fuzzer")
-        set(_pk_fuzz_no_link_flag "-fsanitize=fuzzer-no-link")
+        set(CMAKE_REQUIRED_LINK_OPTIONS "${_pk_fuzz_flag}")
+        target_link_options(${PROJECT_NAME}_fuzzing INTERFACE "${_pk_fuzz_flag}")
+        target_compile_options(${PROJECT_NAME}_options INTERFACE "-fsanitize=fuzzer-no-link")
+        target_link_options(${PROJECT_NAME}_options INTERFACE "-fsanitize=fuzzer-no-link")
       endif()
 
       set(CMAKE_REQUIRED_FLAGS "${_pk_fuzz_flag}")
-      set(CMAKE_REQUIRED_LINK_OPTIONS "${_pk_fuzz_flag}")
-      check_cxx_source_compiles(
-        "#include <cstddef>\n#include <cstdint>\nextern \"C\" int LLVMFuzzerTestOneInput(const uint8_t*, size_t) { return 0; }\n"
-        ${PK_PREFIX}_HAS_LIBFUZZER)
+      check_source_compiles(${_pk_fuzz_lang}
+        "#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern \"C\"
+#endif
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) { return data && size ? 0 : 0; }
+" ${PK_PREFIX}_HAS_LIBFUZZER)
       unset(CMAKE_REQUIRED_FLAGS)
       unset(CMAKE_REQUIRED_LINK_OPTIONS)
 
       if(NOT ${PK_PREFIX}_HAS_LIBFUZZER)
         message(FATAL_ERROR
-          "The current compiler (${CMAKE_CXX_COMPILER_ID}) cannot link "
-          "libFuzzer. Runtime libraries might be missing")
+          "The current compiler (${CMAKE_${_pk_fuzz_lang}_COMPILER_ID}) cannot link "
+          "libFuzzer, which comes with Clang (in a package of its own on some "
+          "systems: compiler-rt) and with Visual Studio's compiler")
       endif()
-
-      target_compile_options(${PROJECT_NAME}_fuzzing INTERFACE
-        "$<IF:$<BOOL:${${PK_PREFIX}_COMPILER_IS_MSVC}>,${_pk_fuzz_flag},${_pk_fuzz_no_link_flag}>")
-      target_link_options(${PROJECT_NAME}_fuzzing INTERFACE "${_pk_fuzz_flag}")
     else()
       if(${PK_PREFIX}_COMPILER_IS_MSVC)
         message(FATAL_ERROR "AFL++ is unsupported natively on Windows/MSVC")
       endif()
 
-      get_filename_component(_pk_compiler_name "${CMAKE_CXX_COMPILER}" NAME)
+      pk_main_language(_pk_fuzz_lang)
+      get_filename_component(_pk_compiler_name "${CMAKE_${_pk_fuzz_lang}_COMPILER}" NAME)
       if(NOT _pk_compiler_name MATCHES "^afl-")
         message(FATAL_ERROR
           "${PK_PREFIX}_FUZZER=afl needs an AFL++ compiler wrapper. Configure "
-          "with CXX=afl-clang-fast++ or CXX=afl-g++-fast")
+          "with CC=afl-clang-fast CXX=afl-clang-fast++ (or afl-gcc-fast and "
+          "afl-g++-fast)")
       endif()
     endif()
 
@@ -126,7 +147,6 @@ macro(pk_setup_tooling)
   endif()
 
   pk_set_state(VALGRIND_COMMAND "${_pk_valgrind_command}")
-  pk_set_state(TOOLING_LABELS "${_pk_tooling_labels}")
 
   if(_pk_tooling_labels)
     list(JOIN _pk_tooling_labels ", " _pk_tooling_summary)

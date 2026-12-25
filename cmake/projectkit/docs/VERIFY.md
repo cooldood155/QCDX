@@ -117,7 +117,7 @@ PK_TYPE_STAGES host_tools_for_cross, cross_build, library_matrix
 | `clean_slate` | Removes `build/`, `stage/`, `_install/`, `compile_commands.json`, the scratch directory and the consumer directory. |
 | `workflow` | `conan install` for the build type, then `cmake --workflow --preset <prefix>-<type>`, which configures, builds and tests. Also checks that `<PREFIX>_BUILD_TESTS` is not off. |
 | `library_matrix` | Configures, builds and runs ctest once per entry in `PK_LIBRARY_TYPES`, so `STATIC`, `SHARED` and `STATIC+SHARED` are all exercised. |
-| `auto_discovery` | Writes a probe source into the scratch directory, rebuilds, and checks the file was picked up. This is what proves `CONFIGURE_DEPENDS` globbing works. |
+| `auto_discovery` | Writes a probe source (`pk_probe.cpp`) into the scratch directory, rebuilds, and checks the file was picked up. This is what proves `CONFIGURE_DEPENDS` globbing works. A library of headers has nothing to compile and skips it. |
 | `install` | Builds the tree again from scratch only when `library_matrix` ran before it, then installs to `stage/`, checks that the package's files are there (Config, ConfigVersion, Targets, `.pc`), prints the `.pc` file and runs `pkg-config` on it when there is one that works. |
 | `consumer` | Generates a throwaway project that sees only installed files and the Conan dependency configs, calls `find_package`, links the imported target and runs the result. |
 | `cpack` | Builds the binary and source packages. |
@@ -192,7 +192,7 @@ PK_BUILD_TYPES="Debug" ./scripts/verify.py run linux-x86_64
 
 | variable | default | purpose |
 | ------------------- | ---------------------------------------------- | ------- |
-| `PK_SCRATCH_DIR` | `$PK_REPO_ROOT/src/$PK_PROJECT/scratch` | Where the auto-discovery stage drops its probe source, and deletes that one again. Point this at a directory that the library globs. |
+| `PK_SCRATCH_DIR` | a `scratch/` where the tree has the library's sources, or the app's without a library: `$PK_REPO_ROOT/src/$PK_PROJECT/scratch` | Where the auto-discovery stage drops its probe source, and deletes that one again. Point this at a directory that the library globs. |
 | `PK_CONSUMER_DIR` | `$TMPDIR/$PK_PROJECT-consumer-<8 hex digits of the project folder>` | Throwaway consumer project location; one per project folder, so two projects of the same name never share one. Verify deletes it, and refuses a folder with other files in it. |
 | `PK_CONSUMER_SOURCE` | empty (a new project's `verify.conf` names `consumer.cpp`) | Path to a real smoke test. Empty means the consumer is `int main() { return 0; }`, which still proves the package resolves and links. |
 | `PK_BUILD_PROFILE` | `$PK_REPO_ROOT/profiles/native` | Conan build profile. |
@@ -278,6 +278,9 @@ presets named `<triple>-debug`, `<triple>-release` and so on.
 `--keep` is the one to use while debugging a failure, since the reset stage
 would otherwise delete the build tree you want to inspect.
 
+On a CI's machine, `pk ci run TARGET` installs what the target needs and then
+runs `verify.py run TARGET` ([`CI.md`](CI.md)).
+
 ## 9. Troubleshooting
 
 | symptom | cause |
@@ -287,7 +290,7 @@ would otherwise delete the build tree you want to inspect.
 | `needs CLANG64's clang first on PATH, this shell is UCRT64` | Expected. Open the CLANG64 shell; `MSYSTEM` cannot be reassigned, because PATH was set by the launcher. |
 | `Conan has not generated dependencies for X yet` | The build type was never installed. Run `./scripts/package.py install --build_type=X`. |
 | `<PREFIX>_BUILD_TESTS=OFF` | `tools.build:skip_test` is set in your Conan profile, so the test stage would silently do nothing. |
-| `probe.cpp was not picked up` | `CONFIGURE_DEPENDS` is not working, or `PK_SCRATCH_DIR` points outside the globbed source directory. |
+| `pk_probe.cpp was not picked up` | `CONFIGURE_DEPENDS` is not working, or `PK_SCRATCH_DIR` points outside the globbed source directory. |
 | `CMakeLists.txt has no project() call` | Set `PK_PROJECT` in the config file. |
 | `build consumer` failed after the library changed | `scripts/helpers/verify/consumer.cpp` still uses what the library had: change it. |
 | Everything fails right after `clean_slate` | Usually a stale `CMakeUserPresets.json` or a toolchain and build type mismatch. Configure once by hand to see the real error. |

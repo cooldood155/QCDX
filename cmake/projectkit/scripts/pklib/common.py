@@ -705,18 +705,16 @@ def has_file(*names: str) -> Callable[[str], bool]:
     return lambda directory: all(os.path.isfile(os.path.join(directory, n)) for n in names)
 
 
-_PROJECT = re.compile(r"^[ \t]*project[ \t]*\(\s*([A-Za-z0-9_.+-]+)", re.MULTILINE)
-
-
 def detect_project(root: str) -> str:
     """Grabs the project name from a root CMakeLists.txt file using a regex
     match; returns an empty string on failure."""
+    from .names import project_name
+
     try:
         with open(os.path.join(root, "CMakeLists.txt"), encoding="utf-8", errors="replace") as file:
-            match = _PROJECT.search(file.read())
+            return project_name(file.read())
     except OSError:
         return ""
-    return match.group(1) if match else ""
 
 
 def typed(prompt: str) -> str:

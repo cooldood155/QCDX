@@ -129,14 +129,28 @@ Commands that edit are transactions: if any step fails, `deps.json` and
 `pk dep help` lists everything and `pk dep <command> --help` shows a command's
 flags. `ls`/`list`, `rm`/`remove` and `update`/`up` are aliases.
 
+### Finding
+
+```bash
+pk dep search json      # every package with json in its name, and its newest version
+pk dep search fmt/*     # all versions of one
+```
+
+It asks Conan's remotes (`conan remote list`).
+
 ### Adding
 
 ```bash
+pk dep add fmt                        # the newest: fmt/[>=12.1.0 <13]
 pk dep add "sqlite3/[>=3.45 <4]"
 pk dep add "catch2/[>=3.7 <4]" --kind test
 pk dep add "ninja/[>=1.12 <2]" --kind tool
 pk dep add "fmt/11.0.2" --option header_only=True --notes "Formatting"
 ```
+
+Without a version `add` looks up the newest one that isn't a preview and takes a
+range from it: up to the next major version, or the next minor one of a `0.x`. A
+version that isn't numbers (`cci.20240501`), or is a year, is taken as it is.
 
 `add` writes the entry, extends `conan.lock` (existing pins stay put), then
 installs the package once with the CMakeDeps generator into
@@ -654,13 +668,12 @@ return {name: dep for name, dep in data.get("packages", {}).items()
 
 ### What still needs Conan
 
-Cross builds take Conan's cross toolchain, so they need the packages on
-Conan, fetch, cpm or the system: vcpkg, conda, spack and xrepo build for this
-machine. `pk verify`, `pk package` and `pk release` build the project inside
-Conan, with the same limit, and need at least one package on Conan. Either
-way they stop with PK301 and say which packages are in the way. The Conan
-files (`conanfile.py`, `conan.lock`, `profiles/`) stay in the project on every
-manager, so switching back is one command.
+Cross builds take Conan's cross toolchain, and `pk verify`, `pk package` and
+`pk release` build the project inside Conan. All of them work with no package on
+Conan, or none at all. What can't go in them is a package vcpkg, conda, spack or
+xrepo built for this machine: they stop with PK301 and say which ones those are.
+The Conan files (`conanfile.py`, `conan.lock`, `profiles/`) stay in the project on
+every manager, and switching back is one command.
 
 ### Which one to take
 

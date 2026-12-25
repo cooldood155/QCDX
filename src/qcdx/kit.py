@@ -18,7 +18,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import errors, registry, resources, system
 from .readme import share_docs
@@ -32,8 +32,9 @@ project that names one. KIT is a version (0.5.0) or a saved kit's name.
 the kits here
   pk kit list [--check]              every installed kit, its size, and the projects using it
   pk kit install [VERSION] [--from=PATH] [--as=NAME] [--force]
-                                     this QCDX's kit; another release's (from PyPI); or one
-                                     from a QCDX checkout, a wheel, or a 'pk kit export' .zip
+                                     the kit this project uses, or this QCDX's; another
+                                     release's (from PyPI); or one from a QCDX checkout, a
+                                     wheel, or a 'pk kit export' .zip
   pk kit remove KIT... [--force] [--yes]
                                      delete installed or saved kits (--force: even if in use)
   pk kit prune [--yes] [--dry-run]   delete the stock kits no known project uses
@@ -372,6 +373,13 @@ def cmd_install(args: List[str]) -> int:
         else:
             raise Fail("PK106", f"pk kit install: unexpected argument {arg}")
     kits = K()
+    if not version and not source and not name:  # in a project on a shared kit it is that one
+        named = kits.shared_ref(str(_project)) if _project else ""
+        if named and kits.is_version(named) and named != own():
+            if kits.find(named) and not force:
+                say(f"kit {named}, which this project uses, is already installed: {short(kits.kit_dir(named))}")
+                return 0
+            version = named
     if version and not kits.is_version(version):
         raise Fail("PK105", f"'{version}' is not a version", fixes=["pk kit install 0.5.0",
                                                                     "pk kit import FILE    (a saved kit)"])
@@ -615,21 +623,40 @@ def rewrite_cmakelists(root: Path, shared: bool) -> Optional[str]:
 def rewrite_exports(root: Path, shared: bool) -> Optional[str]:
     """The recipe's exports_sources lists .pk/kit.conf and .pk/kit.cmake on a
     shared kit ('conan create' builds from them), not otherwise."""
-    path = root / "conanfile.py"
+    def change(entries: List[str]) -> List[str]:
+        return [entry for entry in entries if entry not in EXPORTS] + (list(EXPORTS) if shared else [])
+
+    return changed_exports(root, change)
+
+
+def recipe_file(root: Path) -> Path:
+    """The project's conanfile.py, wherever its tree has it."""
+    return Path(resources.kit_tree().load(str(root)).path(str(root), "recipe"))
+
+
+def changed_exports(root: Path, change: Callable[[List[str]], List[str]]) -> Optional[str]:
+    """The recipe with other exports_sources; None when they stay as they are,
+    or when they aren't written the way the template does it."""
+    from .new import kit_module
+
+    recipe = kit_module("recipe")
+    tree = resources.kit_tree().load(str(root))
+    where = tree.rel("recipe"), tree.rel("deps")
     try:
-        text = path.read_text(encoding="utf-8", errors="surrogateescape")
-    except OSError:
+        text = recipe.to_root(recipe_file(root).read_text(encoding="utf-8", errors="surrogateescape"), *where)
+    except (OSError, recipe.RecipeError):
         return None
-    match = re.search(r"^([ \t]*)exports_sources[ \t]*=[ \t]*\(([^)]*)\)", text, re.MULTILINE)
+    match = recipe.EXPORTS.search(text)
     if not match:
         return None
     entries = re.findall(r'"([^"]*)"', match.group(2))
-    kept = [entry for entry in entries if entry not in EXPORTS] + (list(EXPORTS) if shared else [])
+    kept = change(entries)
     if kept == entries:
         return None
     indent = match.group(1)
     body = ",\n".join(f'{indent}  "{entry}"' for entry in kept)
-    return text[:match.start()] + f"{indent}exports_sources = (\n{body})" + text[match.end():]
+    text = text[:match.start()] + f"{indent}exports_sources = (\n{body})" + text[match.end():]
+    return recipe.from_root(text, *where)
 
 
 def write_front(root: Path, kit: str, old: Optional[str], force: bool) -> List[str]:
@@ -690,6 +717,12 @@ def remove_empty(folder: Path) -> None:
 def ci_warnings(root: Path) -> None:
     """Workflows that run the kit's scripts without pk-setup cannot find a
     shared kit on CI unless they install it."""
+    for path in (root / ".gitlab-ci.yml", root / "azure-pipelines.yml"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"scripts/(pk|verify|package|release|bootstrap)\.py", text) and "kit install" not in text:
+                say(f"  note: {path.name} runs the kit's scripts and doesn't install the shared kit first: "
+                    "'python -m qcdx kit install' in a job does ('pk ci add' writes a file that has it)")
     folder = root / ".github" / "workflows"
     if not folder.is_dir():
         return
@@ -801,7 +834,7 @@ def share(root: Path, ref: str = "", decision: str = "", save_as: str = "", assu
     rewrite_readme(root, kits.version_of(kits.body(kit)), True)
     exports = rewrite_exports(root, True)
     if exports is not None:
-        write_lf(root / "conanfile.py", exports)
+        write_lf(recipe_file(root), exports)
     kits.write_conf(str(root), ref)
     write_locator(root, kit)
     with tempfile.TemporaryDirectory(prefix="pk-kit.") as temporary:
@@ -1169,7 +1202,7 @@ def vendor(root: Path, quiet: bool = False) -> int:
     rewrite_readme(root, "", False)
     exports = rewrite_exports(root, False)
     if exports is not None:
-        write_lf(root / "conanfile.py", exports)
+        write_lf(recipe_file(root), exports)
     for name in (kits.KIT_CONF, kits.LOCATOR):
         path = root.joinpath(*name.split("/"))
         if path.is_file():

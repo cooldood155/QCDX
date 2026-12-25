@@ -15,7 +15,6 @@ from __future__ import annotations
 import datetime
 import json
 import os
-import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -105,8 +104,9 @@ def project_name(project: Path) -> Optional[str]:
     except OSError:
         return None
 
-    match = re.search(r"\bproject\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)", text, re.IGNORECASE)
-    return match.group(1) if match else None
+    from .new import kit_names
+
+    return kit_names().project_name(text) or None
 
 
 def exists(project: Path) -> bool:

@@ -1,0 +1,141 @@
+# Verifies every push to main and every pull request. Pushing a tag like v1.2.0
+# builds, tests and archives every target in
+# scripts/helpers/release/release.conf, and keeps the archives with their
+# checksums as the run's 'release' artifact.
+#
+# Running this pipeline by hand (Run pipeline) with 'Build the release' ticked
+# makes the same artifact without a tag, used to test a pipeline change.
+#
+# Everything a job does is './scripts/pk.py ci run <target>', which installs
+# what the target needs and runs './scripts/verify.py run <target>', or
+# './scripts/release.py <command>'. All of them also run locally.
+#
+# Settings: 'scripts/helpers/release/release.conf'
+# Reference: 'cmake/projectkit/docs/CI.md'
+
+parameters:
+  - name: release
+    displayName: Build the release
+    type: boolean
+    default: false
+
+trigger:
+  branches:
+    include: [main, master]
+  tags:
+    include: ['v*']
+  paths:
+    exclude: ['*.md', docs/*, LICENSE]
+
+# For a repository on GitHub or Bitbucket. In Azure Repos a pull request runs
+# this through a branch policy (Build validation).
+pr:
+  branches:
+    include: [main, master]
+
+stages:
+  - ${{ if and(eq(parameters.release, false), not(startsWith(variables['Build.SourceBranch'], 'refs/tags/'))) }}:
+      - stage: verify
+        jobs:
+          - job: verify
+            # As long as the project's plan allows
+            timeoutInMinutes: 0
+            strategy:
+              # 'native' is the machine's own system
+              matrix:
+                linux: { image: ubuntu-24.04, target: native }
+                macos: { image: macOS-15, target: native }
+                windows: { image: windows-2022, target: native }
+                linux_to_windows: { image: ubuntu-24.04, target: cross-x86_64-mingw-w64 }
+                linux_to_windows_arm: { image: ubuntu-24.04, target: cross-aarch64-mingw-llvm-w64 }
+            pool:
+              vmImage: $(image)
+            steps:
+              - task: UsePythonVersion@0
+                inputs:
+                  versionSpec: '3.12'
+
+              # The kit, when the project is on a shared kit ('pk kit')
+              - bash: test ! -f .pk/kit.conf || { python -m pip install -q qcdx && python -m qcdx kit install; }
+                displayName: Shared kit
+
+              # Conan's packages and the compiler's cache
+              - task: Cache@2
+                displayName: Cache
+                inputs:
+                  key: '"pk" | "$(image)" | "$(target)" | "$(Build.BuildId)"'
+                  restoreKeys: '"pk" | "$(image)" | "$(target)"'
+                  path: .cache/pk-ci/cache
+
+              - script: python scripts/pk.py ci run $(target)
+                displayName: Verify
+
+  - ${{ if or(eq(parameters.release, true), startsWith(variables['Build.SourceBranch'], 'refs/tags/v')) }}:
+      - stage: release
+        jobs:
+          # Catches a wrong tag
+          - job: plan
+            pool:
+              vmImage: ubuntu-24.04
+            steps:
+              - task: UsePythonVersion@0
+                inputs:
+                  versionSpec: '3.12'
+
+              - bash: test ! -f .pk/kit.conf || { python -m pip install -q qcdx && python -m qcdx kit install; }
+                displayName: Shared kit
+
+              - script: python scripts/release.py plan
+                name: plan
+                displayName: Plan
+
+          - job: build
+            dependsOn: plan
+            timeoutInMinutes: 0
+            strategy:
+              matrix: $[ dependencies.plan.outputs['plan.matrix'] ]
+            pool:
+              vmImage: $(image)
+            steps:
+              - task: UsePythonVersion@0
+                inputs:
+                  versionSpec: '3.12'
+
+              - bash: test ! -f .pk/kit.conf || { python -m pip install -q qcdx && python -m qcdx kit install; }
+                displayName: Shared kit
+
+              - task: Cache@2
+                displayName: Cache
+                inputs:
+                  key: '"pk" | "$(image)" | "$(target)" | "$(Build.BuildId)"'
+                  restoreKeys: '"pk" | "$(image)" | "$(target)"'
+                  path: .cache/pk-ci/cache
+
+              - script: python scripts/pk.py ci release $(target) $(flags)
+                displayName: Build, test and pack
+
+              - publish: build/release/dist
+                artifact: files-$(target)
+
+          - job: finish
+            dependsOn: build
+            pool:
+              vmImage: ubuntu-24.04
+            steps:
+              - task: UsePythonVersion@0
+                inputs:
+                  versionSpec: '3.12'
+
+              - bash: test ! -f .pk/kit.conf || { python -m pip install -q qcdx && python -m qcdx kit install; }
+                displayName: Shared kit
+
+              - download: current
+
+              - bash: |
+                  mkdir -p build/release/dist
+                  cp "$(Pipeline.Workspace)"/files-*/* build/release/dist/
+                  python scripts/release.py finalize
+                displayName: Checksums and notes
+
+              - publish: build/release/dist
+                artifact: release

@@ -37,7 +37,8 @@ def test_own_part_in_conf_and_drawing():
     ("notes = cmake/projectkit/notes", "is inside the kit"),
     ("notes = include", "both are 'include'"),
     ("notes = build/notes", "inside a folder pk keeps"),
-    ("notes = conanfile.py", "a file that stays at the root"),
+    ("notes = CMakePresets.json", "a file that stays at the root"),
+    ("notes = conanfile.py", "both are 'conanfile.py'"),
     ("omit = notes\nnotes = x", "'notes' is not a part"),
 ])
 def test_bad_own_parts(conf, message):

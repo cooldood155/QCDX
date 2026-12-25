@@ -6,13 +6,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from typing import Callable, Dict, List, Optional
 
 from . import systems
 from . import tree as pktree
-from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, confirm, entry, err, load_conf, mend_times,
-                     native_path, out, repo_root, run, setup_output, shown)
+from .problems import Problem, fix_edit
+from .problems import report as report_problem
+from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, conan_default_profile, confirm, entry, err, load_conf,
+                     mend_times, native_path, out, repo_root, run, setup_output, shown)
 
 USAGE = """\
 usage: {self} <command> [flag...] [-- conan args...]
@@ -49,6 +52,10 @@ class Package:
         conf = load_conf(root, pktree.helper(root, "package/package.conf"))
         self.runner: Optional[Callable[[List[str]], int]] = None
         self.root = root
+        tree = pktree.load_or_exit(root)
+        self.recipe_file = tree.path(root, "recipe")
+        self.recipe_dir = os.path.dirname(self.recipe_file)  # what Conan's commands take
+        self.lock = tree.path(root, "lock")
         self.profile = conf.get("PK_PROFILE")
         self.host_profile = conf.get("PK_HOST_PROFILE")
         self.remote = conf.get("PK_REMOTE")
@@ -87,7 +94,7 @@ class Package:
 
     def recipe_field(self, field: str) -> str:
         if self._recipe is None:
-            code, text = capture([self.conan, "inspect", self.root, "--format=json"])
+            code, text = capture([self.conan, "inspect", self.recipe_dir, "--format=json"])
             try:
                 data = json.loads(text) if code == 0 else {}
             except ValueError:
@@ -99,11 +106,19 @@ class Package:
     def reference(self) -> str:
         name = self.recipe_field("name")
         if not name:
-            self.die(f"the recipe in {self.root} reports no name")
+            self.die(f"the recipe in {self.recipe_dir} reports no name")
         version = self.version_override or self.recipe_field("version")
         if not version:
-            self.die(f"the recipe in {self.root} reports no version")
+            self.die(f"the recipe in {self.recipe_dir} reports no version")
         return f"{name}/{version}"
+
+    def lock_args(self, given: List[str]) -> List[str]:
+        """conan.lock, when it isn't next to the recipe, the only place Conan
+        looks for it by itself."""
+        if os.path.dirname(self.lock) == self.recipe_dir or not os.path.isfile(self.lock) or \
+                any(arg.startswith("--lockfile=") or arg in ("-l", "--lockfile") for arg in given):
+            return []
+        return [f"--lockfile={native_path(self.lock)}"]
 
     def test_folder_args(self) -> List[str]:
         if self.test_folder is not None:
@@ -112,8 +127,35 @@ class Package:
             return [f"-tf={self.test_folder_conf}"]
         if os.path.isdir(os.path.join(self.root, "test_package")):
             return []
+        if self.recipe_field("package_type") == "application":  # no library to build a program with
+            return ["-tf="]
         kit_test = os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "test_package"))
         return [f"-tf={kit_test}"] if os.path.isdir(kit_test) else []
+
+
+# What the template's recipe said until 0.6: a shared library is only called
+# NAME-shared next to a static one
+_SHARED_NAME = re.compile(r'self\.cpp_info\.libs = \["(.+)-shared"\] if self\.options\.shared else \["\1"\]')
+
+
+def shared_name_problem(root: str) -> Optional[Problem]:
+    """The recipe of a project from before 0.7 calls its shared library
+    something it isn't, so nothing finds the library of such a package."""
+    from .treecmd import project_calls
+
+    tree = pktree.load_or_exit(root)
+    try:
+        with open(tree.path(root, "recipe"), encoding="utf-8", errors="replace") as file:
+            found = _SHARED_NAME.search(file.read())
+    except OSError:
+        return None
+    if not found or any("LOCKED_STATIC_SHARED" in call.words for call in project_calls(root, tree)):
+        return None
+    name = found.group(1)
+    return Problem("PK408", f"conanfile.py calls the shared library {name}-shared, and it is {name}",
+                   "no program would find the library of a package made with shared=True",
+                   [fix_edit(tree.rel("recipe"), _SHARED_NAME.pattern, f'self.cpp_info.libs = ["{name}"]',
+                             "the library's name, in package_info()")])
 
 
 def main(
@@ -130,9 +172,8 @@ def _main(
     given_root: Optional[str],
     runner: Optional[Callable[[List[str]], int]] = None
 ) -> int:
-    root = repo_root(given_root, lambda d: os.path.isfile(os.path.join(d, "conanfile.py"))
-                     or os.path.isfile(os.path.join(d, "conanfile.txt")),
-                     "no conanfile.py found above {cwd}: set PK_REPO_ROOT")
+    root = repo_root(given_root, lambda d: any(os.path.isfile(os.path.join(d, name)) for name in (
+        "conanfile.py", "conanfile.txt", "CMakePresets.json")), "no conanfile.py found above {cwd}: set PK_REPO_ROOT")
     setup_output()
     mend_times(root)
     pk = Package(root)
@@ -207,10 +248,19 @@ def _main(
         profiles = ["-pr:b", build_profile, "-pr:h", pk.profile_path(host_profile_arg or pk.host_profile)]
     else:
         profiles = ["-pr:a", build_profile]
+    if command in ("install", "create", "build", "export-pkg", "info") and not pk.dry_run and \
+            conan_default_profile(pk.conan):
+        pk.note("made Conan's default profile, as 'conan profile detect' does")
     remote_args = ["-r", pk.remote] if pk.remote else []
     version_args = ["--version", pk.version_override] if pk.version_override else []
     if pk.test_source:
         os.environ["PK_TEST_SOURCE"] = pk.test_source
+
+    if command in ("create", "export-pkg") and any(re.search(r"\bshared=True\b", arg) for arg in extra):
+        wrong = shared_name_problem(pk.root)
+        if wrong:
+            report_problem(wrong)
+            return 1
 
     conan = pk.conan
     status = 0
@@ -219,7 +269,7 @@ def _main(
         nonlocal status
         for build_type in pk.build_types:
             pk.note(f"{action} {build_type}")
-            argv = [conan, *base, pk.root, *profiles, "-s", f"build_type={build_type}"]
+            argv = [conan, *base, pk.recipe_dir, *profiles, "-s", f"build_type={build_type}", *pk.lock_args(extra)]
             if with_build:
                 argv.append("--build=missing")
             if os.environ.get("PK_CMAKE_VERSION"):
@@ -237,28 +287,28 @@ def _main(
         test_conf = f"tools.cmake.cmake_layout:test_folder={native_path(pk.test_build_dir)}"
         for build_type in pk.build_types:
             pk.note(f"create {pk.reference()} {build_type}")
-            if pk.run([conan, "create", pk.root, *profiles, "-s", f"build_type={build_type}",
-                       "--build=missing", "-c", test_conf, *version_args, *test_args, *extra]):
+            if pk.run([conan, "create", pk.recipe_dir, *profiles, "-s", f"build_type={build_type}",
+                       "--build=missing", "-c", test_conf, *version_args, *test_args, *pk.lock_args(extra), *extra]):
                 status = 1
     elif command == "build":
         each_type("build", ["build"], [])
     elif command == "export":
-        status = 1 if pk.run([conan, "export", pk.root, *version_args, *extra]) else 0
+        status = 1 if pk.run([conan, "export", pk.recipe_dir, *version_args, *extra]) else 0
     elif command == "export-pkg":
         each_type("export-pkg", ["export-pkg"], version_args, with_build=False)
     elif command == "list":
         status = 1 if pk.run([conan, "list", f"{pk.reference()}:*", *remote_args, *extra]) else 0
     elif command == "info":
-        status = 1 if pk.run([conan, "graph", "info", pk.root, *profiles, "-s",
-                              f"build_type={pk.build_types[0]}", *extra]) else 0
+        status = 1 if pk.run([conan, "graph", "info", pk.recipe_dir, *profiles, "-s",
+                              f"build_type={pk.build_types[0]}", *pk.lock_args(extra), *extra]) else 0
     elif command == "path":
         status = 1 if pk.run([conan, "cache", "path", pk.reference(), *extra]) else 0
     elif command == "editable":
         action = subcommand or "list"
         if action == "add":
-            argv = [conan, "editable", "add", pk.root, *version_args, *extra]
+            argv = [conan, "editable", "add", pk.recipe_dir, *version_args, *extra]
         elif action == "remove":
-            argv = [conan, "editable", "remove", pk.root, *extra]
+            argv = [conan, "editable", "remove", pk.recipe_dir, *extra]
         elif action == "list":
             argv = [conan, "editable", "list", *extra]
         else:

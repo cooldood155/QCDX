@@ -7,8 +7,8 @@ reading is printed: warnings when they happen, failing tests, and the error
 when the step fails. On a terminal the step's line shows what the tool is
 doing right now, and is rewritten with the time once it is done.
 
-On GitHub Actions a failed step also prints its whole output, folded in a
-group, since the log stays on the runner.
+On GitHub Actions, GitLab CI and Azure Pipelines a failed step also prints its
+whole output, folded in a group, since the log stays on the runner.
 
 Verbose: the command line and every line the tool prints, live, with the
 tools asked for their most detailed output (pk adds Conan -vvv, CMake
@@ -26,7 +26,7 @@ import sys
 import time
 from typing import Container, Dict, List, NamedTuple, Optional, Set
 
-from . import readers, tools
+from . import cihost, readers, tools
 from .common import C, child_env, ctrl_break, flush, out, shown
 
 LOG_DIR = "build/pk-logs"
@@ -135,11 +135,9 @@ class Runner:
         seconds = time.monotonic() - started
         if not self.verbose:
             self.finish(header, status, seconds, keep_filter.warnings)
-            if status and os.environ.get("GITHUB_ACTIONS") == "true":
+            if status and cihost.host():
                 # the log stays on the runner: the whole output goes in a folded group
-                out(f"::group::{heading}: the whole output ({log_file})")
-                out(_ANSI.sub("", "".join(pieces)).rstrip("\n"))
-                out("::endgroup::")
+                cihost.group(f"{heading}: the whole output ({log_file})", _ANSI.sub("", "".join(pieces)).rstrip("\n"))
         return Result(status, "".join(pieces), log_file, keep_filter.warnings,
                       () if keep_filter.holds_errors else printed)
 

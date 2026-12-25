@@ -17,15 +17,17 @@ able to build this project:
 | Linux | `x86_64` | Clang 18+ | Itanium | glibc 2.31+ | `libgcc_s` or compiler-rt | libstdc++ or libc++ | ASan, UBSan, TSan, MSan, libFuzzer |
 | Linux | `aarch64` | GCC 13+ | Itanium | glibc 2.31+ | `libgcc_s` | libstdc++ | ASan, UBSan, TSan, Valgrind |
 | Linux | `aarch64` | Clang 18+ | Itanium | glibc 2.31+ | `libgcc_s` or compiler-rt | libstdc++ or libc++ | ASan, UBSan, TSan, libFuzzer |
-| macOS 13+ | `arm64`, `x86_64` | AppleClang 15+ | Itanium | libSystem | compiler-rt + libunwind | libc++ | ASan, UBSan, TSan, libFuzzer |
+| macOS 13+ | `arm64`, `x86_64` | AppleClang 15+ | Itanium | libSystem | compiler-rt + libunwind | libc++ | ASan, UBSan, TSan (libFuzzer: Homebrew's `llvm`) |
 | Windows | `x86_64` | MSYS2 UCRT64 (GCC 13+) | MinGW | UCRT | `libgcc_s_seh` | libstdc++ | None |
 | Windows | `x86_64` | MSYS2 CLANG64 (Clang 18+) | MinGW | UCRT | compiler-rt + libunwind | libc++ | ASan, UBSan |
 | Windows | `arm64` | MSYS2 CLANGARM64 (Clang 18+) | MinGW | UCRT | compiler-rt + libunwind | libc++ | None |
-| Windows | `x86_64` | MSVC (Visual Studio 2022+) | MSVC | UCRT | `vcruntime140` | MSVC STL | ASan |
-| Windows | `x86_64` | clang-cl (Visual Studio 2022+) | MSVC | UCRT | `vcruntime140` | MSVC STL | ASan |
+| Windows | `x86_64` | MSVC (Visual Studio 2022+) | MSVC | UCRT | `vcruntime140` | MSVC STL | ASan, libFuzzer |
+| Windows | `x86_64` | clang-cl (Visual Studio 2022+) | MSVC | UCRT | `vcruntime140` | MSVC STL | None |
 
-Static analysis (`clang-tidy`, `cppcheck`) and coverage instrumentation are
-available for every row of the table above.
+Static analysis (`clang-tidy`, `cppcheck`) is available for every row of the table
+above, coverage (`pk coverage`) for the GCC and Clang ones. Fuzz tests run in all
+of them on the inputs that are there; libFuzzer finds new ones where the table has
+it (`pk fuzz`).
 
 **32-bit targets** are unsupported.
 
@@ -46,7 +48,10 @@ x86_64, but adds nothing not covered by GCC and Clang.
 
 **Windows:**
 
-- MSYS2's GCC (UCRT64) has no sanitizers; CLANG64's Clang has ASan and UBSan.
+- MSYS2's GCC has no sanitizers, and neither has the Clang of UCRT64; CLANG64's
+  has ASan and UBSan.
+- clang-cl has ASan too, but only with its libraries named one by one, which the
+  kit doesn't do: `pk sanitize --toolchain=msvc` takes MSVC's.
 - `MSVC` and `MSYS2` (toolchains) do **not** produce interchangeable object
   files, static libraries or import libraries; artifacts built by MSVC are
   **not** compatible with MSYS2, and vice versa.

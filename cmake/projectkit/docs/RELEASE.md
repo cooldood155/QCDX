@@ -4,8 +4,9 @@ Exclusively builds what a release should ship: one archive per target, tested
 and ensured that it runs on a clean machine that knows nothing about the build
 toolchain, plus checksums and *notes* (a dynamic list of strings used to collect
 crucial compatibility metadata about compiled binaries).
-`.github/workflows/release.yml` only sets up its runners and calls the
-`release.py` script, so all steps run locally.
+The release jobs of GitHub, GitLab and Azure only set up their machines and call
+the `release.py` script, so all steps run locally. This page is about GitHub's;
+[`CI.md`](CI.md) has what is different on the other two.
 
 ### Important files
 
@@ -14,6 +15,7 @@ cmake/projectkit/scripts/pklib/release.py  // the implementation
 cmake/projectkit/scripts/pklib/targets.py  // target registry, shared with verify.py
 .github/actions/pk-setup/action.yml        // toolchain + Conan per target, shared with verify.yml
 .github/workflows/release.yml              // CI release pipeline
+.gitlab-ci.yml, azure-pipelines.yml        // the same on GitLab and Azure ('pk ci add')
 scripts/release.py                         // release.py implementation wrapper
 scripts/helpers/release/release.conf       // project settings
 scripts/helpers/release/NOTES.md           // release notes template (optional)
@@ -22,7 +24,7 @@ scripts/helpers/release/NOTES.md           // release notes template (optional)
 ## Releasing
 
 ```bash
-# first, set the version in CMakeLists.txt: project(myproject VERSION 1.2.0 ...)
+pk bump 1.2.0                 # project(VERSION) in CMakeLists.txt, or: pk bump minor
 git commit -am "Release 1.2.0"
 git tag -s v1.2.0 -m "myproject 1.2.0"
 git push origin main v1.2.0
@@ -48,10 +50,11 @@ artifacts, **signing nothing**.
 
 ## Commands
 
-#### plan [--tag=TAG] [--targets=LIST]
+#### plan [--tag=TAG] [--targets=LIST] [--ci=CI] [--pipeline=FILE]
 
-- check TAG against project(VERSION) and print the matrix (in CI it's also
-written to $GITHUB_OUTPUT)
+- check TAG against project(VERSION) and print the matrix (on GitHub and Azure
+it's also an output of the step). `--ci=gitlab` plans for GitLab's machines, and
+`--pipeline` writes GitLab's pipeline, with a job for every target
 
 #### stage \<target>
 
@@ -67,19 +70,28 @@ PK_RELEASE_ASSETS names as they are
 
 - add PK_RELEASE_EXTRA, write SHA256SUMS and build/release/notes.md
 
+#### publish [--tag=TAG]
+
+- in a GitLab job: upload build/release/dist/ to the project's package registry
+and make the release that links the files. GitHub's workflow makes its own
+
 #### manifests [--tag=TAG] [--repository=OWNER/NAME]
 
 - a Homebrew formula (the macOS and Linux `.tar.gz` archives, per OS and
   CPU) and winget's three manifests (the Windows `.zip`s, as portable
   programs: every `bin/*.exe`) for the release, in build/release/manifests/.
   The download URLs are the release's on OWNER/NAME (default
-  `PK_RELEASES_REPO`, then `GITHUB_REPOSITORY`). Copy them into your tap
+  `PK_RELEASES_REPO`, then `GITHUB_REPOSITORY`; in a GitLab job the GitLab
+  release's). Copy them into your tap
   (`Formula/<name>.rb`) and a fork of `microsoft/winget-pkgs`
   (`manifests/...`); pk doesn't push them anywhere.
 
-#### list
+#### list [--ci=CI]
 
 - every target, its CI runner and if it's capable of building here
+
+Without `--tag` it is the tag the CI runs for. Without `--ci` it is the CI the
+command runs on, or the first one the project has files for.
 
 #### help
 
@@ -121,7 +133,8 @@ Time and storage saved:
 
 All settings reside within the file `scripts/helpers/release/release.conf`.
 Every key is optional (as you can see if you view the file). A key not set by
-the file is read from the environment.
+the file is read from the environment. With `_GITHUB`, `_GITLAB` or `_AZURE` at
+its end a key is for that CI only ([`CI.md`](CI.md#settings-of-one-ci)).
 
 | key | default | meaning |
 | :-- | :-- | :-- |
@@ -135,7 +148,7 @@ the file is read from the environment.
 | `PK_RELEASE_FILES` | `LICENSE` | repository files added to every archive |
 | `PK_RELEASE_NOTES` | `scripts/helpers/release/NOTES.md` | notes template, built-in one when missing |
 | `PK_RELEASE_DRAFT` | `ON` | create the release as a draft |
-| `PK_RELEASE_RUNNERS` | | `TARGET=RUNNER` overrides of the runner table |
+| `PK_RELEASE_RUNNERS` | | `TARGET=RUNNER` overrides of the runner table ([targets and runners](#targets-and-runners)) |
 | `PK_RELEASE_PK_FLAGS` | | extra `pk build` flags, e.g. `--lto` |
 | `PK_RELEASE_EXCLUDE` | | globs removed from the install tree |
 | `PK_RELEASE_HOOK` | | Python script run on the install tree |
@@ -166,9 +179,61 @@ with `Resource busy` when macOS scans the files just then.
 
 ### Targets and runners
 
+A target is what is built, a runner the CI's machine that builds it. `release.py
+list` shows every target with its runner, and marks the ones that are released.
+Leave out what you don't ship, and give a target another machine:
+
+```ini
+PK_RELEASE_TARGETS="linux-x86_64 linux-armv8 windows-ucrt64 cross-aarch64-mingw-llvm-w64"
+PK_RELEASE_RUNNERS="linux-x86_64=ubuntu-22.04 linux-armv8=ubuntu-22.04-arm"
+```
+
+An older Ubuntu makes binaries that run on older systems. A `cross-*` target
+needs its profile (`profiles/aarch64-mingw-llvm-w64`), and is built without its
+tests.
+
 ### Notes template
 
+`scripts/helpers/release/NOTES.md`, or the file `PK_RELEASE_NOTES` names, is the
+text of the release. Without one it is the table of the files and how to check
+them.
+
+| In the template | Becomes |
+| :-- | :-- |
+| `{project}`, `{version}`, `{tag}` | `rocket`, `1.2.0`, `v1.2.0` |
+| `{repository}` | `owner/rocket` |
+| `{assets}` | a table of every file with its size and SHA-256 |
+
+```markdown
+{project} {version} for Windows, Linux and macOS.
+What is new: [CHANGELOG](https://github.com/{repository}/blob/{tag}/CHANGELOG.md)
+
+{assets}
+```
+
 ### Hook
+
+`PK_RELEASE_HOOK` names a Python script of yours. It runs after the install and
+before the checks, the signing and the archive, once for each target:
+
+```bash
+python scripts/helpers/release/hook.py linux-x86_64 build/release/linux-x86_64/stage
+```
+
+`PK_RELEASE_TARGET`, `PK_RELEASE_STAGE`, `PK_RELEASE_PROJECT`,
+`PK_RELEASE_VERSION` and `PK_REPO_ROOT` are in its environment. What it adds,
+changes or deletes in the folder is what ships; an exit code other than 0 stops
+the release.
+
+```python
+import shutil
+import sys
+
+target, stage = sys.argv[1:]
+shutil.copytree("assets", f"{stage}/share/assets")
+if target.startswith("windows"):
+    shutil.copy2("packaging/readme-windows.txt", stage)
+```
 
 ## Portability checks
 
@@ -219,5 +284,5 @@ gh attestation verify myproject-1.2.0-linux-x86_64.tar.gz -R owner/myproject
 | a release-wide file | `PK_RELEASE_EXTRA` |
 | a build step on the installed files | `PK_RELEASE_HOOK` |
 | targets/runners | `PK_RELEASE_TARGETS` (and `PK_RELEASE_RUNNERS` for a new runner) |
-| an entire new kind of target | a record in `targets.py`, a runner in `release.py`, and its setup in `pk-setup` |
-| a new CI step | `release.yml`; prefer to keep all project logic in the hook so `pk sync` and template updates continue to be mergeable |
+| an entire new kind of target | a record in `targets.py`, a runner in `release.py`, and its setup in `pk-setup` and `ci.py` |
+| a new CI step | `release.yml`, `.gitlab-ci.yml` or `azure-pipelines.yml`; prefer to keep all project logic in the hook so `pk sync` and template updates continue to be mergeable |

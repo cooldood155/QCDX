@@ -6,12 +6,7 @@ list(APPEND CMAKE_MODULE_PATH
 
 include(ConanBuildDir)
 
-pk_require_conan_build_dir(
-  OUT_BUILD_TYPE QCDX_BUILD_TYPE
-  OUT_DIR        qcdx_conan_dir)
-
-set(CONAN_BUILD_DIR "${qcdx_conan_dir}" CACHE INTERNAL
-  "Conan's binary output path for the current configuration / build type.")
+pk_require_conan_build_dir()
 
 project(qcdx
   VERSION     0.0.0
@@ -36,7 +31,7 @@ if(QCDX_BUILD_APPS)
   add_subdirectory(apps)
 endif()
 
-if(QCDX_BUILD_TESTS OR NOT QCDX_FUZZER STREQUAL "off")
+if(QCDX_BUILD_TESTS)
   enable_testing()
 endif()
 

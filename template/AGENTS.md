@@ -33,9 +33,13 @@ it knows this project's tree, presets, package manager and remembered options.
 | clang-format everything / only check | `pk format` / `pk format --check` |
 | clang-tidy and cppcheck | `pk analyze` |
 | sanitizers | `pk sanitize` |
+| the lines no test runs | `pk coverage` |
+| a library, app, test, fuzz test, class or file, with its CMake | `pk add` (`pk help add`) |
+| look for inputs that break the fuzz tests | `pk fuzz` |
 | add a package (Conan) | `pk dep add "zlib/[>=1.3 <2]"` |
-| which packages exist and who uses them | `pk dep ls` |
+| find a package by a word / which are used, and by whom | `pk dep search WORD` / `pk dep ls` |
 | the C and C++ standards | `pk std`, `pk std 20 17` |
+| the project's version | `pk bump`, `pk bump minor` |
 | every build tree and its options | `pk status` |
 | files for VS Code / Visual Studio (tasks, debugging) | `pk ide add vscode` / `pk ide add vs` |
 | every command and flag | `pk help`, `pk help COMMAND` |
@@ -78,5 +82,6 @@ the installed library: change it with the headers and functions it uses.
 
 ## Docs
 
-In the kit's `docs/` folder: `PK.md` (every command), `PK_DEP.md` (packages),
-`TREE.md` (the tree), `VERIFY.md`, `RELEASE.md`, `PACKAGE.md`.
+In the kit's `docs/` folder: `PK.md` (every command), `CMAKE.md` (the `pk_...`
+functions and their arguments), `PK_DEP.md` (packages),
+`TREE.md` (the tree), `VERIFY.md`, `CI.md`, `RELEASE.md`, `PACKAGE.md`.

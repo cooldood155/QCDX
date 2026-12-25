@@ -29,6 +29,7 @@ from . import generators, systems, targets, tools
 from . import tree as pktree
 from .common import (C, Config, capture, detect_project, err, exe_suffix, have, load_conf, native_path, out,
                      remove, run, tee, child_env, walk_files)
+from .names import identifier
 
 CRITICAL_STAGES = ("environment", "workflow", "host_tools_for_cross", "cross_build")
 # The settings verify.conf (or the environment) changes for every target, and those only for native ones:
@@ -37,11 +38,6 @@ SETTINGS = {"library_types": "PK_LIBRARY_TYPES", "required_tools": "PK_REQUIRED_
             "build_profile": "PK_BUILD_PROFILE", "setup_stages": "PK_SETUP_STAGES", "final_stages": "PK_FINAL_STAGES"}
 NATIVE_SETTINGS = {"type_stages": "PK_TYPE_STAGES", "preset_prefix": "PK_PRESET_PREFIX"}
 Action = Union[List[str], Callable[[], bool]]
-
-
-def make_prefix(project: str) -> str:
-    prefix = re.sub(r"[^A-Z0-9]", "_", project.upper())
-    return prefix[:-1] if prefix.endswith("_") else prefix
 
 
 def linkable(path: str) -> bool:
@@ -75,8 +71,16 @@ class Verify:
         self.package = conf.get("PK_PACKAGE", self.project)
         self.link_target = conf.get("PK_LINK_TARGET", f"{self.package}::{self.package}")
         self.consumer_source = conf.get("PK_CONSUMER_SOURCE")
-        self.scratch_dir = conf.get("PK_SCRATCH_DIR", layout.path(root, "sources", self.project, "scratch"))
-        self.prefix = make_prefix(self.project)
+        self.scratch_dir = conf.get("PK_SCRATCH_DIR", self.probe_folder(layout))
+        # A library others can use: one that CMakeLists.txt installs as a package
+        self.has_library = layout.has("headers") and self.installs_package()
+        self.compiled = layout.has("sources")
+        self.has_tests = layout.has("tests")
+        self.recipe = [os.path.dirname(layout.path(root, "recipe"))]  # for conan install
+        lock = layout.path(root, "lock")
+        if os.path.dirname(lock) != self.recipe[0] and os.path.isfile(lock):  # Conan only looks next to the recipe
+            self.recipe.append(f"--lockfile={native_path(lock)}")
+        self.prefix = identifier(self.project).upper()
         # One per project folder: two projects of the same name never share it
         place = zlib.crc32(os.fsencode(os.path.normcase(os.path.abspath(root))))
         from .readers.machine import cannot_run_from
@@ -121,6 +125,27 @@ class Verify:
         self.on_result: Optional[Callable[[str, str], None]] = None
         self.platform_check: Callable[[], bool] = lambda: True
 
+    def installs_package(self) -> bool:
+        try:
+            with open(os.path.join(self.root, "CMakeLists.txt"), encoding="utf-8", errors="replace") as file:
+                text = file.read()
+        except OSError:
+            return True
+        # a file that includes others can have it there
+        return re.search(r"^[ \t]*(?:pk_install_package|include|install)[ \t]*\((?!ProjectKit|ConanBuildDir)", text,
+                         re.MULTILINE) is not None or "pk_project_setup" not in text
+
+    def probe_folder(self, layout: pktree.Tree) -> str:
+        """Where a new source of the library (or the app, without one) goes;
+        '' when nothing here compiles, a header-only library."""
+        key = next((key for key in ("sources", "apps") if layout.has(key)), "")
+        if not key:
+            return ""
+        names = layout.names(self.root, key)
+        folder = layout.folder(key, self.project if self.project in names or not names else names[0])
+        # right in the project's own folder only the files in it count
+        return os.path.join(self.root, *folder.split("/"), "scratch") if folder else self.root
+
     def apply_target(self, name: str) -> bool:
         settings = targets.configure(name, self.root)
         if settings is None:
@@ -163,7 +188,7 @@ class Verify:
             names = set(os.listdir(folder))
         except OSError:
             return True
-        if names <= {"probe.cpp"} or names <= {"b", "main.cpp"}:
+        if names <= {"pk_probe.cpp"} or names <= {"probe.cpp"} or names <= {"b", "main.cpp"}:  # probe.cpp: 0.6's
             return True
         if not names <= {"b", "main.cpp", "CMakeLists.txt"}:
             return False
@@ -176,6 +201,8 @@ class Verify:
 
     def expected_install_files(self) -> List[str]:
         package = self.package
+        if not self.has_library:
+            return []
         return [f"{self.libdir}/cmake/{package}/{package}Config.cmake",
                 f"{self.libdir}/cmake/{package}/{package}ConfigVersion.cmake",
                 f"{self.libdir}/cmake/{package}/{package}Targets.cmake",
@@ -219,11 +246,11 @@ class Verify:
             profiles = ["-pr:b", self.build_profile, "-pr:h", self.host_profile]
         else:
             profiles = ["-pr:a", self.build_profile]
-        return ["conan", "install", self.root, *profiles, "-s", f"build_type={build_type}",
+        return ["conan", "install", *self.recipe, *profiles, "-s", f"build_type={build_type}",
                 "--build=missing"]
 
     def conan_install_native(self, build_type: str) -> List[str]:
-        return ["conan", "install", self.root, "-pr:a", pktree.profile(self.root, "native"),
+        return ["conan", "install", *self.recipe, "-pr:a", pktree.profile(self.root, "native"),
                 "-s", f"build_type={build_type}", "--build=missing"]
 
     def dependency_installs(self, build_type: str) -> List[Tuple[str, List[str]]]:
@@ -320,6 +347,9 @@ class Verify:
         if generators.is_multi(generator) and generators.fit_presets(text, generator) != text:
             return self.fail(f"CMakePresets.json doesn't say which build type a {generator} tree builds; "
                              f"fix: pk generator \"{generator}\"")
+        if not self.has_tests:  # the workflow's test step is an error without any
+            return self.attempt(f"configure {self.preset}", ["cmake", "--preset", self.preset]) and \
+                self.attempt(f"build {self.preset}", self.build_command(self.preset))
         return self.attempt(f"workflow {self.preset}", ["cmake", "--workflow", "--preset", self.preset])
 
     def stage_host_tools_for_cross(self) -> bool:
@@ -348,6 +378,9 @@ class Verify:
     # conan install for this build type.
     def stage_library_matrix(self) -> bool:
         self.stage("Library type matrix")
+        if not self.compiled:
+            self.skip("library types (nothing here is compiled into a library)")
+            return True
         self.matrix_ran = True
         for library_type in self.library_types:
             out(f"  -- {library_type} --")
@@ -366,17 +399,20 @@ class Verify:
 
     def stage_auto_discovery(self) -> bool:
         self.stage("Auto-discovery")
+        if not self.scratch_dir:
+            self.skip("a header-only library compiles nothing")
+            return True
         os.makedirs(self.scratch_dir, exist_ok=True)
-        probe = os.path.join(self.scratch_dir, "probe.cpp")
+        probe = os.path.join(self.scratch_dir, "pk_probe.cpp")
         with open(probe, "w", newline="\n") as file:
             file.write("int pk_scratch_probe() { return 1; }\n")
 
         _code, log = capture(self.build_command(self.preset), merge=True)
         out(log.rstrip("\n"))
-        if "probe.cpp" in log:
+        if "pk_probe.cpp" in log:
             self.ok("new source compiled without editing CMake")
         else:
-            self.fail("probe.cpp was not picked up -- CONFIGURE_DEPENDS is not working")
+            self.fail("pk_probe.cpp was not picked up -- CONFIGURE_DEPENDS is not working")
 
         remove(probe)
         if not os.listdir(self.scratch_dir):  # PK_SCRATCH_DIR can be a folder with sources in it

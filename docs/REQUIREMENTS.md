@@ -167,8 +167,10 @@ toolchain version's package ID.
 | ccache or sccache | every build when installed | any | - | turned off with `<PREFIX>_CCACHE=OFF` |
 | pkg-config / pkgconf | verify's pkg-config stage | any | - | |
 | Valgrind | `pk memcheck` | any | - | Linux only |
-| AFL++ | `<PREFIX>_FUZZER=afl` | any | - | needs `afl-clang-fast++` or `afl-g++-fast` as the compiler |
-| libFuzzer | `<PREFIX>_FUZZER=libfuzzer` | ships with Clang | - | checked by compiling a probe |
+| gdb or lldb | `pk debug` | any | - | the one that is there, or `--with=` |
+| gcov or `llvm-cov` | `pk coverage` | the compiler's own | - | comes with GCC and Clang |
+| libFuzzer | `pk fuzz` | ships with Clang (on macOS with Homebrew's `llvm`) | - | checked by compiling a probe |
+| AFL++ | `<PREFIX>_FUZZER=afl` | any | - | needs `afl-clang-fast++` or `afl-g++-fast` as the compiler; tried with 4.09 |
 | pre-commit | `.pre-commit-config.yaml` | 3.2.0 | none | hook versions are pinned, see below |
 | pipx or uv | installing `pk` globally | any | - | `uvx qcdx` and `pipx run qcdx` run it without installing |
 | GitHub CLI (`gh`) | creating a repository from the template | any | - | only for that step |
@@ -267,6 +269,10 @@ with it by itself when there is no other compiler;
 on MSVC are C17 (`pk new --c-std=17`, or `pk std 23 17`).
 
 ## Versions Pinned in CI
+
+These are GitHub's. On GitLab and Azure `pk ci` installs the same Conan and
+llvm-mingw, and Emscripten 7.0.5 for its target
+([`CI.md`](../cmake/projectkit/docs/CI.md)).
 
 | What | Version | Where |
 | :-- | :-- | :-- |

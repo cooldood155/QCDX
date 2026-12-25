@@ -15,6 +15,7 @@ function(pk_create_app)
 
   set(one_value_args
     NAME
+    NAMESPACE
     LANGUAGE
     SOURCE_DIR
     INCLUDE_DIR
@@ -116,11 +117,11 @@ function(pk_create_app)
   endif()
 
   pk_resolve_files(ARG_SOURCES "'${ARG_NAME}' SOURCES"
-    "\\.(c|cc|cpp|cxx)$" ${ARG_SOURCES})
+    "${PK_SOURCE_REGEX}" ${ARG_SOURCES})
   pk_resolve_files(ARG_PUBLIC_HEADERS "'${ARG_NAME}' PUBLIC_HEADERS"
-    "\\.(h|hh|hpp|hxx)$" ${ARG_PUBLIC_HEADERS})
+    "${PK_HEADER_REGEX}" ${ARG_PUBLIC_HEADERS})
   pk_resolve_files(ARG_PRIVATE_HEADERS "'${ARG_NAME}' PRIVATE_HEADERS"
-    "\\.(h|hh|hpp|hxx)$" ${ARG_PRIVATE_HEADERS})
+    "${PK_HEADER_REGEX}" ${ARG_PRIVATE_HEADERS})
 
   foreach(header IN LISTS ARG_PUBLIC_HEADERS)
     if(header IN_LIST ARG_PRIVATE_HEADERS)
@@ -132,6 +133,7 @@ function(pk_create_app)
 
   set(source_dir_given FALSE)
   set(include_dir_given FALSE)
+  set(source_part "")
 
   if(ARG_SOURCE_DIR)
     cmake_path(ABSOLUTE_PATH ARG_SOURCE_DIR
@@ -144,8 +146,9 @@ function(pk_create_app)
     endif()
     set(source_dir_given TRUE)
   elseif(ARG_DEFAULT_DIRS)
-    pk_tree_dir(apps_dir apps)
-    set(ARG_SOURCE_DIR "${apps_dir}/${ARG_NAME}")
+    pk_tree_dir(ARG_SOURCE_DIR apps NAME "${ARG_NAME}")
+    _pk_tree_claim(apps "${ARG_NAME}" "${ARG_SOURCE_DIR}" SOURCE_DIR)
+    set(source_part SOURCE_PART apps)
   else()
     set(ARG_SOURCE_DIR "")
   endif()
@@ -176,7 +179,7 @@ function(pk_create_app)
   endif()
 
   pk_collect_components(${ARG_NAME}
-    SOURCE_DIR "${ARG_SOURCE_DIR}"
+    SOURCE_DIR "${ARG_SOURCE_DIR}" ${source_part}
     INCLUDE_DIR "${ARG_INCLUDE_DIR}"
     OUT_SOURCES globbed_sources
     OUT_PUBLIC_HEADERS globbed_public_headers
@@ -240,10 +243,13 @@ function(pk_create_app)
     pk_tree_dir(public_base_dir headers)
   endif()
   if(ARG_SOURCE_DIR)
-    pk_tree_base_dir(private_base_dir apps "${ARG_SOURCE_DIR}")
+    pk_tree_base_dir(private_base_dir apps "${ARG_SOURCE_DIR}" NAME "${ARG_NAME}")
   else()
     pk_tree_dir(private_base_dir apps)
   endif()
+
+  pk_identifier(file_set "${ARG_NAME}")
+  string(TOLOWER "${file_set}" file_set)  # no capital first: those are CMake's
 
   foreach(target output IN ZIP_LISTS ARG_TARGET_NAME ARG_OUTPUT_NAME)
     add_executable(${target} ${ARG_SOURCES})
@@ -254,7 +260,7 @@ function(pk_create_app)
     if(ARG_PUBLIC_HEADERS)
       target_sources(${target}
         PRIVATE
-          FILE_SET    ${ARG_NAME}_app_public_headers
+          FILE_SET    ${file_set}_app_public_headers
           TYPE        HEADERS
           BASE_DIRS   "${public_base_dir}"
           FILES       ${ARG_PUBLIC_HEADERS})
@@ -263,7 +269,7 @@ function(pk_create_app)
     if(ARG_PRIVATE_HEADERS)
       target_sources(${target}
         PRIVATE
-          FILE_SET    ${ARG_NAME}_app_private_headers
+          FILE_SET    ${file_set}_app_private_headers
           TYPE        HEADERS
           BASE_DIRS   "${private_base_dir}"
           FILES       ${ARG_PRIVATE_HEADERS})
@@ -294,7 +300,8 @@ function(pk_create_app)
   # for C-only apps (AppPaths.cmake).
   if(NOT ARG_NO_APP_PATHS)
     if("CXX" IN_LIST app_languages)
-      pk_add_app_paths(NAME ${ARG_NAME} TARGETS ${ARG_TARGET_NAME} LANGUAGE CXX)
+      pk_add_app_paths(NAME ${ARG_NAME} TARGETS ${ARG_TARGET_NAME} LANGUAGE CXX
+        NAMESPACE "${ARG_NAMESPACE}")
     elseif("C" IN_LIST app_languages)
       pk_add_app_paths(NAME ${ARG_NAME} TARGETS ${ARG_TARGET_NAME} LANGUAGE C)
     endif()

@@ -33,6 +33,146 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+In short:
+
+- A project is arranged and named the way you like it. Sources, headers, apps
+  and tests go in any folder, together or apart, and `my-lib`, `Notepad++` and
+  `2048` are names, with a C++ namespace of your own if you want one.
+- It can be only an application, only a library or only headers, in C++ or C,
+  and `pk add` puts the next library, app, test, class or file in it.
+- `pk watch`, `pk debug`, `pk coverage`, `pk fuzz` and `pk bump`.
+- GitLab CI and Azure Pipelines next to GitHub Actions, releases included.
+- A shared library's Conan package can be linked, and a project without tests can
+  be verified. Neither ever worked.
+
+Moving a project over from 0.6.0: upgrade QCDX and run `pk sync` in it. Nothing
+else has to change. What you can take over when you want it:
+
+| Change | Gives you |
+| :-- | :-- |
+| `pk tree layout NAME`, or `pk tree move` | your code in other folders |
+| `pk ci add gitlab` (or `azure`) | the files of another CI |
+| the `corpus` lines of a new project's `.gitattributes` and `.pre-commit-config.yaml` | inputs of fuzz tests that nothing reformats |
+| `set(CPACK_DEBIAN_PACKAGE_NAME my_app)` before `pk_enable_cpack()` | a `.deb` that keeps the name it had, when that has a `_` or capitals (see Changed) |
+
+### Added
+
+- **Layouts.** `pk new --layout=flat`, `single`, `merged`, `libs`, `tiny` or one of
+  your own (`~/.pk/layouts/NAME.conf`) says where the code goes, and
+  `--place=sources=lib/{name}/code` one part of it. `{name}` can be anywhere in
+  the path, `src/.` is right in `src/`, `.` the project's own folder, and parts can
+  share a folder: tests and `main.cpp` are told apart by their names, headers
+  next to their sources are installed (not those in `private/`). `pk tree layout`,
+  `pk tree move` and `pk tree apply` move a project that is there, its
+  `#include`s, `CMakeLists.txt` files and settings with it, and back again
+  (#21, [`TREE.md`](cmake/projectkit/docs/TREE.md#where-your-code-goes)).
+- `deps.json`, `conan.lock` and `conanfile.py` can be in any folder too:
+  `--place=deps=conan,lock=conan,recipe=conan` (#21).
+- **Names.** A project, library or app can be called `my-lib`, `my.lib`,
+  `Notepad++`, `2048` or `class`: up to 101 letters, digits and `_ - . +`. Each
+  place gets the form it can take, `my_lib::` and `MY_LIB_EXPORT` in code, and a
+  namespace C or C++ already has a word for ends with a `_` (`time_`). Fewer names
+  are refused: `time`, `random`, `string` and many others work now
+  ([`PK.md`](cmake/projectkit/docs/PK.md#names)).
+- `pk new --namespace=acme::rocket` and `pk rename --namespace=...`: a C++ namespace
+  that isn't the name. `pk_create_app` and `pk_add_app_paths` take `NAMESPACE`.
+- **Kinds of project.** `pk new --kind=app` is an application in `src/` and nothing
+  else, `library` has no application, `header-only` no sources. `--lang=c` writes
+  the sample in C, and `--ext=hxx/cxx` picks what the files end with. A tree can
+  leave out `headers` and `sources` as well (#21).
+- **`pk add`** `lib`, `app`, `test`, `fuzz`, `class` or `file`: the files, in this
+  project's folders, language and style, and the `pk_create_...()` call that builds
+  them. A part that was left out comes back with the first thing that needs it.
+- **`pk watch [COMMAND]`** builds, tests or runs again every time a file changes.
+  `pk watch run` stops the program and starts the new one.
+- **`pk debug`** runs an app in gdb or lldb, and `pk run --with='valgrind -q'` in
+  whatever you name.
+- **`pk coverage`** runs the tests and lists, file by file, the lines they never
+  ran. `--min=80` fails below that (PK704), and `lcov.info` is for editors and
+  Codecov. GCC and Clang.
+- **Fuzz tests.** A file `fuzz_NAME.cpp` with libFuzzer's entry point in a library's
+  tests is a program of its own. `pk fuzz` looks for inputs that break it, keeps
+  each one in the source tree, and `pk test` runs those with every compiler from
+  then on. `<PREFIX>_FUZZER=afl` builds them for AFL++
+  ([`PK.md`](cmake/projectkit/docs/PK.md#fuzz-tests)).
+- **`pk bump`** shows or raises the project's version: `major`, `minor`, `patch` or
+  a number.
+- **`pk dep search WORD`**, and `pk dep add NAME` without a version: the newest
+  finished one, with a range up to its next major version.
+- **GitLab CI and Azure Pipelines**: `pk new --ci=github,gitlab,azure` (or `none`),
+  `pk ci add` and `pk ci remove`, `pk adopt --ci`. They build and test the same targets
+  as the GitHub workflow, and on a tag they make a release: GitLab a real one you
+  start with a click, Azure an artifact. `pk ci run TARGET` is what each job does, tools
+  included, so any other CI needs three lines
+  ([`CI.md`](cmake/projectkit/docs/CI.md), #27).
+- `pk new` asks what kind of project it is, its language and its CI, and `pk config set`
+  knows `new.kind`, `new.lang`, `new.ext`, `new.layout`, `new.place` and `new.ci`.
+- `pk_create_library(... VERSION_HEADER)` writes `<name/version.hpp>` with the
+  project's version, for a library that has nothing compiled to ask.
+- Two or more QCDX projects can be part of one CMake build (`add_subdirectory`,
+  FetchContent, CPM), on one shared kit or each with its own, also inside a project
+  that has never heard of Conan.
+- Cross builds in a project whose packages aren't Conan's, or that has none:
+  `pk build -x aarch64-linux-gnu` takes Conan's toolchain there too. Packages from
+  vcpkg, conda, Spack and xrepo are for this machine only, and pk says so (PK301).
+- `pk kit install` without a version installs the kit of the project it is in.
+- [`CMAKE.md`](cmake/projectkit/docs/CMAKE.md): every CMake function a project calls
+  and each of its arguments. Until now most of them were only in the code.
+- Error codes PK704 (too few lines tested), PK910 (`pk add`) and PK911 (`pk ci`).
+
+### Changed
+
+- A `.deb` is called what Debian allows: `my_app` is `my-app`, `Rocket` is `rocket`.
+  apt takes a package with the new name for another one.
+  `set(CPACK_DEBIAN_PACKAGE_NAME my_app)` before `pk_enable_cpack()` keeps the old
+  name.
+- `pk rename` is careful with a name that is a word too (`time`, `test`): it changes
+  it in code and settings, says what it left alone, and stops where it can't tell
+  (`--allow-ambiguous` goes on).
+- In a project with several libraries, built both static and shared, the package's
+  targets are `rocket::static` and `rocket::shared` for the project's own library and
+  `rocket::engine_static`, `rocket::engine_shared` for every other one (they were all
+  `rocket::static`, see Fixed). In a new project `find_package(rocket)` also gives
+  `rocket::engine`, the one `BUILD_SHARED_LIBS` asks for, and without a library of the
+  project's name `rocket::rocket` is all of them.
+- `pk_create_tool` stops at an argument it doesn't know, like the other functions.
+- `pk fix` after failed tests runs them again in the tree they failed in: `pk test
+  release -- --rerun-failed`, not always in the Debug one.
+- `pk format` formats `.ipp`, `.tpp`, `.txx`, `.inl`, `.h++` and `.c++` files as well.
+- The setup macros leave no variables of their own in your `CMakeLists.txt`'s scope,
+  only `PK_PREFIX`. A new project has no `CONAN_BUILD_DIR` and `<PREFIX>_BUILD_TYPE`
+  in it: nothing read them. `pk_require_conan_build_dir(OUT_DIR ... OUT_BUILD_TYPE
+  ...)` still gives them to you.
+- `<PREFIX>_FUZZER` and `<PREFIX>_FUZZ_SECONDS` do something: see the fuzz tests above.
+
+### Fixed
+
+- The Conan package of a shared library couldn't be linked: its recipe called the
+  library `NAME-shared`, and there is none. `pk package create -- -o shared=True`
+  never got further than the consumer. `pk new` writes the right name, and `pk
+  package` says which line of an older recipe to change.
+- `pk verify` failed for a project without tests (`--omit=tests`), as did its CI.
+- A package with two libraries built both static and shared (`--lib=both`) stopped
+  every `find_package()`: "another target with the same name already exists".
+- Two QCDX projects on one shared kit in the same build stopped the configure of the
+  second one.
+- An application in C didn't build with Clang and `--werror`: the kit's own
+  `app_paths.c` had a warning.
+- The `.pc` file of a header-only library linked `-lNAME`, which isn't there.
+- `.h++`, `.ipp`, `.tpp`, `.txx` and `.inl` headers were never installed.
+- `project( "name" ...)`, `PROJECT(name)` and other ways to write it: pk didn't find
+  the project's name or version.
+- The address sanitizer with Visual Studio's compiler: every configure with it stopped
+  at a check. `pk sanitize --toolchain=msvc` takes it by itself, for that compiler has
+  no other.
+- `pk sanitize` with MSYS2's GCC said to install its Clang, which has no sanitizers
+  either. It names the ones that do.
+- `pk package` on a machine without a Conan default profile makes one, as `pk build`
+  does.
+- `pk tree apply` and back: the paths in `.pre-commit-config.yaml` and the rows of
+  left-out parts in `AGENTS.md` came back wrong.
+- `RELEASE.md`'s sections about targets, the notes template and the hook were empty.
+
 ## [0.6.0] - 2026-12-24
 
 In short:

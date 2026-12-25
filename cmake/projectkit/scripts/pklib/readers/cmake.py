@@ -327,9 +327,19 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
 
         kind = "clang" if re.search(r"CXX compiler identification is \w*Clang", text) else "gcc"
         if match.group(1).startswith("/"):
-            kind = "msvc"
+            kind = "clang-cl" if kind == "clang" else "msvc"
         return Diagnosis("PK300", f"{kind}'s runtime library for {match.group(1)} is not installed",
-                         runtime_fixes(kind), details)
+                         runtime_fixes(kind, "sanitize" in match.group(1)), details)
+
+    if re.search(r"GCC\s+has\s+no\s+sanitizers\s+on\s+Windows", text):
+        return Diagnosis("PK300", "GCC has no sanitizers on Windows",
+                         [fix_hint(line) for line in systems.sanitizer_hints()], details)
+
+    match = re.search(r"The current compiler \((\w+)\)\s+cannot\s+link\s+libFuzzer", text)
+    if match:
+        return Diagnosis("PK300", f"this compiler ({match.group(1)}) has no libFuzzer",
+                         [fix_hint(line) for line in systems.fuzzer_hints(match.group(1))]
+                         + [fix_hint("pk test    (the inputs that are there, with any compiler)")], details)
 
     match = re.search(r'requires the language dialect\s+"(CXX|C)(\d+)"', text)
     if match:

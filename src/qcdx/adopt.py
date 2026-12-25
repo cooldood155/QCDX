@@ -44,7 +44,9 @@ functions (pk_create_library, ...) in new code.
                     dep switch' changes it later
   --kit=KIT         vendored (default), shared, or a kit 'pk kit list' shows
   --generator=NAME  the presets' CMake generator, default Ninja
-  --ci              also the verify and release workflows, and pk-setup
+  --ci[=CI,...]     also the CI files: github (the default: the verify and
+                    release workflows, and pk-setup), gitlab, azure; 'pk ci add'
+                    does it later
   --no-cmake        leave CMakeLists.txt alone (pk builds it anyway; the pk_*
                     functions are not there then)
   --dry-run         show what would be added and changed, change nothing
@@ -62,8 +64,8 @@ says "manager": "conan"), through its presets:
   - the kit's CMake modules (the pk_* functions, nothing of pk's Python) move
     to cmake/modules/ (--into=DIR) and are the project's own from then on
   - removed: scripts/*.py and pk's settings (scripts/helpers/), .pk/, the
-    pk-setup action, the verify and release workflows (they run pk's
-    scripts) and AGENTS.md (it is about pk)
+    pk-setup action, the CI files that run pk's scripts (GitHub's workflows,
+    .gitlab-ci.yml, azure-pipelines.yml) and AGENTS.md (it is about pk)
   - kept: CMakeLists.txt files, CMakePresets.json, conanfile.py, deps.json and
     the profiles; README.md gets the commands that build without pk
 
@@ -74,7 +76,7 @@ is how to undo it (--force ejects with uncommitted changes)."""
 MANIFEST = ".pk/adopted.json"
 GITIGNORE = ("build/", "stage/", ".pk/tree.txt", "__pycache__/")
 OPTIONAL_FILES = (".clang-format", ".clang-tidy", ".clangd", ".gitattributes")
-MODULE_EXTRAS = ("templates", "scripts/analyser_launcher.py", "scripts/tidy_cache.py", "LICENSE")
+MODULE_EXTRAS = ("templates", "names.txt", "scripts/analyser_launcher.py", "scripts/tidy_cache.py", "LICENSE")
 # What pk's commands (and the tools they run) make in a project by themselves:
 # eject takes away the ones that were not there before 'pk adopt'.
 VCPKG_WRITTEN = "Written by pk from deps.json"
@@ -136,15 +138,6 @@ def project_call_end(text: str) -> int:
     return index if depth == 0 else -1
 
 
-def qcdx_name(text: str) -> str:
-    match = re.search(r"^[ \t]*project[ \t]*\(\s*([A-Za-z0-9_.+-]+)", text, re.MULTILINE | re.IGNORECASE)
-    if not match:
-        return ""
-    name = re.sub(r"[^a-z0-9_]+", "_", match.group(1).lower())
-    name = re.sub(r"_+", "_", re.sub(r"^[^a-z]+", "", name)).strip("_")
-    return name
-
-
 def cmake_block(shared: bool) -> str:
     """What adopt puts right after project()'s ')': a blank line, the lines,
     and no newline of its own (the line project() ends keeps its)."""
@@ -187,7 +180,7 @@ def ask(prompt: str, yes: bool) -> bool:
 
 # -- adopt --------------------------------------------------------------------------
 
-def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, ci: bool, cmake: bool,
+def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, cis: List[str], cmake: bool,
           dry_run: bool, yes: bool) -> int:
     root = system.full_path(directory)
     lists = root / "CMakeLists.txt"
@@ -205,9 +198,9 @@ def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, 
     text = read_exact(lists)
     names = new.kit_names()
     if not name:
-        name = qcdx_name(text)
-        if name and names.problem(name):  # project(time): fine there, but pk's own files can't be called that
-            name = f"{name}_project"
+        name = names.project_name(text)
+        if name and names.problem(name):  # project(test): fine there, but pk's own files can't be called that
+            name = names.suggestion(name) or names.suggestion(f"{name}_project") or f"{name}_project"
     if not name:
         raise kit.Fail("PK908", "no project() name in CMakeLists.txt to take the name from", fixes=["--name=NAME"])
     if names.problem(name):
@@ -237,7 +230,8 @@ def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, 
         try:
             sys.stdout = open(os.devnull, "w")
             new.create(name, str(made), "", "0.0.0", "", "", "", False, False, deps=deps,
-                       generator=generator, tests="none" if deps != "conan" else "", kit_spec=kit_spec)
+                       generator=generator, tests="none" if deps != "conan" else "", kit_spec=kit_spec,
+                       ci=",".join(["github", *cis]))
         except new.NewError as error:
             raise kit.Fail("PK908", f"making pk's files failed: {error}")
         finally:
@@ -252,15 +246,14 @@ def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, 
                        if (made / folder).is_dir()]
         wanted += [f"cmake/{name}Config.cmake.in"]
         wanted += [f for f in OPTIONAL_FILES if (made / f).is_file()]
-        if ci:
-            for folder in (".github/actions/pk-setup", ".github/workflows"):
-                wanted += [f"{folder}/{rel}" for rel in resources.kits().files(str(made / folder))]
+        ci_files = [path for ci in cis for path, _kept in new.kit_module("cihost").FILES[ci]]
+        wanted += ci_files
         added, skipped = [], []
         for rel in wanted:
             if not (made / rel).is_file():
                 continue
             if (root / rel).exists():
-                if rel in OPTIONAL_FILES or rel.startswith(".github/"):
+                if rel in OPTIONAL_FILES or rel in ci_files:
                     skipped.append(rel)
                     continue
                 raise kit.Fail("PK908", f"{rel} is there already", "pk adopt needs to put its own there",
@@ -279,7 +272,7 @@ def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, 
         omit += [part for part, path in (("clang-format", ".clang-format"), ("clang-tidy", ".clang-tidy"),
                                          ("clangd", ".clangd"), ("pre-commit", ".pre-commit-config.yaml"))
                  if not (root / path).exists() and path not in added]
-        if not ci:
+        if "github" not in cis:
             omit += ["verify-ci", "release-ci"]
         created = [folder for folder in ("include", "src") if not (root / folder).is_dir()]
         if "tests" not in omit and "tests" not in paths and not (root / "tests").is_dir():
@@ -374,7 +367,8 @@ def summarize(paths: Sequence[str]) -> List[str]:
 def adopt_main(argv: List[str]) -> int:
     directory = ""
     options = {"name": "", "deps": "system", "kit": "", "generator": ""}
-    ci, cmake, dry_run, yes = False, True, False, False
+    cis: List[str] = []
+    cmake, dry_run, yes = True, False, False
     try:
         for arg in argv:
             key, sep, value = arg.partition("=")
@@ -383,8 +377,11 @@ def adopt_main(argv: List[str]) -> int:
                 return 0
             if sep and key[2:] in options and key.startswith("--"):
                 options[key[2:]] = value
-            elif arg == "--ci":
-                ci = True
+            elif key == "--ci":
+                try:
+                    cis = new.kit_module("cihost").parse(value) if sep else ["github"]
+                except ValueError as error:
+                    raise kit.Fail("PK105", f"--ci: no CI '{error}'", fixes=["--ci=github,gitlab,azure"])
             elif arg == "--no-cmake":
                 cmake = False
             elif arg in ("--dry-run", "-n"):
@@ -401,7 +398,7 @@ def adopt_main(argv: List[str]) -> int:
             else:
                 raise kit.Fail("PK106", f"unexpected argument {arg}", fixes=["pk adopt [DIR] [flag...]"])
         return adopt(Path(directory or "."), options["name"], options["deps"], options["kit"],
-                     options["generator"], ci, cmake, dry_run, yes)
+                     options["generator"], cis, cmake, dry_run, yes)
     except kit.Fail as fail:
         errors.report(fail.code, f"pk adopt: {fail.message}", fail.why, fail.fixes)
         return 2 if fail.code.startswith("PK1") else 1
@@ -428,17 +425,20 @@ def pk_calls(root: Path, skip: Sequence[Path]) -> List[str]:
     return found
 
 
-def classic_tree(root: Path) -> None:
-    """Moves every part to its classic place (pk's own tree apply), keeping
-    what the tree leaves out, so nothing is left in .pk/."""
+def leave_pk_folder(root: Path) -> None:
+    """Moves the parts in .pk/ to their classic places (pk's own tree apply),
+    so nothing is left there; every other part stays where it is."""
     tree_module = resources.kit_tree()
     tree = tree_module.load(str(root))
-    if all(path == tree_module.BY_KEY[key].default for key, path in tree.paths.items()):
+    inside = [key for key, path in tree.paths.items() if path.startswith(".pk/") and tree.has(key)]
+    if not inside:
         return
+    paths = {key: tree_module.BY_KEY[key].default if key in inside and key in tree_module.BY_KEY else path
+             for key, path in tree.paths.items()}
     handle, conf = tempfile.mkstemp(prefix="pk-eject.", suffix=".conf")
     os.close(handle)
     try:
-        lf(Path(conf), tree_module.Tree(None, tree.omit, "classic").to_conf())
+        lf(Path(conf), tree_module.Tree(paths, tree.omit, "eject").to_conf())
         script = root.joinpath(*tree.rel("scripts", "pk.py").split("/"))
         env = dict(os.environ, PK_REPO_ROOT=str(root), PK_SELF_NAME="pk", NO_COLOR="1")
         result = system.run([sys.executable, str(script), "tree", "apply", conf, "--yes", "--no-commit"], root, env)
@@ -476,21 +476,18 @@ def building_section(manager: str, profiles: str) -> str:
 
 def drop_exports(root: Path) -> None:
     """The recipe's exports_sources without the .pk/ files (there is no .pk/)."""
-    recipe = root / "conanfile.py"
+    text = kit.changed_exports(root, lambda entries: [entry for entry in entries if not entry.startswith(".pk/")])
+    if text is not None:
+        lf(kit.recipe_file(root), text)
+
+
+def packages(root: Path) -> Dict[str, object]:
+    """deps.json, wherever the tree has it; {} when it can't be read."""
+    path = resources.kit_tree().load(str(root)).path(str(root), "deps")
     try:
-        text = recipe.read_text(encoding="utf-8", errors="surrogateescape")
-    except OSError:
-        return
-    match = re.search(r"^([ \t]*)exports_sources[ \t]*=[ \t]*\(([^)]*)\)", text, re.MULTILINE)
-    if not match:
-        return
-    entries = re.findall(r'"([^"]*)"', match.group(2))
-    kept = [entry for entry in entries if not entry.startswith(".pk/")]
-    if kept == entries:
-        return
-    indent = match.group(1)
-    body = ",\n".join(f'{indent}  "{entry}"' for entry in kept)
-    lf(recipe, text[:match.start()] + f"{indent}exports_sources = (\n{body})" + text[match.end():])
+        return dict(json.loads(Path(path).read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return {}
 
 
 def eject_plan(root: Path) -> List[str]:
@@ -509,21 +506,20 @@ def eject_plan(root: Path) -> List[str]:
     for rel in (".pk/", ".github/actions/pk-setup/"):
         if (root / rel).exists():
             remove.append(rel)
-    workflows = root / ".github" / "workflows"
-    if workflows.is_dir():
-        for path in sorted(workflows.glob("*.y*ml")):
-            if re.search(r"scripts/(pk|verify|package|release|bootstrap)\.py|pk-setup",
-                         path.read_text(encoding="utf-8", errors="replace")):
-                remove.append(path.relative_to(root).as_posix())
+    runs_pk = re.compile(rf"{re.escape(tree.rel('scripts'))}/(pk|verify|package|release|bootstrap)\.py|pk-setup")
+    for path in (*sorted((root / ".github" / "workflows").glob("*.y*ml")), root / ".gitlab-ci.yml",
+                 root / "azure-pipelines.yml"):
+        if path.is_file() and runs_pk.search(path.read_text(encoding="utf-8", errors="replace")):
+            remove.append(path.relative_to(root).as_posix())
     agents = root / "AGENTS.md"
     if agents.is_file() and "built on ProjectKit" in agents.read_text(encoding="utf-8", errors="replace"):
         remove.append("AGENTS.md")
     return remove
 
 
-def copy_modules(source: Path, target: Path, version: str) -> None:
+def copy_modules(source: Path, target: Path, version: str, tree) -> None:
     """The kit's CMake modules (and what they read) into target: what a
-    project keeps of the kit once pk is gone."""
+    project keeps of the kit once pk is gone. Its tree is in them then."""
     target.mkdir(parents=True, exist_ok=True)
     for path in sorted(source.glob("*.cmake")):
         shutil.copy2(path, target / path.name)
@@ -535,6 +531,17 @@ def copy_modules(source: Path, target: Path, version: str) -> None:
         elif path.is_file():
             target.joinpath(*extra.split("/")).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, target.joinpath(*extra.split("/")))
+    constants = target / "Constants.cmake"
+    if constants.is_file():
+        text = constants.read_text(encoding="utf-8")
+        parts = re.search(r'set\(PK_TREE_DEFAULTS\n(.*?)\)', text, re.DOTALL)
+        names = re.findall(r'"([^"=]+)=', parts.group(1)) if parts else []
+        names += [key for key in tree.own() if key not in names]
+        body = "\n".join(f'  "{key}={tree.paths[key]}"' for key in names)
+        if parts:
+            text = text[:parts.start()] + f"set(PK_TREE_DEFAULTS\n{body})" + text[parts.end():]
+        lf(constants, text.replace('set(PK_TREE_OMITTED "")', f'set(PK_TREE_OMITTED "{";".join(sorted(tree.omit))}")')
+           .replace("every folder's classic place.", "where this project has each part."))
     lf(target / "README.md", f"# CMake modules\n\nThe CMake functions this project uses (pk_create_library, "
                              f"pk_create_app, ...), from the kit\nof QCDX {version} (ProjectKit), under the "
                              "MIT license (LICENSE). They are this\nproject's own now: 'pk eject' left them "
@@ -569,10 +576,7 @@ def undo_adopt(root: Path, record: Dict[str, object], dry_run: bool, yes: bool, 
     added = [str(rel) for rel in record.get("added", []) if (root / str(rel)).exists()]  # type: ignore[union-attr]
     keep_deps = False
     if modules:
-        try:
-            keep_deps = bool(json.loads((root / "deps.json").read_text(encoding="utf-8")).get("packages"))
-        except (OSError, ValueError):
-            pass
+        keep_deps = bool(packages(root).get("packages"))
         if keep_deps and "deps.json" in added:
             added.remove("deps.json")
         target = root.joinpath(*modules.split("/"))
@@ -600,10 +604,11 @@ def undo_adopt(root: Path, record: Dict[str, object], dry_run: bool, yes: bool, 
 
     staged = None
     if modules:
+        tree = resources.kit_tree().load(str(root))
         source = Path(kits.locate(str(root))) if kits.shared_ref(str(root)) else \
-            root.joinpath(*resources.kit_tree().load(str(root)).rel("kit").split("/"))
+            root.joinpath(*tree.rel("kit").split("/"))
         staged = Path(tempfile.mkdtemp(prefix="pk-eject."))
-        copy_modules(source, staged / "modules", kits.version_of(str(source)))
+        copy_modules(source, staged / "modules", kits.version_of(str(source)), tree)
 
     originals = dict(record.get("originals") or {})  # type: ignore[arg-type]
     written = dict(record.get("written") or {})  # type: ignore[arg-type]
@@ -673,11 +678,7 @@ def eject(root: Path, into: str, dry_run: bool, yes: bool, force: bool) -> int:
     if record is not None:
         return undo_adopt(root, record, dry_run, yes, (into or "cmake/modules") if calls else "", calls)
 
-    manager = "conan"
-    try:
-        manager = json.loads((root / "deps.json").read_text(encoding="utf-8")).get("manager", "conan")
-    except (OSError, ValueError):
-        pass
+    manager = str(packages(root).get("manager", "conan"))
     modules = into or "cmake/modules"
     target = root.joinpath(*modules.split("/"))
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
@@ -700,7 +701,7 @@ def eject(root: Path, into: str, dry_run: bool, yes: bool, force: bool) -> int:
         print("nothing changed")
         return 1
 
-    classic_tree(root)
+    leave_pk_folder(root)
     tree = tree_module.load(str(root))
     kit_rel = tree.rel("kit")
     source = Path(kits.locate(str(root))) if shared else root.joinpath(*kit_rel.split("/"))
@@ -711,7 +712,7 @@ def eject(root: Path, into: str, dry_run: bool, yes: bool, force: bool) -> int:
 
     with tempfile.TemporaryDirectory(prefix="pk-eject.") as temporary:
         staged = Path(temporary) / "modules"
-        copy_modules(source, staged, kits.version_of(str(source)))
+        copy_modules(source, staged, kits.version_of(str(source)), tree)
 
         lists = root / "CMakeLists.txt"
         text = lists.read_text(encoding="utf-8", errors="surrogateescape")
@@ -742,7 +743,7 @@ def eject(root: Path, into: str, dry_run: bool, yes: bool, force: bool) -> int:
         lf(lists, text)
     drop_exports(root)
     readme = root / "README.md"
-    section = building_section(manager, "profiles")
+    section = building_section(manager, tree.rel("profiles"))
     if readme.is_file():
         lf(readme, ejected(system.read_text(readme), section, modules))
     else:

@@ -23,41 +23,10 @@ function(pk_toolchain_dll_dirs out_var)
   set(${out_var} "${dirs}" PARENT_SCOPE)
 endfunction()
 
-# The test frameworks pk_create_test(FRAMEWORK ...) knows. For each: the
-# deps.json package it comes from, the CMake module with its discovery
-# command (none: one CTest test per executable), and what the test links.
-#
-#   catch2   Catch2 3      Catch          catch_discover_tests  Catch2::Catch2WithMain
-#   gtest    GoogleTest    GoogleTest     gtest_discover_tests  GTest::gtest_main
-#   doctest  doctest       doctest        doctest_discover_tests  doctest::doctest (one source
-#                                                               defines DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN)
-#   boost    Boost.Test    -              -                     Boost::headers (the header-only
-#                                                               'included' variant)
-#   none     plain executables: a test passes when main() returns 0
-set(PK_TEST_FRAMEWORKS catch2 gtest doctest boost none)
-set(_PK_TEST_catch2_PACKAGE catch2)
-set(_PK_TEST_catch2_MODULE Catch)
-set(_PK_TEST_catch2_DISCOVER catch_discover_tests)
-set(_PK_TEST_catch2_LINK Catch2::Catch2WithMain)
-set(_PK_TEST_gtest_PACKAGE gtest)
-set(_PK_TEST_gtest_MODULE GoogleTest)
-set(_PK_TEST_gtest_DISCOVER gtest_discover_tests)
-set(_PK_TEST_gtest_LINK GTest::gtest_main)
-set(_PK_TEST_doctest_PACKAGE doctest)
-set(_PK_TEST_doctest_MODULE doctest)
-set(_PK_TEST_doctest_DISCOVER doctest_discover_tests)
-set(_PK_TEST_doctest_LINK doctest::doctest)
-set(_PK_TEST_boost_PACKAGE boost)
-set(_PK_TEST_boost_MODULE "")
-set(_PK_TEST_boost_DISCOVER "")
-set(_PK_TEST_boost_LINK Boost::headers)
-set(_PK_TEST_none_PACKAGE "")
-set(_PK_TEST_none_MODULE "")
-set(_PK_TEST_none_DISCOVER "")
-set(_PK_TEST_none_LINK "")
-
 # Finds the framework's package (deps.json) and includes its CMake module,
-# unless the caller already did (pk_deps_find(catch2) + include(Catch)).
+# unless the caller already did (pk_deps_find(catch2) + include(Catch)). A
+# command another project of the build included the module for reads the
+# variables that project has, so it is included again where it can be found.
 macro(_pk_test_framework_setup name framework)
   if(NOT "${framework}" IN_LIST PK_TEST_FRAMEWORKS)
     string(JOIN ", " _pk_frameworks ${PK_TEST_FRAMEWORKS})
@@ -70,7 +39,9 @@ macro(_pk_test_framework_setup name framework)
   if(_pk_test_link AND NOT TARGET ${_pk_test_link})
     pk_deps_find(${_PK_TEST_${framework}_PACKAGE})
   endif()
-  if(_pk_test_discover AND NOT COMMAND ${_pk_test_discover})
+  if(_pk_test_discover AND COMMAND ${_pk_test_discover})
+    include(${_PK_TEST_${framework}_MODULE} OPTIONAL)
+  elseif(_pk_test_discover)
     include(${_PK_TEST_${framework}_MODULE})
   endif()
 endmacro()
@@ -149,6 +120,144 @@ function(_pk_test_register target framework label dll_dirs)
   endif()
 endfunction()
 
+# A file named for it (fuzz_parse.cpp, parse_fuzz.cpp) that has libFuzzer's
+# entry point is a fuzz test, a program of its own: takes those out of a list.
+function(_pk_test_split_fuzz LIST_VAR OUT_VAR)
+  set(tests "")
+  set(fuzz "")
+  foreach(path IN LISTS ${LIST_VAR})
+    get_filename_component(stem "${path}" NAME_WLE)
+    if(stem MATCHES "(^|[._-])fuzz(er)?([._-]|$)")
+      # CMake looks again when it changes, not only when a file comes or goes
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+      file(STRINGS "${path}" entry REGEX "LLVMFuzzerTestOneInput" LIMIT_COUNT 1)
+      if(entry)
+        list(APPEND fuzz "${path}")
+        continue()
+      endif()
+    endif()
+    list(APPEND tests "${path}")
+  endforeach()
+  set(${LIST_VAR} "${tests}" PARENT_SCOPE)
+  set(${OUT_VAR} "${fuzz}" PARENT_SCOPE)
+endfunction()
+
+# The kit's main() for the fuzz test in a file, as objects: compiled once, and
+# not with the project's own warnings and checks.
+function(_pk_test_fuzz_main OUT_VAR source)
+  set(target "${PROJECT_NAME}_fuzz_main")
+  file(STRINGS "${source}" initialize REGEX "LLVMFuzzerInitialize" LIMIT_COUNT 1)
+  if(initialize)
+    string(APPEND target "_initialize")
+  endif()
+  if(NOT TARGET ${target})
+    set(main "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/templates/fuzz_main.c")
+    get_property(languages GLOBAL PROPERTY ENABLED_LANGUAGES)
+    if(NOT "C" IN_LIST languages)
+      configure_file("${main}" "${CMAKE_CURRENT_BINARY_DIR}/fuzz/fuzz_main.cpp" COPYONLY)
+      set(main "${CMAKE_CURRENT_BINARY_DIR}/fuzz/fuzz_main.cpp")
+    endif()
+    add_library(${target} OBJECT "${main}")
+    if(initialize)
+      target_compile_definitions(${target} PRIVATE PK_FUZZ_INITIALIZE)
+    endif()
+  endif()
+  set(${OUT_VAR} "$<TARGET_OBJECTS:${target}>" PARENT_SCOPE)
+endfunction()
+
+# What each program of pk_create_test() gets, which has private_includes,
+# default_links, ARG_LINK_PRIVATE and ARG_DEPS: the library, and more in ARGN.
+function(_pk_test_links target library)
+  pk_project_prefix(prefix)
+  target_compile_features(${target} PRIVATE
+    cxx_std_${${prefix}_CXX_STANDARD})
+
+  if(private_includes)
+    target_include_directories(${target} PRIVATE ${private_includes})
+  endif()
+
+  pk_link_targets(
+    ${default_links}
+    TARGETS ${target}
+    LINK_PRIVATE
+      ${library}
+      ${ARG_LINK_PRIVATE}
+      ${ARGN})
+
+  pk_deps_link(
+    ROLE TEST
+    TARGETS ${target}
+    PRIVATE ${ARG_DEPS})
+
+  pk_enable_static_analysis(${target})
+  pk_register_targets(TEST TARGETS ${target})
+endfunction()
+
+# A program for each fuzz test of NAME, <NAME>_<its file's name>. libFuzzer
+# looks for inputs that break it, <PREFIX>_FUZZ_SECONDS long; without one the
+# kit's main() runs it on the inputs that are there, which any compiler can:
+# those in corpus/<its file's name>/ next to the file are for both.
+function(_pk_test_create_fuzz NAME library dll_dirs)
+  pk_project_prefix(prefix)
+
+  foreach(source IN LISTS ARGN)
+    cmake_path(GET source STEM LAST_ONLY stem)
+    cmake_path(GET source PARENT_PATH folder)
+    set(target "${NAME}_${stem}")
+    set(out_dir "${CMAKE_CURRENT_BINARY_DIR}/fuzz/${stem}")
+    file(MAKE_DIRECTORY "${out_dir}")
+    pk_glob_path(corpus "${folder}/corpus/${stem}")
+    file(GLOB inputs LIST_DIRECTORIES FALSE RELATIVE "${folder}" CONFIGURE_DEPENDS "${corpus}/*")
+    add_executable(${target} "${source}")
+
+    if(${prefix}_FUZZER STREQUAL "libfuzzer")
+      _pk_test_links(${target} ${library} ${PROJECT_NAME}::fuzzing)
+      file(MAKE_DIRECTORY "${out_dir}/corpus")
+      set(command ${target}
+        -max_total_time=${${prefix}_FUZZ_SECONDS}
+        -artifact_prefix=${out_dir}/
+        -print_final_stats=1
+        "${out_dir}/corpus")
+      if(inputs)
+        list(APPEND command "corpus/${stem}")
+      endif()
+      math(EXPR timeout "${${prefix}_FUZZ_SECONDS} + 600")
+    else()
+      _pk_test_fuzz_main(main "${source}")
+      target_sources(${target} PRIVATE ${main})
+      _pk_test_links(${target} ${library})
+      set(command ${target})
+      if(inputs AND NOT EMSCRIPTEN)  # whose programs see no files
+        list(JOIN inputs "\n" lines)
+        file(WRITE "${out_dir}/inputs.txt" "${lines}\n")
+        list(APPEND command "@${out_dir}/inputs.txt")
+      endif()
+      set(timeout 900)
+    endif()
+
+    if(NOT TARGET ${PROJECT_NAME}_fuzz_tests)
+      add_custom_target(${PROJECT_NAME}_fuzz_tests)
+    endif()
+    add_dependencies(${PROJECT_NAME}_fuzz_tests ${target})
+
+    add_test(NAME ${target} COMMAND ${command} WORKING_DIRECTORY "${folder}")
+    set_tests_properties(${target} PROPERTIES LABELS "fuzz" TIMEOUT ${timeout})
+    foreach(dir IN LISTS dll_dirs)
+      set_property(TEST ${target} APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${dir}")
+    endforeach()
+    if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+      set_tests_properties(${target} PROPERTIES DISABLED TRUE)
+    elseif(NOT ARG_NO_VALGRIND AND NOT ${prefix}_FUZZER STREQUAL "libfuzzer")
+      pk_add_valgrind_test(${target})
+    endif()
+
+    message(STATUS
+      "${PROJECT_NAME}: fuzz test '${stem}' of '${library}' built with target "
+      "name of '${target}'.")
+  endforeach()
+endfunction()
+
 function(pk_create_test)
   set(options
     NO_DEFAULT_LINKS
@@ -190,24 +299,24 @@ function(pk_create_test)
   if(NOT ARG_FRAMEWORK)
     set(ARG_FRAMEWORK catch2)
   endif()
-  _pk_test_framework_setup("${ARG_NAME}" "${ARG_FRAMEWORK}")
-
   if(NOT ARG_LABEL)
     set(ARG_LABEL "unit")
   endif()
-  pk_tree_dir(tests_dir tests)
+  set(source_part "")
   if(NOT ARG_SOURCE_DIR)
-    set(ARG_SOURCE_DIR "${tests_dir}/${ARG_NAME}")
+    pk_tree_dir(ARG_SOURCE_DIR tests NAME "${ARG_NAME}")
+    _pk_tree_claim(tests "${ARG_NAME}" "${ARG_SOURCE_DIR}" SOURCE_DIR)
+    set(source_part SOURCE_PART tests)
   endif()
   if(NOT ARG_BASE_DIR)
-    set(ARG_BASE_DIR "${tests_dir}")
+    pk_tree_base_dir(ARG_BASE_DIR tests "${ARG_SOURCE_DIR}" NAME "${ARG_NAME}")
   endif()
 
   pk_resolve_files(ARG_SOURCES "'${ARG_NAME}' SOURCES"
-    "\\.(c|cc|cpp|cxx)$" ${ARG_SOURCES})
+    "${PK_SOURCE_REGEX}" ${ARG_SOURCES})
 
   pk_collect_components(${ARG_NAME}
-    SOURCE_DIR "${ARG_SOURCE_DIR}"
+    SOURCE_DIR "${ARG_SOURCE_DIR}" ${source_part}
     OUT_SOURCES globbed_sources
     OUT_PRIVATE_HEADERS globbed_private_headers)
 
@@ -215,21 +324,22 @@ function(pk_create_test)
     list(REMOVE_ITEM globbed_sources ${ARG_SOURCES})
   endif()
   list(APPEND ARG_SOURCES ${globbed_sources})
+  _pk_test_split_fuzz(ARG_SOURCES fuzz_sources)
+  foreach(source IN LISTS fuzz_sources)  # what one is given can be code too
+    cmake_path(GET source STEM LAST_ONLY stem)
+    cmake_path(GET source PARENT_PATH folder)
+    _pk_regex_escape(corpus "${folder}/corpus/${stem}/")
+    list(FILTER ARG_SOURCES EXCLUDE REGEX "^${corpus}")
+    list(FILTER fuzz_sources EXCLUDE REGEX "^${corpus}")
+  endforeach()
 
-  if(NOT ARG_SOURCES)
+  if(NOT ARG_SOURCES AND NOT fuzz_sources)
     message(FATAL_ERROR
       "pk_create_test (func): no test sources found for '${ARG_NAME}' in "
       "'${ARG_SOURCE_DIR}' and none were given via 'SOURCES'.")
   endif()
 
-  pk_get_targets(LIBRARY libraries)
-
-  set(library_variants "")
-  foreach(library IN LISTS libraries)
-    if(library MATCHES "^${ARG_NAME}(_static|_shared)?$")
-      list(APPEND library_variants ${library})
-    endif()
-  endforeach()
+  pk_library_targets(library_variants "${ARG_NAME}")
 
   if(NOT library_variants)
     message(FATAL_ERROR
@@ -247,10 +357,23 @@ function(pk_create_test)
 
   pk_toolchain_dll_dirs(dll_dirs)
 
+  if(fuzz_sources)
+    list(GET library_variants 0 library)
+    if("${ARG_NAME}_static" IN_LIST library_variants)
+      set(library "${ARG_NAME}_static")
+    endif()
+    _pk_test_create_fuzz("${ARG_NAME}" "${library}" "${dll_dirs}" ${fuzz_sources})
+    if(NOT ARG_SOURCES)
+      return()
+    endif()
+  endif()
+
+  _pk_test_framework_setup("${ARG_NAME}" "${ARG_FRAMEWORK}")
+
   foreach(library IN LISTS library_variants)
-    if(library MATCHES "_static$")
+    if(library STREQUAL "${ARG_NAME}_static")
       set(test_target "${ARG_NAME}_tests_static")
-    elseif(library MATCHES "_shared$")
+    elseif(library STREQUAL "${ARG_NAME}_shared")
       set(test_target "${ARG_NAME}_tests_shared")
     else()
       set(test_target "${ARG_NAME}_tests")
@@ -259,35 +382,17 @@ function(pk_create_test)
     add_executable(${test_target} ${ARG_SOURCES})
 
     if(globbed_private_headers)
+      pk_identifier(file_set "${test_target}")
+      string(TOLOWER "${file_set}" file_set)
       target_sources(${test_target}
         PRIVATE
-          FILE_SET    ${test_target}_headers
+          FILE_SET    ${file_set}_headers
           TYPE        HEADERS
           BASE_DIRS   "${ARG_BASE_DIR}"
           FILES       ${globbed_private_headers})
     endif()
 
-    target_compile_features(${test_target} PRIVATE
-      cxx_std_${${prefix}_CXX_STANDARD})
-
-    if(private_includes)
-      target_include_directories(${test_target} PRIVATE ${private_includes})
-    endif()
-
-    pk_link_targets(
-      ${default_links}
-      TARGETS ${test_target}
-      LINK_PRIVATE
-        ${library}
-        ${ARG_LINK_PRIVATE}
-        ${_pk_test_link})
-
-    pk_deps_link(
-      ROLE TEST
-      TARGETS ${test_target}
-      PRIVATE ${ARG_DEPS})
-
-    pk_enable_static_analysis(${test_target})
+    _pk_test_links(${test_target} ${library} ${_pk_test_link})
 
     if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
       add_test(NAME ${test_target} COMMAND ${test_target})
@@ -299,8 +404,6 @@ function(pk_create_test)
         pk_add_valgrind_test(${test_target})
       endif()
     endif()
-
-    pk_register_targets(TEST TARGETS ${test_target})
 
     message(STATUS
       "${PROJECT_NAME}: library tests built for '${library}' with target name "

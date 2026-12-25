@@ -80,6 +80,31 @@ def tree_choice(value: str) -> str:
         return f"is {', '.join(trees.preset_names())} or a tree file"
 
 
+def layout_choice(value: str) -> str:
+    trees = resources.kit_tree()
+    try:
+        trees.resolve_layout(os.path.expanduser(value))
+        return ""
+    except trees.TreeError as error:
+        return f"is {', '.join(trees.layout_names())} or a layout file" if "no layout" in str(error) else str(error)
+
+
+def places(value: str) -> str:
+    trees = resources.kit_tree()
+    try:
+        trees.arranged(trees.Tree(), "", [word.strip() for word in value.split(",") if word.strip()])
+        return ""
+    except trees.TreeError as error:
+        return "is PART=PATH,...: " + " ".join(str(error).split())
+
+
+def namespace(value: str) -> str:
+    from .new import kit_names
+
+    problem = kit_names().namespace_problem(value.replace("{name}", "name"))
+    return f"is a C++ namespace: {problem}" if problem else ""
+
+
 def parts(value: str) -> str:
     trees = resources.kit_tree()
     optional = [part.key for part in trees.PARTS if part.optional]
@@ -99,12 +124,47 @@ def ides(value: str) -> str:
     return "" if all(known.resolve(word) for word in words(value)) else f"is any of {', '.join(known.IDES)}"
 
 
+def cis(value: str) -> str:
+    from .new import kit_module
+
+    known = kit_module("cihost")
+    try:
+        known.parse(value)
+        return ""
+    except ValueError:
+        return f"is any of {', '.join(known.CIS)}, or none"
+
+
+def kind_choice(value: str) -> str:
+    from .new import kit_module
+
+    known = kit_module("kinds").KINDS
+    return "" if value in known else f"is one of {', '.join(known)}"
+
+
+def ext_choice(value: str) -> str:
+    from .new import NewError, extensions
+
+    try:
+        extensions(value)
+        return ""
+    except NewError as error:
+        return str(error).replace("--ext ", "", 1)
+
+
 def semver(value: str) -> str:
     return "" if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value) else "is X.Y.Z"
 
 
 KEYS = (
+    Key("new.kind", "what new projects are: full, library, header-only or app", kind_choice),
+    Key("new.lang", "language of new projects' sample code: c++ or c", one_of("c++", "c")),
+    Key("new.ext", "what new projects' C++ files end with: hpp/cpp, h/cpp, hh/cc, ...", ext_choice),
+    Key("new.namespace", "C++ namespace of new projects; {name} becomes the project's name: acme::{name}", namespace),
     Key("new.tree", "tree of new projects: classic, minimal, yours, or a tree file", tree_choice),
+    Key("new.layout", "where new projects' code goes: classic, single, flat, merged, libs, tiny, yours, or a file",
+        layout_choice),
+    Key("new.place", "parts new projects have somewhere else, comma separated (tests=test,sources=src/.)", places),
     Key("new.omit", "parts new projects leave out, comma separated (tools,clangd,...)", parts),
     Key("new.author", "recipe author, e.g. 'Name <mail>' (default: git's user.name/email)", any_text),
     Key("new.license", "SPDX license of new projects, e.g. MIT", any_text),
@@ -124,6 +184,7 @@ KEYS = (
     Key("new.kit", "where new projects' kit is: vendored (a copy in each), shared, or a kit 'pk kit list' "
         "shows", kit_choice),
     Key("new.ide", "IDE files new projects get, comma separated: vscode, vs", ides),
+    Key("new.ci", "CI files new projects get, comma separated: github, gitlab, azure, or none", cis),
 )
 NAMES = [key.name for key in KEYS]
 

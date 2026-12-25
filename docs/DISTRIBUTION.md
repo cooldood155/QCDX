@@ -10,7 +10,7 @@ Both follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html):
 
 One version covers everything QCDX ships: the `qcdx` Python package and `pk`,
 the kit every project vendors (`cmake/projectkit/`, `scripts/*.py`, the
-`pk-setup` action), the template `pk new` copies, the CMake package
+`pk-setup` action, the files `pk ci` writes), the template `pk new` copies, the CMake package
 (`find_package(QCDX)`) and the Conan package. It lives in one file,
 `cmake/projectkit/VERSION`, which everything else reads.
 
@@ -47,13 +47,17 @@ from 1.0, `find_package(QCDX 1.2)` accepts any `1.y` with `y >= 2`
 - the layout of the kit store (`~/.pk/kits/stock/VERSION`,
   `~/.pk/kits/saved/NAME`, their `kit.json`), so every QCDX version finds the
   kits another one installed
-- every `pk_*` CMake function and its arguments, and every `<PREFIX>_*` cache
-  variable ([`QCDX_CMAKE_VARIABLES.md`](QCDX_CMAKE_VARIABLES.md))
+- the `pk_*` CMake functions in [`CMAKE.md`](../cmake/projectkit/docs/CMAKE.md) and
+  their arguments, and every `<PREFIX>_*` cache variable
+  ([`QCDX_CMAKE_VARIABLES.md`](QCDX_CMAKE_VARIABLES.md))
+- the names the kit gives what it makes: targets, macros, namespaces, files in the
+  package ([names](../cmake/projectkit/docs/PK.md#names))
 - error codes (`PK401` keeps meaning the same thing; a code is never reused)
 - the layout of trees, presets and profiles that `pk new` writes, and the
   paths `pk sync` updates
 
-Not covered: the wording of messages, the text of `--verbose` output, files
+Not covered: the kit's other CMake functions and variables, which those use;
+the wording of messages, the text of `--verbose` output, files
 under `build/` and `stage/` other than the documented reports
 (`pk-stage.txt`), the internals of `scripts/pklib/`, and anything QCDX's own
 tests and CI use.

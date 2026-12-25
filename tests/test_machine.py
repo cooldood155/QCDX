@@ -200,7 +200,7 @@ def test_another_users_file(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "getuid", lambda: 54321)
     found = problems.refused(error, str(tmp_path), "could not do it")
     assert found.code == "PK215" and "and you are 54321" in found.why and found.message.startswith("could not do it: ")
-    assert re.search(r"sudo chown -R 54321 \S*build ", str(found.fixes[0]["say"]))
+    assert re.search(r'sudo chown -R 54321 ".*/a b/build" ', str(found.fixes[0]["say"]))
 
 
 # What 'pk clean' can't delete is an error, and not "removed"

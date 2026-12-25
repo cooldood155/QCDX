@@ -40,6 +40,8 @@ import re
 import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from . import tree as pktree
+
 MANAGERS = ("conan", "vcpkg", "fetch", "cpm", "xrepo", "system", "conda", "spack")
 DEFAULT = "conan"
 
@@ -134,7 +136,7 @@ class EditedError(ManagerError):
 
 
 def manifest_path(root: str) -> str:
-    return os.path.join(root, "deps.json")
+    return pktree.load_or_exit(root).path(root, "deps")
 
 
 def load(root: str) -> Dict[str, object]:
@@ -945,7 +947,7 @@ def conanfile_filters(root: str) -> bool:
     """Whether conanfile.py keeps to the packages on Conan (reads their
     "manager"); older ones install every package in deps.json."""
     try:
-        with open(os.path.join(root, "conanfile.py"), encoding="utf-8", errors="surrogateescape") as file:
+        with open(pktree.load_or_exit(root).path(root, "recipe"), encoding="utf-8", errors="surrogateescape") as file:
             text = file.read()
     except OSError:
         return True

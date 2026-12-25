@@ -53,6 +53,8 @@ without `--install` the function is just printed.
 | `build`     | deps, configure and build, each only when needed                |
 | `run`       | build one app (`<name>_app`) and run it, args after `--`; an adopted project's only program needs no name |
 | `test`      | turn tests on, build, run ctest (`-R`, `-L`, args after `--`)   |
+| `watch`     | `build`, `test`, `run`, ... again every time a file changes ([every day](#every-day)) |
+| `debug`     | build one app and run it in gdb or lldb                         |
 | `configure` | deps, then always reconfigure (args after `--` go to CMake)     |
 | `deps`      | Conan install for one build type (args after `--` go to Conan)  |
 | `dep`       | manage `deps.json` and `conan.lock`; `dep switch` the manager   |
@@ -64,29 +66,204 @@ without `--install` the function is just printed.
 | `analyze`   | clang-tidy + cppcheck build in `build/<preset>-analyze`         |
 | `memcheck`  | Valgrind-labelled tests in `build/<preset>-memcheck` (Linux)    |
 | `sanitize`  | tests with sanitizers in `build/<preset>-sanitize`              |
+| `coverage`  | tests in `build/<preset>-coverage`, and the lines they ran      |
+| `fuzz`      | looks for inputs that break a [fuzz test](#fuzz-tests), in `build/<preset>-fuzz` |
 | `format`    | clang-format all C/C++ files, `--check` only reports            |
 | `status`    | build trees, their options, Conan output, compile_commands.json |
 | `list`      | build types, apps, cross targets and whether each is ready      |
 | `doctor`    | tools, versions, standards; `--fix` creates Conan's profile     |
 | `fix`       | apply the last error's fix, then run the failed command again   |
 | `explain`   | what an error code means (`why` too); the last error without one|
+| `add`       | one more library, app, test, fuzz test or class ([adding code](#adding-code)) |
 | `sync`      | update the kit from the QCDX template, as one commit            |
 | `tree`      | show, check, draw or change where each part lives (`TREE.md`)   |
 | `verify`    | runs `scripts/verify.py` with the given arguments               |
 | `package`   | runs `scripts/package.py` with the given arguments              |
 | `release`   | runs `scripts/release.py` with the given arguments              |
-| `rename`    | runs `scripts/bootstrap.py` with the given arguments            |
+| `rename`    | a new name for the project, or its namespace ([names](#names))  |
+| `bump`      | show or raise the project's version (`pk bump minor`)           |
 | `std`       | show or set the project's C and C++ standards (`pk std 20 17`)  |
 | `generator` | show or set the project's default CMake generator               |
 | `ide`       | write the files VS Code or Visual Studio need ([IDEs](#ides))   |
+| `ci`        | the files GitHub, GitLab and Azure read, and what their jobs do ([`CI.md`](CI.md)) |
 | `shell-init`| `pk` and its completion for your shell ([shells](#in-your-shell)) |
 
-Shortcuts: `b` build, `r` run, `t` test, `c` configure, `i` install,
-`st` status, `ls` list, `fmt` format, `purge` or `distclean` full-clean,
+Shortcuts: `b` build, `r` run, `t` test, `w` watch, `c` configure, `i` install,
+`st` status, `ls` list, `fmt` format, `cov` coverage, `purge` or `distclean` full-clean,
 `upgrade` sync, plus any *unambiguous* prefix.
 
 Build types are `debug` (`d`), `release` (`r`), `relwithdebinfo` (`rwd`) and
 `minsizerel` (`msr`), given as a bare word or with `-t`. The default is Debug.
+
+## Every day
+
+```bash
+pk watch test -R core            # the matching tests again after every save
+pk watch run                     # the app is stopped, built and started again
+pk debug -- --port 80            # the app in gdb or lldb, with its arguments
+pk run --with='valgrind -q'      # any program in front of the app
+pk coverage                      # the lines no test runs
+pk fuzz --time=5m                # inputs that break it, looked for by libFuzzer
+pk bump minor                    # 1.4.2 -> 1.5.0
+```
+
+**`pk watch [COMMAND]`** runs a command (`build` without one) and runs it again
+when a file of the project changes, until Ctrl+C. What builds write, what git
+keeps and the scratch files of editors don't count. A build or test that runs
+while you save is finished first.
+
+**`pk debug [APP]`** is `pk run` in a debugger: gdb, or lldb where there is no gdb
+and on macOS. `--with=PROGRAM` names another one, and works for `pk run` as well:
+`strace -f`, `perf record`, `rr record`.
+
+**`pk coverage`** runs the tests in a tree of its own, whose objects count what
+runs, and prints every file of the project with the lines nothing ran:
+
+```text
+FILE                    LINES   RUN      NOT RUN
+apps/rocket/main.cpp        3    0.0%   5-7
+include/rocket/half.hpp     4   75.0%   6
+src/rocket/core.cpp         6   33.3%   15-17, 19
+all                        13   38.5%
+```
+
+The tests themselves and the tools the build runs are not in it, and with
+`--no-apps` the apps aren't either. `--min=80` fails below 80 percent (PK704), for
+a CI. The tree's `lcov.info` is the same for an editor (VS Code's Coverage
+Gutters) or Codecov. It works with GCC and Clang.
+
+**`pk bump`** changes `project(VERSION)` in `CMakeLists.txt`, the one place the
+version is: the recipe, the package files, `<NAME>_VERSION_STRING` and the release
+read it. `major`, `minor` and `patch` raise it, `1.0.0` sets it. It prints the git
+commands of a release and runs none of them.
+
+## Fuzz tests
+
+A fuzz test is a function that is called with one input after the other, and
+breaks when the code can't stand one: a crash, a sanitizer's report, an
+`abort()`. It is right for whatever reads something from outside, a file, a
+packet, a line a user typed.
+
+```bash
+pk add fuzz parse                # tests/<library>/fuzz_parse.cpp
+pk fuzz                          # a minute in each fuzz test
+pk fuzz parse --time=2h          # only that one, longer
+pk test                          # with all the others, on the inputs that are there
+```
+
+```cpp
+extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
+    const std::string text(data, data + size);
+    rocket::parse(text);
+    return 0;
+}
+```
+
+**`pk fuzz [NAME]`** runs them with libFuzzer, which sees what of your code an
+input reaches and goes on from the ones that reach more. It comes with Clang
+(on macOS with Homebrew's `llvm`, not with Apple's), so that is the compiler of
+this tree, with the address and undefined behaviour sanitizers on. On Windows it is
+Visual Studio's, with the address sanitizer: MSYS2's Clang can't link libFuzzer. An
+input that breaks a test is kept in the source tree, and pk says where:
+
+```text
+error[PK700]: rocket_fuzz_parse: libFuzzer found an input that breaks it
+   why  kept as tests/rocket/corpus/fuzz_parse/crash-ef9860355fa6c665, which 'pk test' runs from now on
+   fix  pk debug rocket_fuzz_parse --variant=fuzz -- tests/rocket/corpus/fuzz_parse/crash-ef9860355fa6c665    (stops where it breaks)
+```
+
+**`pk test`** runs the same tests without a fuzzer, on every input in
+`corpus/<the test's file name>/`, an empty one and 256 random ones. That takes no
+time and any compiler, so what broke once stays fixed on every system. Put files of
+your own there too: a good example of each kind of input is the best start for
+libFuzzer. Commit the folder; `.gitattributes`, `pk format` and pre-commit leave
+its files as they are.
+
+There is nothing to add in CMake: in a library's tests, a file with `fuzz` in its
+name (`fuzz_parse.cpp`, `parse_fuzz.cpp`, `.c` too) that has the function
+`LLVMFuzzerTestOneInput` is a program of its own, `<library>_<file name>`, and not
+part of the unit tests. The label is `fuzz`: `pk test -L unit` leaves them out,
+`pk test -L fuzz` runs only them. AFL++ takes them too:
+
+```bash
+CC=afl-clang-fast CXX=afl-clang-fast++ pk build --tests --variant=afl -O FUZZER=afl
+afl-fuzz -i tests/rocket/corpus/fuzz_parse -o findings -- build/native-debug-afl/bin/rocket_fuzz_parse @@
+```
+
+## Adding code
+
+A new file in a library's folder is built with the next `pk build`: CMake
+collects them. `pk add` makes what needs more than a file, in the place the
+project's tree has for it ([`TREE.md`](TREE.md)):
+
+```bash
+pk add lib engine                 # a library, its tests, pk_create_library()
+pk add lib math --header-only     # only headers
+pk add app viewer --link=engine   # an application that links it
+pk add test engine                # tests for a library that has none
+pk add fuzz engine/scene          # a fuzz test of it (above)
+pk add class engine/HttpServer    # http_server.hpp and http_server.cpp
+pk add file parser --private      # a header that isn't installed, and a source
+```
+
+| Flag | For | Meaning |
+| :-- | :-- | :-- |
+| `--link=LIB,...` | lib, app | libraries of this project to link. An app links the project's own one without it; `--link=none` links none |
+| `--header-only`, `--sources` | lib | only headers, or compiled in a project that is headers so far |
+| `--private` | class, file | the header goes next to the sources and is not installed |
+| `--namespace=a::b` | lib, class | the C++ namespace; without it the library's name |
+| `--lang=c`, `--lang=c++` | lib, app, file | without it the language the project has |
+| `--no-tests` | lib | no tests for it |
+| `-n`, `--dry-run` | all | what would be written |
+
+A class or file of the project's own library needs no `LIBRARY/` in front. Names
+follow what is there: `HttpServer.hpp` beside files with capitals, else
+`http_server.hpp`, with the endings the library's other files have. `pk add` also
+changes what has to know: the `pk_create_...()` call, the parts of the tree that
+were left out until now, the recipe, the test step of the presets.
+
+A tree can have a part without a folder per library (`src/.`). It has room for
+one, and `pk add` says how to make room (PK910):
+
+```text
+error[PK910]: src/ has room for one library, and that is rocket
+   why  this project's headers and sources have no folder of their own
+   fix  pk tree apply --yes --place=headers=include --place=sources=src    gives each one a folder
+```
+
+A package from elsewhere is `pk dep add NAME` ([`PK_DEP.md`](PK_DEP.md)).
+
+## Names
+
+A project's name has 2 to 101 letters, digits and `_`, `-`, `.` or `+`: `rocket`,
+`my-lib`, `Notepad++`, `2048`. It is spelled the way each place can take it:
+
+| Where | `my-lib` | `Notepad++` | `2048` |
+| :-- | :-- | :-- | :-- |
+| folders, files, `#include <...>`, CMake targets, the package | `my-lib` | `Notepad++` | `2048` |
+| C functions, the C++ namespace | `my_lib` | `Notepadpp` | `n2048` |
+| macros, CMake options | `MY_LIB_...` | `NOTEPADPP_...` | `N2048_...` |
+| Conan's package | `my-lib` | `notepad++` | `2048` |
+
+A namespace can't be a word of C++, C or a system's headers (`class`, `time`,
+`linux`): it gets a `_` at the end, or the one you choose. A name is refused only
+when something breaks: names CMake and CTest keep for their own targets (`test`,
+`install`), Windows' devices (`con`, `aux`), folders git ignores (`build`), two
+signs in a row other than `++`, and the names of C and C++'s own libraries
+(`pthread`, `stdc++`), which the linker would take for them.
+
+```bash
+pk new rocket --namespace=acme::rocket
+pk rename comet                    # everywhere: files, folders, code, options
+pk rename comet --namespace=acme   # and the namespace
+pk rename --namespace=acme::comet  # only the namespace
+pk rename comet --dry-run          # what would change
+```
+
+`pk rename` changes every place the project writes its name, in the form that place
+has, and says what it left alone. A name that is an ordinary word too (`time`,
+`test_tool`) is only replaced in code and settings: `--allow-ambiguous` goes on
+where pk can't tell the two apart.
 
 ## What pk decides for you
 
@@ -113,7 +290,8 @@ keeps `-Werror` without rebuilding, and so does a tree configured from
 scratch, by `pk rebuild`, another compiler or one of the reasons above
 (`pk-options.json` in the tree has them). `--reset` forgets them, but not the
 compiler, the generator and whether the tests are on. Tests start off; `test`,
-`memcheck` and `sanitize` turn them on, and they stay on until `--no-tests`.
+`memcheck`, `sanitize`, `coverage` and `fuzz` turn them on, and they stay on until
+`--no-tests`.
 
 **One pk per tree.** A second pk in the same build tree (an IDE's build task
 while a test runs in a terminal) waits for the first and says so. In another
@@ -124,12 +302,15 @@ fails, and pk says that this was it.
 
 **Cross builds.** `-x NAME` uses `profiles/NAME` and the `NAME-<type>` preset.
 pk first builds the host tools natively in the same build type (the
-`host-tools` preset), then installs the cross dependencies and builds. Binaries
-cannot be run: `run`, `test`, `memcheck` and `sanitize` refuse `-x`.
+`host-tools` preset), then installs the cross dependencies and builds. The
+toolchain is Conan's, also in a project whose packages come from elsewhere or
+that has none; only packages vcpkg, conda, Spack or xrepo built for this machine
+can't go in a cross build (PK301). Binaries cannot be run: `run`, `test`,
+`memcheck`, `sanitize`, `coverage` and `fuzz` refuse `-x`.
 
 **Variants.** `--variant=NAME` builds in `build/<preset>-NAME`, a separate tree
-with its own remembered options. `analyze`, `memcheck` and `sanitize` use one
-automatically so your normal tree keeps compiling quick.
+with its own remembered options. `analyze`, `memcheck`, `sanitize`, `coverage` and
+`fuzz` use one automatically so your normal tree keeps compiling quick.
 
 ## What pk writes, and what stays yours
 
@@ -145,6 +326,8 @@ project are yours. These are the files pk writes into:
 | `profiles/standards` | `pk std` changes the two standards in it | stays |
 | `pk_project_setup(...)` in `CMakeLists.txt` | `pk std` changes the two standards in it | stays |
 | `.vscode/`, `.vs/` | `pk ide`, its own entries only | stays ([IDEs](#ides)) |
+| `.github/workflows/`, `.gitlab-ci.yml`, `azure-pipelines.yml` | `pk new`, `pk ci add` | stays; `--force` writes over it ([`CI.md`](CI.md)) |
+| `project(VERSION)` in `CMakeLists.txt` | you, or `pk bump` | stays |
 | `.pk/tree.conf`, `.pk/kit.conf` | you, or `pk tree` and `pk kit` | read again by the next command |
 | `.pk/kit.cmake` | `pk kit`, for a shared kit | written over; it only finds the kit |
 | `cmake/projectkit/`, `scripts/*.py` | `pk sync` | merged: your changes to the kit are kept, and a conflict is yours to decide |
@@ -462,7 +645,8 @@ what needs reading is printed: compiler and CMake warnings when they happen,
 messages your own `CMakeLists.txt` prints, failing tests, and the error. The
 whole output of every step is kept in `build/pk-logs/<tree>.<step>.log`
 (`native-debug.build.log`, ...), overwritten by the next run of that step. On
-GitHub Actions a failed step also prints its whole output, folded in a group.
+GitHub Actions, GitLab CI and Azure Pipelines a failed step also prints its whole
+output, folded in a group.
 A line of more than 4096 characters is cut on the terminal: GCC prints all of a
 source line with an error, also when it has a whole picture as numbers in it.
 
@@ -559,7 +743,7 @@ def no_assets(text, context):
 | `PK6xx` | build and install: the compiler and linker                      |
 | `PK7xx` | run and test                                                    |
 | `PK8xx` | `sync` and git                                                  |
-| `PK9xx` | the other tools: `tree`, `rename`, `release`, `verify`, `new`   |
+| `PK9xx` | the other tools: `tree`, `rename`, `release`, `verify`, `new`, `add`, `ci` |
 
 ## stage: a checked install you can parse
 
@@ -654,7 +838,8 @@ pk sync --from /k/Templates/QCDX # a local clone, including unpushed commits
    Changes made to the kit in this project are kept.
    In a project whose tree puts the kit or the scripts elsewhere (see
    `TREE.md`), each QCDX path is mapped to where it lives here, and a left
-   out `pk-setup` action is skipped.
+   out `pk-setup` action is skipped. The CI files are yours and stay as they
+   are; `pk ci` shows which ones the new kit would write differently.
 4. The result is committed as `Sync projectkit from QCDX <commit>`, together
    with the updated `upstream.conf`. Your other uncommitted work is left
    alone and is not part of the commit.
@@ -681,13 +866,13 @@ or from `--from`: a QCDX folder (a clone, an unpacked release) or a release's
 ```bash
 pk sync -n                          # A, M, D or C (conflict) per kit file, nothing touched
 pk sync                             # from the QCDX running pk
-pk sync --from qcdx-0.6.0.tar.gz    # from a release archive
+pk sync --from qcdx-0.7.0.tar.gz    # from a release archive
 ```
 
 A file only QCDX changed takes QCDX's lines, one only the project changed
 keeps them, and lines both changed get conflict markers as git's do: fix them,
 and the next sync starts from the new QCDX. `upstream.conf` records its version
-(`commit=v0.6.0`). A project with no `.pk/sync-base.zip` (made with `--no-git`
+(`commit=v0.7.0`). A project with no `.pk/sync-base.zip` (made with `--no-git`
 before QCDX 0.6.0) gets one on its first sync from the same QCDX version as its
 kit; from another, `--base` names that version's folder or archive.
 
@@ -717,6 +902,9 @@ version from `project(VERSION)` as it always does.
 | `-j`, `--jobs=N`                    | parallel jobs for build and ctest               |
 | `--target=NAME`                     | build one target, repeatable                    |
 | `-R`, `--filter` / `-L`, `--label`  | ctest selection                                 |
+| `--with=PROGRAM`                    | `run`, `debug`: start PROGRAM with the app      |
+| `--min=PERCENT`                     | `coverage` fails when the tests run less        |
+| `--time=SECONDS`                    | how long `fuzz` looks in each test; `5m`, `2h`  |
 | `--prefix=DIR`                      | install location; a relative one or `~/x` as in the shell |
 | `--no-consumer`                     | `stage` without the consumer project            |
 | `--keep-deps`                       | `full-clean` keeps Conan's output in `build/`   |

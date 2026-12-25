@@ -9,6 +9,7 @@ import os
 import re
 from typing import Dict, List, Optional, Tuple
 
+from .. import managers
 from ..problems import fix_edit, fix_hint, fix_run, fix_steps
 from . import Context, Diagnosis, LineFilter, documents, excerpt, line_filter, reader
 
@@ -95,7 +96,7 @@ def wxwidgets_mingw_names(library: str, context: Context) -> Diagnosis:
     that control is left out (stc=False), in the same rebuild."""
     root = str(context.get("root", "."))
     try:
-        with open(os.path.join(root, "deps.json"), encoding="utf-8", errors="surrogateescape") as file:
+        with open(managers.manifest_path(root), encoding="utf-8", errors="surrogateescape") as file:
             manifest = file.read()
     except OSError:
         manifest = ""

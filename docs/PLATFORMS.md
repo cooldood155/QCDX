@@ -79,15 +79,20 @@ run the tests on those binaries.
 | :-- | :-- | :-- | :-- |
 | `linux-x86_64` | address, undefined, thread, leak; memory with Clang only | yes | libFuzzer (Clang), AFL++ |
 | `linux-armv8` | address, undefined, thread, leak | yes | libFuzzer (Clang), AFL++ |
-| `macos-armv8`, `macos-x86_64` | address, undefined, thread | no | AFL++; AppleClang ships no libFuzzer |
+| `macos-armv8`, `macos-x86_64` | address, undefined, thread | no | libFuzzer with Homebrew's `llvm` (AppleClang ships none), AFL++ |
 | `windows-ucrt64` | none (MinGW GCC ships no sanitizer runtimes) | no | no |
 | `windows-clang64` | address, undefined | no | not checked |
 | `windows-clangarm64` | not checked | no | not checked |
+| Windows with `--toolchain=msvc` | address | no | libFuzzer |
 
 The table lists what the toolchains provide. The kit does not trust it.
 Therefore, each sanitizer and libFuzzer is probed during configuration, and a
 missing runtime stops the configuration **with a message**. "Not checked" means
 no QCDX target has tried it yet.
+
+"Fuzzing" is about looking for new inputs. The
+[fuzz tests](../cmake/projectkit/docs/PK.md#fuzz-tests) themselves are part of
+`pk test` on every target, with the inputs that are there.
 
 clang-tidy, cppcheck, coverage, hardening and LTO are options on every target.
 `thread` cannot be combined with `address`, `leak` or `memory` and MSVC only
@@ -156,6 +161,10 @@ libraries and import libraries from one cannot be linked by the other!
 
 ## CI/CD Machines
 
+These are GitHub's runners. The files for GitLab CI and Azure Pipelines
+(`pk new --ci=gitlab`, `pk ci add azure`) build and test the same targets on
+their machines: [`CI.md`](../cmake/projectkit/docs/CI.md).
+
 ### Verification (`.github/workflows/verify.yml`)
 
 | Target                            | Runner                        |
@@ -195,8 +204,8 @@ When you don't need macOS checked on every push, take the line out.
 | `cross-x86_64-mingw-w64`          | `ubuntu-24.04`        |
 | `cross-aarch64-mingw-llvm-w64`    | `ubuntu-24.04`        |
 
-`PK_RELEASE_RUNNERS`, within ProjectKit's `scripts/pklib/release.py`, can
-replace any of these. Windows signing needs a Windows runner, so the two
+`PK_RELEASE_RUNNERS` in `release.conf` can replace any of these, and
+`PK_RELEASE_RUNNERS_GITLAB` and `PK_RELEASE_RUNNERS_AZURE` name those two's. Windows signing needs a Windows runner, so the two
 `mingw` cross targets cannot create signed releases.
 
 ## Unsupported

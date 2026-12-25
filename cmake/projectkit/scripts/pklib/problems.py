@@ -446,7 +446,7 @@ the failed ones again. 'pk test -R NAME' runs the tests matching NAME.""",
     "PK701": Entry("nothing to run", """\
 pk did not find the executable to run: no app directories, or the build made
 no executable by that name. The message lists what the build did make. For
-'pk test': no test matches the filter.""",
+'pk test' and 'pk fuzz': no test matches the filter, or there is none.""",
                    ("kit:PK.md#commands",)),
     "PK702": Entry("the installed package failed a check", """\
 'pk stage' installs the project into stage/ and uses it the way another project
@@ -463,6 +463,11 @@ tree of its own. A debugger stops where it happens: 'bt' in gdb and lldb.""",
                    ("kit:PK.md#commands", "https://github.com/google/sanitizers/wiki/AddressSanitizer")),
 
     # sync and git
+    "PK704": Entry("too few lines are tested", """\
+'pk coverage' runs the tests and counts which lines of the project they ran.
+Fewer than '--min' asks for, or none at all: tests that link nothing of the
+project count nothing. The NOT RUN column names the lines.""",
+                   ("kit:PK.md#commands",)),
     "PK800": Entry("repository not ready for sync", """\
 'pk sync' makes one commit that holds only the kit update, so the repository
 must be in a state where that is possible: at least one commit, no merge in
@@ -515,6 +520,19 @@ anything when the repository has uncommitted changes (git is how to undo it;
 --force goes on anyway), when the folder the CMake modules move to is not
 empty (--into=DIR), or when a shared kit it needs is not installed.""",
                    ("kit:KIT.md#adopting-and-ejecting",)),
+    "PK910": Entry("pk add failed", """\
+'pk add' puts one more library, application, test or class in the project, and
+the message says why it can't: a name that is taken or that CMake or Windows
+keep for themselves, a file that is there already, or a tree where the code has
+no folder per library, which has room for one. Nothing changed.""",
+                   ("kit:PK.md#adding-code", "kit:TREE.md")),
+    "PK911": Entry("pk ci failed", """\
+'pk ci run' and 'pk ci release' install what a target needs on a CI's machine
+and then verify or pack it. The message says which step failed, and the step's
+own output is above it: a mirror that is down for the moment, a package this
+system calls something else, or a target that needs another system. 'pk ci add'
+keeps a CI file that is there and not the one it would write.""",
+                   ("kit:CI.md",)),
     "PK999": Entry("a bug in pk", """\
 pk stopped on something it does not handle. It is pk's fault, not your
 project's: please report it, with the log the message names (it says where in
@@ -650,6 +668,7 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK701": "{pk} run NAME    (an executable the build made)",
     "PK702": "look at the first FAIL line above, and what is printed over it",
     "PK703": "{pk} run --variant=asan --sanitize=address,undefined    (names the line)",
+    "PK704": "test the lines NOT RUN names    ({pk} add test NAME starts a file)",
     "PK800": "commit or stash, then {pk} sync",
     "PK801": "{pk} sync --from /path/to/QCDX",
     "PK802": "{pk} sync --base COMMIT",
@@ -664,6 +683,8 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK907": "{pk} std    (the standards; '{pk} std CXX C' sets both)",
     "PK908": "pk adopt --help",
     "PK909": "pk eject --help",
+    "PK910": "{pk} add help",
+    "PK911": "{pk} ci help",
     "PK999": f"report it, with the log: {REPO_URL}/issues",
 }
 

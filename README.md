@@ -18,7 +18,11 @@ and `pk eject` takes it out again if you stop liking it.
 What you get:
 
 - a small library, an application, a test and a build-time tool that already
-  work, in C++, C, or C++ behind a C interface
+  work, in C++, C, or C++ behind a C interface; or only an application, only a
+  library, only headers (`--kind`)
+- names and folders the way you like them: `notepad++` and `2048` are fine names,
+  and sources, headers, apps and tests go where you put them (`--layout=flat`,
+  `--place=sources=lib/{name}`)
 - short CMake files: `pk_create_library(NAME game)` finds the sources, headers
   and settings by itself, and so do `pk_create_app`, `pk_create_test` and
   `pk_create_tool`
@@ -28,10 +32,13 @@ What you get:
   the system, all listed in one `deps.json`
 - errors that say what went wrong and which command fixes it, and `pk fix`,
   which runs that command
-- warnings as errors, hardening, sanitizers, clang-tidy, cppcheck, Valgrind and
-  coverage, each a flag or a command
-- your own folder layout: move any part, hide the infrastructure in `.pk/`
-  (`--tree=minimal`), or keep the kit out of the project (`--kit=shared`)
+- warnings as errors, hardening, sanitizers, clang-tidy, cppcheck, Valgrind,
+  coverage and fuzzing, each a flag or a command
+- `pk watch test`, which tests again when you save, and `pk debug`
+- a CI for GitHub, GitLab or Azure that builds, tests and releases for all of
+  these systems
+- the infrastructure out of the way in `.pk/` (`--tree=minimal`), or not in the
+  project at all (`--kit=shared`)
 - completion in bash, zsh, fish, nushell and PowerShell, and files for VS Code
   and Visual Studio (`pk ide`)
 - [`dev/stress.py`](docs/STRESS.md), which tries hundreds of odd folders,
@@ -80,9 +87,9 @@ pk run
 pk test
 ```
 
-Or just `pk new`: on a terminal it asks for the name and every choice (tree,
-package manager, test framework, generator, standards, license), with your
-saved defaults as the answers Enter keeps.
+Or just `pk new`: on a terminal it asks for the name and every choice (what kind
+of project, language, tree, package manager, test framework, CI, generator,
+standards, license), with your saved defaults as the answers Enter keeps.
 
 The first `build` installs the Conan dependencies and configures CMake; later
 builds only rebuild. Each step is one line, with the whole output kept in
@@ -90,11 +97,22 @@ builds only rebuild. Each step is one line, with the whole output kept in
 output, and `-n` prints the commands without running anything. When something
 fails, `pk fix` fixes it and `pk explain` says what the error means.
 
-`pk new --help` lists every option: the tree (`--tree=minimal`), parts to
-leave out (`--omit=tools,clangd`), the standards (`--cxx-std=20 --c-std=17`),
-the package manager (`--deps=vcpkg`, `fetch`, `cpm`, `xrepo`, `conda`, `spack`,
-`system`, or `--deps=none` for a project that needs no package at all), the test framework (`--tests=gtest`), the generator
-(`--generator=make`), IDE files (`--ide=vscode,vs`), no version control (`--vcs=none`). Options you always pass can be set once:
+`pk new --help` lists every option. Some of them:
+
+| Option | |
+| :-- | :-- |
+| `--kind=app`, `library`, `header-only` | without a library, without an application, only headers |
+| `--lang=c`, `--ext=hxx/cxx` | the language, and what the files end with |
+| `--layout=flat`, `merged`, `libs`, ... | where sources, headers, apps and tests go; `--place=PART=FOLDER` for one |
+| `--tree=minimal`, `--omit=tools,clangd` | where the rest goes, and what to leave out |
+| `--namespace=acme::rocket` | the C++ namespace |
+| `--cxx-std=20 --c-std=17` | the standards |
+| `--deps=vcpkg`, `fetch`, `cpm`, `xrepo`, `conda`, `spack`, `system`, `none` | the package manager; `none` for a project that needs no package at all |
+| `--tests=gtest`, `doctest`, `boost`, `none` | the test framework |
+| `--ci=github`, `gitlab`, `azure`, `none` | the CI, or several of them |
+| `--generator=make`, `--ide=vscode,vs`, `--vcs=none` | the generator, IDE files, no version control |
+
+Options you always pass can be set once:
 
 ```bash
 pk config set new.license MIT
@@ -111,11 +129,19 @@ pk config set new.tree minimal
 | `pk build [TYPE]` | install dependencies, configure and build, each only when needed |
 | `pk run [APP] -- ARGS` | build one application and run it |
 | `pk test [TYPE]` | build with tests and run them with ctest |
+| `pk watch [COMMAND]` | build, test or run again every time a file changes |
+| `pk debug [APP]` | the application in gdb or lldb |
+| `pk add lib NAME` | one more library, app, test, fuzz test, class or file |
 | `pk stage` | install into `stage/`, check the package and write a report |
 | `pk dep ...` | add, change, remove, update and inspect third-party packages |
+| `pk coverage` | run the tests and show the lines they never ran |
+| `pk fuzz` | look for inputs that break the fuzz tests |
+| `pk bump minor` | raise the project's version |
 | `pk std [CXX [C]]` | show or set the project's C and C++ standards |
 | `pk generator [NAME]` | show or set the default CMake generator (`pk build -G NAME` for one tree) |
 | `pk ide add vscode` | the files VS Code (or Visual Studio: `vs`) needs to build with pk and debug each app |
+| `pk ci add gitlab` | the files of one more CI |
+| `pk rename NAME` | a new name, everywhere the project has the old one |
 | `pk status` | the build trees, their options and dependency state |
 | `pk doctor` | tools, versions and environment, with the fix for each problem |
 | `pk sync` | bring kit updates from QCDX into the project |
@@ -150,7 +176,18 @@ happens to your edits in them:
 
 ## Adding code
 
-Each kind of target lives in its own directory, named after the target:
+`pk add` makes the files and the CMake call that builds them, in the place this
+project has for them:
+
+```bash
+pk add lib engine               # a library with its tests
+pk add app viewer --link=engine
+pk add class engine/Camera      # a header and a source
+pk add fuzz engine/scene        # a fuzz test
+```
+
+By hand it is not much more. Each kind of target lives in its own directory, named
+after the target (a project can have [other places](cmake/projectkit/docs/TREE.md#where-your-code-goes)):
 
 | Target | Sources | Declared in |
 | :-- | :-- | :-- |
@@ -169,7 +206,8 @@ A library with a C interface and a C++ implementation takes `LANGUAGE C`: its
 public headers are `.h` files, its export header becomes `export.h`, and its
 private headers in `src/<name>/` can be C++.
 
-The full walkthrough, including tools and cross builds, is in
+Every function and argument: [`CMAKE.md`](cmake/projectkit/docs/CMAKE.md). The full
+walkthrough, including tools and cross builds, is in
 [`FROM_ZERO_TO_PROJECT.md`](docs/FROM_ZERO_TO_PROJECT.md).
 
 ## Standards
@@ -194,7 +232,9 @@ Third-party packages are declared once, in `deps.json`, and pinned in
 `deps.json`.
 
 ```bash
-pk dep add "sqlite3/[>=3.45 <4]"   # declare, lock (pin) and discover package/target
+pk dep search json                 # what there is, with its newest versions
+pk dep add sqlite3                 # declare it, lock (pin) it, find its CMake package and target
+pk dep add "zlib/[>=1.3 <2]"       # with a range of your own
 pk dep ls                          # what is declared, locked and used by what
 pk dep why zlib                    # who pulls this package in and who uses it
 pk dep update sqlite3              # newest version within the range
@@ -247,6 +287,11 @@ and pull request to `main` that changes code: on Linux (`x86_64`, `armv8`),
 macOS (`armv8`) and Windows (MSYS2 UCRT64), and as cross builds for Windows
 `x86_64` (MinGW-w64) and `arm64` (llvm-mingw).
 
+On GitLab or Azure, `pk new --ci=gitlab` (or `azure`, or both) writes that one's
+file instead, and `pk ci add gitlab` adds it to a project you have. What the jobs do
+is in `pk ci run`, so it is three lines in any other CI as well:
+[`CI.md`](cmake/projectkit/docs/CI.md).
+
 ## Packaging
 
 ```bash
@@ -264,11 +309,14 @@ target_link_libraries(other PRIVATE myproject::myproject)
 ## Releases
 
 Push a version tag and CI builds, tests and archives every target, then
-creates a draft GitHub release with checksums:
+creates a draft GitHub release with checksums (on GitLab a release you start with
+one click, on Azure an artifact):
 
 ```bash
+pk bump 1.2.0
+git commit -am "myproject 1.2.0"
 git tag -s v1.2.0 -m "myproject 1.2.0"
-git push origin v1.2.0
+git push origin main v1.2.0
 ```
 
 The tag must match `project(VERSION)`. Targets, archive contents, signing and
@@ -306,7 +354,7 @@ change pulled into the project and laid over it.
 pk kit share                 # this project: its kit moves out to ~/.pk/kits
 pk kit pull Dependencies.cmake   # a kit file to change, in this project only
 pk kit save mykit --use      # those changes as a kit of your own, for other projects too
-pk kit use 0.6.0             # later: the next release's kit
+pk kit use 0.7.0             # later: the next release's kit
 pk kit list                  # the kits here, and how many projects use each
 ```
 
@@ -333,7 +381,8 @@ myproject/
   AGENTS.md                how to work on the project, for AI agents and new contributors
 ```
 
-Where each part goes can be changed: [`TREE.md`](cmake/projectkit/docs/TREE.md).
+Where each part goes can be changed, when you make the project or later
+(`pk tree apply`): [`TREE.md`](cmake/projectkit/docs/TREE.md).
 
 ## Without pk new
 
@@ -391,16 +440,18 @@ GitHub template ("Use this template") instead.
 | [`PLATFORMS.md`](docs/PLATFORMS.md) | every system a QCDX project's compiled code can be built for and run on |
 | [`BUILDING.md`](docs/BUILDING.md) | native and cross builds: toolchains, ABIs and runtimes |
 | [`PK.md`](cmake/projectkit/docs/PK.md) | every `pk` command, flag and setting |
+| [`CMAKE.md`](cmake/projectkit/docs/CMAKE.md) | every CMake function (`pk_create_library`, ...) and its arguments |
 | [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md) | `deps.json`, `conan.lock`, `pk dep` and `DEPS_*` |
 | [`TREE.md`](cmake/projectkit/docs/TREE.md) | where each part of a project lives: `pk tree` and `pk new --tree` |
 | [`KIT.md`](cmake/projectkit/docs/KIT.md) | vendored and shared kits, `pk kit`, `pk adopt` and `pk eject` |
 | [`VERIFY.md`](cmake/projectkit/docs/VERIFY.md) | the verification pipeline and its targets |
+| [`CI.md`](cmake/projectkit/docs/CI.md) | GitHub Actions, GitLab CI, Azure Pipelines and any other CI |
 | [`PACKAGE.md`](cmake/projectkit/docs/PACKAGE.md) | Conan packaging, editable mode and uploads |
 | [`RELEASE.md`](cmake/projectkit/docs/RELEASE.md) | a project's tagged releases: targets, archives, checks, signing |
 | [`DISTRIBUTION.md`](docs/DISTRIBUTION.md) | what a major, minor or patch version means, for QCDX and for your project |
 | [`RELEASING.md`](docs/RELEASING.md) | how a QCDX release is made |
 | [`ANALYSER_LAUNCHER.md`](cmake/projectkit/docs/ANALYSER_LAUNCHER.md) | clang-tidy and cppcheck integration |
-| [`GENERATED_FILES.md`](docs/GENERATED_FILES.md) | `app_paths`, the export header, and generating your own files |
+| [`GENERATED_FILES.md`](docs/GENERATED_FILES.md) | `app_paths`, the export and version headers, and generating your own files |
 | [`QCDX_CMAKE_VARIABLES.md`](docs/QCDX_CMAKE_VARIABLES.md) | every CMake variable and option the kit reads |
 
 ## Contributing

@@ -1,8 +1,45 @@
 include_guard(GLOBAL)
 
+# A name as C++ and CMake's variables can have it: my-lib is my_lib, notepad++
+# is notepadpp, and 3d is n3d. pklib/names.py has the same two for pk.
+function(pk_identifier OUT_VAR NAME)
+  string(REPLACE "++" "pp" word "${NAME}")
+  string(REGEX REPLACE "[^A-Za-z0-9_]" "_" word "${word}")
+  if(word MATCHES "^[0-9]")
+    string(PREPEND word "n")
+  endif()
+  set(${OUT_VAR} "${word}" PARENT_SCOPE)
+endfunction()
+
+# The C++ namespace of a name: time is time_, C has a time() already
+function(pk_namespace OUT_VAR NAME)
+  pk_identifier(word "${NAME}")
+  file(STRINGS "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/names.txt" lines REGEX "^[^#]")
+  string(REPLACE " " ";" words "${lines}")
+  string(REGEX REPLACE "(f|l|b?f(16|32|64|128)x?)$" "" stem "${word}")
+  if(word IN_LIST words OR "${word}*" IN_LIST words OR "${stem}*" IN_LIST words
+      OR word MATCHES "^pthread_|_t$|^std[0-9]+$")
+    string(APPEND word "_")
+  endif()
+  set(${OUT_VAR} "${word}" PARENT_SCOPE)
+endfunction()
+
+# The targets of a library: NAME, or NAME_static and NAME_shared
+function(pk_library_targets OUT_VAR NAME)
+  pk_get_targets(LIBRARY libraries)
+  set(found "")
+  foreach(library IN LISTS libraries)
+    if(library STREQUAL NAME OR library STREQUAL "${NAME}_static"
+        OR library STREQUAL "${NAME}_shared")
+      list(APPEND found "${library}")
+    endif()
+  endforeach()
+  set(${OUT_VAR} "${found}" PARENT_SCOPE)
+endfunction()
+
 function(pk_project_prefix OUT_VAR)
-  string(TOUPPER "${PROJECT_NAME}" prefix)
-  string(MAKE_C_IDENTIFIER "${prefix}" prefix)
+  pk_identifier(prefix "${PROJECT_NAME}")
+  string(TOUPPER "${prefix}" prefix)
   set(${OUT_VAR} "${prefix}" PARENT_SCOPE)
 endfunction()
 
@@ -129,6 +166,17 @@ function(pk_cached_setting NAME DEFAULT EARLIER HELP)
     set(${NAME} "${DEFAULT}" CACHE STRING "${HELP}")
   endif()
   set(${NAME}_DEFAULT "${DEFAULT}" CACHE INTERNAL "")
+endfunction()
+
+# A macro's variables are those of the folder that called it: the last command
+# of one takes its own (_pk_..., _PK_...) out again.
+function(_pk_forget)
+  get_directory_property(names VARIABLES)
+  list(FILTER names INCLUDE REGEX "^_(pk|PK)_")
+  list(FILTER names EXCLUDE REGEX "^_PK_TEST_")  # Constants.cmake's
+  foreach(name IN LISTS names)
+    unset(${name} PARENT_SCOPE)
+  endforeach()
 endfunction()
 
 macro(pk_project_setup)
@@ -262,6 +310,7 @@ macro(pk_project_setup)
     "${PROJECT_NAME}::warnings" "${PROJECT_NAME}::options")
 
   _pk_deps_load()
+  _pk_forget()
 endmacro()
 
 function(pk_check_shared_intent)

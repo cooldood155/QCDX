@@ -25,8 +25,9 @@ usage:
   pk new NAME [DIR] [flag...]   create a project ('pk new --help')
   pk list [--prune]             every project pk knows, --prune refreshes it,
                                 removing old projects
-  pk tree [NAME|FILE]           the trees 'pk new --tree=' takes, or one of them
-                                drawn (to copy and edit: pk tree minimal > my.tree)
+  pk tree [NAME|FILE]           the trees and layouts 'pk new --tree=' and
+                                '--layout=' take, or one of them drawn (to copy
+                                and edit: pk tree minimal > my.tree)
   pk config [get|set|unset] ... per-user defaults for 'pk new' ('pk config --help')
   pk kit [COMMAND]              kits installed once and shared by projects: list,
                                 install, share, pull, save, ... ('pk kit --help')
@@ -243,10 +244,11 @@ def tree_outside(argv: List[str]) -> int:
     kit_tree = resources.kit_tree()
     if argv and argv[0] in ("-h", "--help", "help"):
         print("usage: pk tree [NAME|FILE]\n\n"
-              "Without NAME: the trees 'pk new NAME --tree=TREE' takes. With NAME (classic, minimal,\n"
-              f"one of yours in {kit_tree.user_trees_dir()}) or a FILE: that tree, drawn. Save a\n"
-              "drawing, edit it and pass it to 'pk new --tree=FILE'. Inside a project 'pk tree'\n"
-              "shows and changes the project's own tree.")
+              "Without NAME: the trees 'pk new NAME --tree=TREE' takes, and the layouts for your code\n"
+              "('--layout=LAYOUT'). With NAME (classic, minimal, single, libs, ... or one of yours in\n"
+              f"{kit_tree.user_trees_dir()}) or a FILE: that tree, drawn. Save a drawing, edit it\n"
+              "and pass it to 'pk new --tree=FILE'. Inside a project 'pk tree' shows and changes the\n"
+              "project's own tree.")
         return 0
     if not argv or argv[0] == "list":
         print("trees for 'pk new NAME --tree=TREE':")
@@ -258,9 +260,15 @@ def tree_outside(argv: List[str]) -> int:
                   + (f"; leaves out {omitted}" if omitted else ""))
         print(f"your own: {kit_tree.user_trees_dir()}/NAME.conf, or a drawing NAME.tree ('pk tree minimal' "
               "prints one to start from)")
+        print("\nlayouts for 'pk new NAME --layout=LAYOUT' (headers, sources, apps, tests):")
+        for name in kit_tree.layout_names():
+            tree = kit_tree.arranged(kit_tree.Tree(), name)
+            print(f"  {name:<12} {'  '.join(tree.shown(key) for key in kit_tree.ITEMS)}")
+        print(f"your own: {kit_tree.user_layouts_dir()}/NAME.conf")
         return 0
     try:
-        tree = kit_tree.resolve(argv[0])
+        tree = kit_tree.arranged(kit_tree.Tree(), argv[0]) if argv[0] in kit_tree.layout_names() and \
+            argv[0] not in kit_tree.preset_names() else kit_tree.resolve(argv[0])
     except kit_tree.TreeError as error:
         errors.report("PK900", f"pk tree: {error}", fixes=["pk tree    (the trees there are)"])
         return 1

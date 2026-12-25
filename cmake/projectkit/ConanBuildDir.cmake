@@ -1,3 +1,4 @@
+include("${CMAKE_CURRENT_LIST_DIR}/Layout.cmake")
 include_guard(GLOBAL)
 
 # The package manager deps.json names ("manager"), read before project():
@@ -6,7 +7,7 @@ function(pk_deps_manager OUT_VAR)
   if(DEFINED PK_DEPS_MANIFEST)
     set(manifest "${PK_DEPS_MANIFEST}")
   else()
-    set(manifest "${CMAKE_SOURCE_DIR}/deps.json")
+    pk_tree_dir(manifest deps ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
   endif()
   set(manager conan)
   if(EXISTS "${manifest}")
@@ -22,6 +23,21 @@ endfunction()
 function(pk_require_conan_build_dir)
   set(one_value_args OUT_BUILD_TYPE OUT_DIR OUT_TOOLCHAIN)
   cmake_parse_arguments(ARG "" "${one_value_args}" "" ${ARGN})
+
+  # Inside another project (add_subdirectory(), FetchContent), which has chosen
+  # the build type and brings the dependencies
+  if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+    if(ARG_OUT_BUILD_TYPE)
+      set(${ARG_OUT_BUILD_TYPE} "${CMAKE_BUILD_TYPE}" PARENT_SCOPE)
+    endif()
+    if(ARG_OUT_DIR)
+      set(${ARG_OUT_DIR} "${CMAKE_BINARY_DIR}" PARENT_SCOPE)
+    endif()
+    if(ARG_OUT_TOOLCHAIN)
+      set(${ARG_OUT_TOOLCHAIN} "${CMAKE_TOOLCHAIN_FILE}" PARENT_SCOPE)
+    endif()
+    return()
+  endif()
 
   if(NOT CMAKE_BUILD_TYPE)
     message(FATAL_ERROR "A build type must be specified, not set by default.")

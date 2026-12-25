@@ -7,6 +7,7 @@ creating and renaming a project can never disagree.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -22,20 +23,32 @@ from .layout import tree_part
 from .readme import fit
 
 TEMPLATE_NAME = "qcdx"
-OPTIONS = ("description", "version", "author", "url", "license", "tree", "cxx-std", "c-std", "deps", "generator",
-           "tests", "kit", "ide", "vcs")
+OPTIONS = ("kind", "lang", "ext", "namespace", "description", "version", "author", "url", "license", "tree", "layout",
+           "place", "cxx-std", "c-std", "deps", "generator", "tests", "kit", "ide", "vcs", "ci")
 MANAGERS = ("conan", "vcpkg", "fetch", "cpm", "xrepo", "system", "conda", "spack", "none")
 TEMPLATE_DESCRIPTION = "Template project built on ProjectKit"
+ITEMS = ("headers", "sources", "apps", "tests")  # a tree's parts with a folder per library or app
 
 USAGE = """\
 usage: pk new NAME [DIR] [flag...]
        pk new                  on a terminal: asks for the name and every choice
 
 Creates DIR (default ./NAME) with a library, an application, tests and a
-build-time tool, all named NAME, that configures and builds right away.
+build-time tool, all named NAME, that configures and builds right away. 'pk
+add' puts more of them in it later.
 
-  NAME                  [a-z][a-z0-9_]+, it is also the C++ namespace (not a
-                        reserved C++, CMake/CTest or Windows name)
+  NAME                  letters, digits and _ - . +, like rocket, my-lib or
+                        Notepad++ (2-101, a letter or a digit first; not a
+                        name CMake, CTest or Windows keep for themselves)
+  --namespace=NAME      the C++ namespace, a::b too: default NAME as C++ can
+                        have it (my_lib for my-lib, time_ for time)
+  --kind=KIND           full (default, all of those), library (no application),
+                        header-only (a library of headers, and tests) or app
+                        (an application in src/, nothing else)
+  --lang=LANG           what the sample is written in: c++ (default) or c; both
+                        languages build in either
+  --ext=HEADER/SOURCE   what C++ files end with: hpp/cpp (default), h/cpp, hh/cc,
+                        hxx/cxx, ... ('pk add' goes on with what there is)
   --description=TEXT    project(DESCRIPTION) and the Conan recipe
   --version=X.Y.Z       first version, default 0.0.0
   --author=TEXT         recipe author, default from 'git config user.name/email'
@@ -43,6 +56,14 @@ build-time tool, all named NAME, that configures and builds right away.
   --license=SPDX        recipe license, e.g. MIT (add the LICENSE file yourself)
   --tree=NAME|FILE      where each part goes: classic (default), minimal, one of
                         yours in ~/.pk/trees, or a tree file ('pk tree --help')
+  --layout=NAME|FILE    where your code goes: classic (default, src/NAME/ and
+                        include/NAME/), single, flat, merged (headers next to
+                        their sources), libs, tiny, or yours in ~/.pk/layouts;
+                        'pk tree list' shows where each puts everything
+  --place=PART=PATH     one part somewhere else, more than once or comma
+                        separated: --place=tests=test, --place=sources=src/.
+                        (right in src/), --place=headers=lib/{name}/api
+                        ('pk tree help': the parts, and what PATH can be)
   --omit=PART,...       leave parts out, e.g. --omit=tools,clangd,pre-commit
   --deps=MANAGER        where dependencies come from: conan (default), vcpkg,
                         fetch or cpm (CMake downloads their sources), xrepo,
@@ -61,6 +82,9 @@ build-time tool, all named NAME, that configures and builds right away.
                         (a version, or a saved kit's name); 'pk kit' changes it
   --ide=IDE,...         files for vscode and/or vs (Visual Studio); 'pk ide'
                         adds them later, and says how CLion and Xcode open it
+  --ci=CI,...           files for github (default: GitHub Actions), gitlab
+                        (GitLab CI) and/or azure (Azure Pipelines), or none;
+                        'pk ci' changes them later
   --vcs=git|none        version control: git (default, a repository and its
                         first commit) or none; pk rename, sync, tree apply and
                         release work either way. --no-git is --vcs=none
@@ -130,20 +154,14 @@ def set_recipe_field(text: str, field: str, value: str) -> str:
 
 
 def kit_names() -> types.SimpleNamespace:
-    source = resources.kit_root()
-    for part in ("cmake", "projectkit", "scripts", "pklib", "names.py"):
-        source = source / part
-    namespace = {"__name__": "pklib_names"}
-    exec(compile(source.read_text(encoding="utf-8"), "pklib/names.py", "exec"), namespace)
-    return types.SimpleNamespace(**namespace)
+    return kit_module("names")
 
 
+@functools.lru_cache(maxsize=None)
 def kit_module(name: str) -> types.SimpleNamespace:
     """One of the kit's own stand-alone modules (pklib/<name>.py)."""
-    source = resources.kit_root()
-    for part in ("cmake", "projectkit", "scripts", "pklib", f"{name}.py"):
-        source = source / part
-    namespace = {"__name__": f"pklib_{name}"}
+    source = resources.real_kit_root() / "cmake" / "projectkit" / "scripts" / "pklib" / f"{name}.py"
+    namespace = {"__name__": f"pklib_{name}", "__file__": str(source)}
     exec(compile(source.read_text(encoding="utf-8"), f"pklib/{name}.py", "exec"), namespace)
     return types.SimpleNamespace(**namespace)
 
@@ -164,24 +182,29 @@ def child_env(target: Path, **more: str) -> Dict[str, str]:
     return dict(system.git_env(), PK_REPO_ROOT=str(target), PK_SELF_NAME="pk", NO_COLOR="1", **more)
 
 
-def resolve_tree(spec: str, omit: List[str]):
+def resolve_tree(spec: str, omit: List[str], layout: str = "", places: Sequence[str] = ()):
     """The tree a new project gets, checked before anything is created."""
     kit_tree = resources.kit_tree()
-    spec = home_path(spec)
-    if spec and os.path.isfile(spec):
-        spec = os.path.abspath(spec)
+
+    def named(value: str) -> str:
+        value = home_path(value)
+        return os.path.abspath(value) if value and os.path.isfile(value) else value
+
+    option = "tree"
     try:
-        tree = kit_tree.resolve(spec or "classic")
-        extra = set()
-        for word in omit:
-            key = kit_tree.omit_key(word)
-            if key is None:
-                optional = ", ".join(part.key for part in kit_tree.PARTS if part.optional)
-                raise kit_tree.TreeError(f"--omit: '{word}' is not a part ({optional} can be left out)")
-            extra.add(key)
-        return kit_tree.Tree(tree.paths, tree.omit | extra, spec or "classic").check()
+        tree = kit_tree.resolve(named(spec) or "classic")
+        option = "layout"
+        if layout:
+            kit_tree.resolve_layout(named(layout))
+        option = "place"
+        kit_tree.arranged(tree, "", places)
+        option = "omit"
+        kit_tree.arranged(tree, "", (), omit)
+        option = "tree"
+        words = [word for word in (named(spec), named(layout), *places) if word and word != "classic"]
+        return kit_tree.arranged(tree, named(layout), places, omit, ", ".join(words) or "classic")
     except kit_tree.TreeError as error:
-        raise NewError(f"--tree: {error}")
+        raise NewError(f"--{option}: {error}")
 
 
 def apply_tree(target: Path, tree) -> None:
@@ -203,6 +226,67 @@ def apply_tree(target: Path, tree) -> None:
     if marker in result.stdout:
         sys.stderr.write("  pk new: these lines still name a classic path (a QCDX bug, please report it):\n"
                          + result.stdout.split(marker, 1)[1].split("\n", 1)[1])
+
+
+def code_files(target: Path) -> List[Path]:
+    """The project's own C and C++ files, not the kit's."""
+    kit, tree = tree_part(target, "kit", "cmake/projectkit"), resources.kit_tree()
+    return [path for path in target.rglob("*") if tree.is_code(path.name) and kit not in path.parents
+            and path.is_file()]
+
+
+PAIRS = {"cpp": "hpp", "cc": "hh", "cxx": "hxx", "c++": "h++"}
+
+
+def extensions(value: str) -> tuple:
+    """--ext: (header, source). 'cc' alone is 'hh/cc'."""
+    header, _, source = value.lower().replace(".", "").replace(",", "/").rpartition("/")
+    header = header or PAIRS.get(source, "")
+    if source not in PAIRS or header not in ("h", *PAIRS.values()):
+        raise NewError(f"--ext is HEADER/SOURCE of h, {', '.join(PAIRS.values())} and {', '.join(PAIRS)}, "
+                       f"not '{value}'")
+    return header, source
+
+
+def set_extensions(target: Path, tree, header: str, source: str) -> None:
+    """Renames the sample's files. What the kit generates (export.hpp) keeps its name."""
+    folders = {target.joinpath(*path.split("/")) if path else target for path in
+               (tree.rel(key) for key in (*ITEMS, "tools") if tree.has(key))}
+    own = [path for folder in folders for path in sorted(folder.rglob("*") if folder != target else folder.glob("*"))
+           if path.is_file() and path.suffix in (".hpp", ".cpp")]
+    names = {}
+    for path in own:
+        new = path.with_suffix(f".{header if path.suffix == '.hpp' else source}")
+        names[path.name] = new.name
+        if new != path:
+            path.rename(new)
+    pattern = re.compile(r"(?<![\w.-])(" + "|".join(map(re.escape, names)) + r")(?![\w.])")
+    helpers = target.joinpath(*tree.rel("helpers", "verify").split("/"))
+    code = (f".{header}", f".{source}", ".cpp", "CMakeLists.txt")
+    files = [path for folder in (*folders, helpers) if folder.is_dir()
+             for path in (folder.rglob("*") if folder != target else folder.glob("*"))
+             if path.is_file() and path.name.endswith(code)]
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        new = pattern.sub(lambda match: names[match.group(1)], text)
+        if new != text:
+            write_lf(path, new)
+    agents = target / "AGENTS.md"
+    if agents.is_file():
+        write_lf(agents, agents.read_text(encoding="utf-8").replace("a new `.cpp`", f"a new `.{source}`", 1))
+
+
+def name_sample(target: Path, name: str) -> None:
+    """core.hpp is <NAME/core.hpp> in a folder of its library's; without one
+    the sample is <NAME.hpp>, which can't be another library's."""
+    for file in code_files(target):
+        if file.parent.name == name and file.stem in ("core", "tests_core"):
+            file.rename(file.with_name(file.name.replace("core", name)))
+    for file in code_files(target):
+        text = file.read_text(encoding="utf-8")
+        named = re.sub(rf"<{re.escape(name)}/core\.(h|hpp)>", lambda m: f"<{name}/{name}.{m.group(1)}>", text)
+        if named != text:
+            write_lf(file, named)
 
 
 def set_standards(target: Path, cxx: str, c: str) -> None:
@@ -227,9 +311,7 @@ def tidy(target: Path) -> None:
     config = target / ".clang-format"
     found = re.search(r"^ColumnLimit:\s*(\d+)", config.read_text(encoding="utf-8"), re.MULTILINE) \
         if config.is_file() else None
-    kit = tree_part(target, "kit", "cmake/projectkit")
-    sources = [path for path in target.rglob("*.?pp") if kit not in path.parents]
-    if found and any(len(line) > int(found.group(1)) for path in sources
+    if found and any(len(line) > int(found.group(1)) for path in code_files(target)
                      for line in path.read_text(encoding="utf-8").splitlines()):
         system.run([sys.executable, str(tree_part(target, "scripts", "scripts") / "pk.py"), "format"], target,
                    child_env(target))
@@ -253,10 +335,23 @@ def set_manager(target: Path, manager: str) -> None:
 def create(name: str, directory: Optional[str], description: str, version: str, author: str, url: str,
            license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
            cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "", tests: str = "",
-           kit_spec: str = "", ide: str = "") -> Path:
-    names = kit_names()
+           kit_spec: str = "", ide: str = "", layout: str = "", places: Sequence[str] = (),
+           namespace: str = "", kind: str = "", lang: str = "", ci: str = "", ext: str = "") -> Path:
+    names, kinds = kit_names(), kit_module("kinds")
     if names.problem(name):
-        raise NewError(names.problem(name))
+        better = names.suggestion(name)
+        raise NewError(names.problem(name), [f"pk new {better}"] if better else [])
+    if namespace and names.namespace_problem(namespace):
+        raise NewError(f"--namespace: {names.namespace_problem(namespace)}")
+    kind = kind or kinds.DEFAULT
+    if kind not in kinds.KINDS:
+        raise NewError(f"--kind is one of {', '.join(kinds.KINDS)}, not '{kind}'")
+    lang = {"cpp": "c++", "cxx": "c++"}.get(lang.lower(), lang.lower()) or "c++"
+    if lang not in kit_module("samples").LANGS:
+        raise NewError(f"--lang is c++ or c, not '{lang}'")
+    exts = extensions(ext) if ext else ("hpp", "cpp")
+    if ext and lang != "c++":
+        raise NewError("--ext is for C++ files, C's are .h and .c")
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise NewError("--version must be X.Y.Z")
     for label, value, choices in (("cxx-std", cxx_std, ("17", "20", "23", "26")),
@@ -279,6 +374,12 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     for word in ides:
         if not known_ides.resolve(word):
             raise NewError(f"--ide: no IDE '{word}': {', '.join(known_ides.IDES)}")
+    known_cis = kit_module("cihost")
+    try:
+        cis = known_cis.parse(ci) if ci else None
+    except ValueError as error:
+        raise NewError(f"--ci: no CI '{error}': {', '.join(known_cis.CIS)} or none; any other one runs "
+                       "'pk ci run' (CI.md)")
 
     shared_ref = ""
     if kit_spec and kit_spec != "vendored":
@@ -298,7 +399,10 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     target = place_for(name, directory, force)
     there = target.exists()
     crowded = there and any(target.iterdir())
-    tree = resolve_tree(tree_spec, omit or [])
+    if kind == "app" and not layout and not any(place.startswith("apps") for place in places):
+        places = [*places, "apps=src/."]  # one application and nothing beside it
+    omit = [*(omit or []), *(known_cis.PARTS if cis is not None and "github" not in cis else ())]
+    tree = resolve_tree(tree_spec, [*omit, *kinds.OMIT[kind]], layout, places)
 
     print(f"pk new: {name} in {target} (QCDX {resources.version()})")
     longest = len(str(target)) + 3 * len(name) + 75  # build/native-relwithdebinfo/tests/CMakeFiles/NAME_tests.dir/...
@@ -307,8 +411,8 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
               "give it a shorter name or folder")
     place = beside(target) if crowded else target
     try:
-        fill(place, name, description, version, author, url, license_id, tree, cxx_std, c_std, deps, generator, tests,
-             shared_ref, kit_spec, ides)
+        fill(place, name, namespace or names.namespace(name), description, version, author, url, license_id, tree,
+             cxx_std, c_std, deps, generator, tests, shared_ref, kit_spec, ides, kind, lang, cis, exts)
         if crowded:
             for old in move_in(place, target):
                 print(f"  yours is kept as {old}")
@@ -376,21 +480,25 @@ def place_for(name: str, directory: Optional[str], force: bool) -> Path:
     return target
 
 
-def fill(target: Path, name: str, description: str, version: str, author: str, url: str, license_id: str, tree,
-         cxx_std: str, c_std: str, deps: str, generator: str, tests: str, shared_ref: str, kit_spec: str,
-         ides: List[str]) -> None:
+def fill(target: Path, name: str, namespace: str, description: str, version: str, author: str, url: str,
+         license_id: str, tree, cxx_std: str, c_std: str, deps: str, generator: str, tests: str, shared_ref: str,
+         kit_spec: str, ides: List[str], kind: str, lang: str, cis: Optional[List[str]], exts: tuple) -> None:
     """Writes the project into `target`; create() has checked every choice."""
     names, frameworks, known_ides = kit_names(), kit_module("frameworks"), kit_module("ide")
+    samples = kit_module("samples")
     resources.copy_tree(resources.template_root(), target)
     resources.copy_kit(target)
 
-    if name != TEMPLATE_NAME:
+    if name != TEMPLATE_NAME or namespace != TEMPLATE_NAME:
         bootstrap = [sys.executable, str(target / "scripts" / "bootstrap.py"), name, f"--from={TEMPLATE_NAME}",
-                     "--yes", "--force", "--allow-ambiguous"]
+                     f"--namespace={namespace}", "--yes", "--force", "--allow-ambiguous"]
         result = system.run(bootstrap, target, dict(child_env(target), PK_SELF_NAME="pk rename"))
         if result.returncode != 0:
             sys.stderr.write(result.stdout + result.stderr)
             raise NewError("renaming the template failed (output above)")
+    if namespace != name:
+        why = " (C++, C or a system's headers have that word already)" if namespace == f"{name}_" else ""
+        print(f"  namespace: {namespace}{why}")
 
     # Description and version are set here, not by the rename, which is
     # skipped when NAME is the template's own name.
@@ -422,11 +530,20 @@ def fill(target: Path, name: str, description: str, version: str, author: str, u
     write_lf(state, STATE.format(url=resources.UPSTREAM_URL, branch=resources.UPSTREAM_BRANCH,
                                  commit=resources.commit()))
 
-    if deps == "none":
+    if deps == "none" or not tree.has("tests"):
         tests = tests or "none"
-    if tests and tests != frameworks.DEFAULT:
+    tests = tests or frameworks.DEFAULT
+    word = names.identifier(name)
+    if kind != "full" or lang != "c++" or tests != frameworks.DEFAULT:
+        kit_module("kinds").apply(str(target), samples, samples.Library(name, namespace, word, lang, word), kind, tests)
+    if kind != "full":
+        print(f"  kind: {kind}")
+    if lang != "c++":
+        print(f"  language: {lang.upper()}")
+    if tests != frameworks.DEFAULT:
         frameworks.apply(str(target), name, tests)
-        print(f"  tests: {tests}")
+        if tree.has("tests"):
+            print(f"  tests: {tests}")
     if deps == "none":
         drop_tool_pins(target)
 
@@ -435,10 +552,16 @@ def fill(target: Path, name: str, description: str, version: str, author: str, u
         print(f"  note: the kit uses '{name}' as its own word, 'pk rename' away from it needs --allow-ambiguous")
 
     if not tree.is_classic():
+        if tree.has("headers") and tree.folder("headers", name) == tree.base("headers", name):
+            name_sample(target, name)
         apply_tree(target, tree)
-        moved = ", ".join(f"{key} -> {path}" for key, path in sorted(tree.moved().items()))
+        moved = ", ".join(f"{key} -> {tree.folder(key, name) or '.'}" if key in ITEMS else f"{key} -> {path}"
+                          for key, path in tree.moved().items())
         print(f"  tree: {tree.origin}" + (f"; {moved}" if moved else "")
               + (f"; left out: {' '.join(sorted(tree.omit))}" if tree.omit else ""))
+    if exts != ("hpp", "cpp"):
+        set_extensions(target, tree, *exts)
+        print(f"  files: .{exts[0]} and .{exts[1]}")
 
     if (cxx_std and cxx_std != "23") or (c_std and c_std != "23"):
         set_standards(target, cxx_std, c_std)
@@ -469,6 +592,11 @@ def fill(target: Path, name: str, description: str, version: str, author: str, u
     if ides:
         project_pk(target, ["ide", "add", *ides], "the IDE files")
         print(f"  ide: {', '.join(known_ides.resolve(word) for word in ides)}")
+    if cis is not None:
+        missing = [each for each in cis if each != "github" or not tree.has("verify-ci")]
+        if missing:
+            project_pk(target, ["ci", "add", *missing], "the CI files")
+        print(f"  ci: {', '.join(cis) or 'none'}")
     tidy(target)
 
 
@@ -537,16 +665,37 @@ def init_git(target: Path, name: str) -> bool:
     return True
 
 
+LAYOUTS = {
+    "classic": "src/NAME/ include/NAME/ apps/NAME/ tests/NAME/: any number of libraries",
+    "single": "src/ include/NAME/ app/ tests/: one library, one app",
+    "flat": "src/ (with main.cpp) include/ tests/: no folder of their own at all",
+    "merged": "src/NAME/ has the headers too, apps/NAME/ tests/NAME/",
+    "libs": "libs/NAME/ has everything of a library, apps/NAME/",
+    "tiny": "right in the project's folder, tests/: for a few files",
+}
+
+KINDS = {
+    "full": "a library, an application that uses it, tests and a build-time tool",
+    "library": "a library and its tests",
+    "header-only": "a library of headers, nothing to link, and its tests",
+    "app": "an application right in src/, nothing else",
+}
+
 QUESTIONS = (
     # key, question, choices (empty: free text)
-    ("tree", "tree (where each part goes)", ("classic", "minimal")),
+    ("kind", "what it is", KINDS),
+    ("lang", "language of the sample code (both build in either)", ("c++", "c")),
+    ("tree", "tree (minimal: the kit, scripts and settings out of sight in .pk/)", ("classic", "minimal")),
+    ("layout", "layout (where your code goes)", LAYOUTS),
     ("kit", "kit (vendored: a copy in the project; shared: installed once, in ~/.pk/kits)",
      ("vendored", "shared")),
     ("deps", "package manager", MANAGERS),
     ("tests", "test framework", ("catch2", "gtest", "doctest", "boost", "none")),
     ("generator", "generator", ("Ninja", "Unix Makefiles", "Ninja Multi-Config")),
+    ("ci", "CI (files that build and test every push there)", ("github", "gitlab", "azure", "none")),
     ("cxx-std", "C++ standard", ("23", "17", "20", "26")),
     ("c-std", "C standard", ("23", "99", "11", "17")),
+    ("namespace", "C++ namespace (a::b is one in another)", ()),
     ("license", "license (SPDX id, empty for none)", ()),
     ("description", "one-line description", ()),
 )
@@ -568,12 +717,16 @@ def answered(prompt: str) -> Optional[str]:
 
 
 def ask(question: str, default: str, choices=()) -> str:
-    """One question; Enter keeps the default, a choice can be its number."""
+    """One question; Enter keeps the default, a choice can be its number, and
+    a '.' (no more questions) comes back as it is."""
     shown = f" [{default}]" if default else ""
     if choices:
         print(f"{question}:")
+        about = choices if isinstance(choices, dict) else {}
+        choices = list(choices)
         for index, choice in enumerate(choices, 1):
-            print(f"  {index}. {choice}{'  (default)' if choice == default else ''}")
+            print(f"  {index}. {choice}{'  ' + about[choice] if choice in about else ''}"
+                  f"{'  (default)' if choice == default else ''}")
     while True:
         answer = answered(f"{question}{shown}: " if not choices else f"choose 1-{len(choices)}{shown}: ")
         if not answer:
@@ -581,6 +734,8 @@ def ask(question: str, default: str, choices=()) -> str:
         if not choices and '"' in answer:
             print("  no double quotes: it goes into CMakeLists.txt and conanfile.py as it is")
             continue
+        if answer == ".":
+            return answer
         if choices and answer.isdigit() and 1 <= int(answer) <= len(choices):
             return choices[int(answer) - 1]
         if not choices or answer in choices or answer.lower() in (c.lower() for c in choices):
@@ -591,10 +746,11 @@ def ask(question: str, default: str, choices=()) -> str:
 def wizard(options: Dict[str, str], force: bool = False) -> Optional[str]:
     """'pk new' with no NAME, on a terminal: asks for everything, with your
     ~/.pk/config defaults (and the flags given) as the answers Enter keeps."""
-    print("pk new: a new C/C++ project. Enter keeps the [default]; 'pk new --help' has every flag.\n")
+    print("pk new: a new C/C++ project. Enter keeps the [default], a . keeps all of them from there on;\n"
+          "'pk new --help' has every flag.\n")
     names = kit_names()
     while True:
-        name = answered("project name ([a-z][a-z0-9_]+): ")
+        name = answered("project name: ")
         if name is None:
             return None
         problem = names.problem(name) if name else "a name is needed"
@@ -605,12 +761,22 @@ def wizard(options: Dict[str, str], force: bool = False) -> Optional[str]:
             except NewError as error:
                 problem = str(error)
         print(f"  {problem}")
+    options["namespace"] = options["namespace"].replace("{name}", names.identifier(name)) or names.namespace(name)
     for key, question, choices in QUESTIONS:
+        if key == "tests" and options.get("kind") == "app":
+            continue  # it has none
         default = options.get(key, "")
         if not default and choices:
-            default = choices[0]
-        options[key] = ask(question, default, choices)
+            default = next(iter(choices))
+        answer = ask(question, default, choices)
+        while key == "namespace" and answer != "." and names.namespace_problem(answer):
+            print(f"  {names.namespace_problem(answer)}")
+            answer = ask(question, default, choices)
         print()
+        if answer == ".":
+            break
+        if options.get(key) or answer != default:  # pk's own defaults can depend on the other answers
+            options[key] = answer
     return name
 
 
@@ -635,6 +801,7 @@ def main(argv: List[str]) -> int:
         use_git = saved["new.vcs"] != "none"
 
     given_omit = False
+    places: List[str] = [word.strip() for word in options["place"].split(",") if word.strip()]
     for arg in argv:
         key, sep, value = arg.partition("=")
         if arg in ("-h", "--help"):
@@ -645,6 +812,8 @@ def main(argv: List[str]) -> int:
                 errors.report("PK104", f"pk new: --vcs is git or none, not '{value}'")
                 return 2
             use_git = value == "git"
+        elif sep and key == "--place":
+            places += [word.strip() for word in value.split(",") if word.strip()]
         elif sep and key[2:] in options and key.startswith("--"):
             options[key[2:]] = value
         elif sep and key == "--omit":
@@ -681,11 +850,13 @@ def main(argv: List[str]) -> int:
                                                             "pk new    (on a terminal: asks for everything)"])
         return 2
     url = options["url"].replace("{name}", name)
+    namespace = options["namespace"].replace("{name}", kit_names().identifier(name))
     try:
         target = create(name, directory, options["description"], options["version"], options["author"],
                         url, options["license"], use_git, force, options["tree"], omit,
                         options["cxx-std"], options["c-std"], options["deps"], options["generator"],
-                        options["tests"], options["kit"], options["ide"])
+                        options["tests"], options["kit"], options["ide"], options["layout"], places, namespace,
+                        options["kind"], options["lang"], options["ci"], options["ext"])
     except NewError as error:
         message, option = str(error), re.match(r"--([\w-]+)", str(error))
         if option and f"new.{option.group(1)}" in saved and not any(arg.startswith(option.group()) for arg in argv):
@@ -698,9 +869,10 @@ def main(argv: List[str]) -> int:
         shown = f'"{shown}"'
     steps = [f"cd {shown}", "pk doctor        check the tools",
              "pk build         install dependencies, configure and build"]
-    if tree_part(target, "apps", "apps").is_dir():
+    tree = resources.kit_tree().load(str(target))
+    if tree.has("apps"):
         steps.append(f"pk run           run the {name} application")
-    if tree_part(target, "tests", "tests").is_dir():
+    if tree.has("tests"):
         steps.append("pk test          build and run the tests")
     steps.append("pk tree          where each part of the project lives")
     print("\nnext:\n" + "".join(f"  {step}\n" for step in steps))

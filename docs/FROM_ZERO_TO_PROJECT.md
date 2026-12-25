@@ -123,11 +123,19 @@ git repository with one commit, and the kit records which QCDX commit it came
 from, for `pk sync` (10). Not on git? `--vcs=none` makes no repository, and
 every command still works without one, `pk sync` included.
 
-`pk new --help` lists every choice: where each part of the project goes
-(`--tree=minimal`), parts to leave out (`--omit=tools,clangd`), the package
-manager (`--deps=vcpkg`), the test framework (`--tests=gtest`), the standards
-(`--cxx-std=20 --c-std=17`), the generator (`--generator=make`), a shared kit
-(`--kit=shared`), files for VS Code or Visual Studio (`--ide=vscode,vs`). Choices you always make can be saved once:
+`pk new --help` lists every choice. The ones that change what you get:
+
+| Choice | Examples |
+| :-- | :-- |
+| what it is | `--kind=library`, `header-only`, `app` (only an application); `--lang=c` |
+| where your code goes | `--layout=merged` (headers next to their sources), `single`, `flat`, `libs`, `tiny`; `--place=sources=code,tests=test` for any other place ([`TREE.md`](../cmake/projectkit/docs/TREE.md#where-your-code-goes)) |
+| what things are called | names like `my-lib` and `Notepad++`; `--namespace=acme::rocket`, `--ext=h/cpp` ([`PK.md`](../cmake/projectkit/docs/PK.md#names)) |
+| what else is in it | `--tree=minimal` (the kit and settings out of sight in `.pk/`), `--omit=tools,clangd`, `--ide=vscode,vs`, `--ci=gitlab` |
+| packages and tests | `--deps=vcpkg`, `--tests=gtest` |
+| how it is built | `--cxx-std=20 --c-std=17`, `--generator=make`, `--kit=shared` |
+
+All of it can be changed later too, by `pk tree`, `pk add`, `pk rename`, `pk ci`
+and the others. Choices you always make can be saved once:
 
 ```bash
 pk config set new.license MIT
@@ -213,7 +221,8 @@ too). `run` builds the application and starts it. `test` turns the tests on in
 the tree, builds and runs ctest.
 
 When something fails, `pk fix` applies the fix pk printed and runs the command
-again, and `pk explain` says what the error means.
+again, and `pk explain` says what the error means. `pk watch test` does it all
+again after every save, and `pk debug` starts the application in gdb or lldb.
 
 Build types are `debug` (default), `release`, `relwithdebinfo` and
 `minsizerel`: `pk build release`. Options are remembered per build tree:
@@ -261,6 +270,19 @@ readable message. `cmake --workflow --preset native-debug` is configure, build
 and test in one command.
 
 ## 4. Add your own code
+
+A new file in a folder that is there is built with the next `pk build`. For
+anything more, `pk add` writes the files, the CMake call and the test:
+
+```bash
+pk add lib engine                # one more library, with a test
+pk add app viewer --link=engine  # an application that uses it
+pk add class engine/HttpServer   # a header and a source
+```
+
+What it writes is what the sections below describe, for doing it by hand
+([`PK.md`](../cmake/projectkit/docs/PK.md#adding-code)). The paths are the
+default layout's; `pk tree` shows this project's.
 
 ### 4.1 A library
 
@@ -381,13 +403,17 @@ from a test: a shared library exports only what is marked
 The creator builds one test executable per library variant, so a
 `STATIC+SHARED` build tests both.
 
+`pk coverage` runs the tests and shows the lines of the project they never ran
+([`PK.md`](../cmake/projectkit/docs/PK.md#every-day)).
+
 ### 4.4 Dependencies
 
 Third-party packages are declared once, in `deps.json`, and pinned in
 `conan.lock`; both are committed. The test framework comes from there too.
 
 ```bash
-pk dep add "sqlite3/[>=3.45 <4]"
+pk dep search sqlite               # what is it called?
+pk dep add sqlite3                 # its newest version, or: "sqlite3/[>=3.45 <4]"
 ```
 
 ```cmake
@@ -438,7 +464,9 @@ pk stage
 ```
 
 Every project also has a GitHub Actions workflow that runs the verification
-on Linux, macOS and Windows for each push and pull request to `main`.
+on Linux, macOS and Windows for each push and pull request to `main`. `pk ci add
+gitlab` (or `azure`) writes the same for GitLab CI and Azure Pipelines, and any
+other CI needs one job with one command: [`CI.md`](../cmake/projectkit/docs/CI.md).
 
 ## 6. Package
 
@@ -449,6 +477,19 @@ pk package list
 
 `create` builds the Conan package, then builds a small consumer against it.
 Full detail in [`PACKAGE.md`](../cmake/projectkit/docs/PACKAGE.md).
+
+A release for people who only want the program is made by the CI, for every
+system, when a tag like `v0.1.0` arrives:
+
+```bash
+pk bump 0.1.0                    # project(VERSION), or: pk bump minor
+git commit -am "myproject 0.1.0"
+git tag -s v0.1.0 -m "myproject 0.1.0"
+git push origin main v0.1.0
+```
+
+It builds, tests and archives every target and leaves a draft to publish:
+[`RELEASE.md`](../cmake/projectkit/docs/RELEASE.md).
 
 ## 7. Use it from another project
 
@@ -487,6 +528,8 @@ pk list                          # the cross targets this project has
 pk build -x x86_64-mingw-w64
 pk build -x wasm32-emscripten
 ```
+
+The toolchain comes from Conan, also in a project that has no package there.
 
 `pk` builds the host tools natively first, then the cross build. Tests are
 built but not run: binaries for another system can't run here. Every target
@@ -557,7 +600,7 @@ in the project:
 
 ```bash
 pk kit share       # this project's kit moves out to ~/.pk/kits
-pk kit use 0.6.0   # later: the next release's kit
+pk kit use 0.7.0   # later: the next release's kit
 ```
 
 A fork of QCDX sets `PK_UPSTREAM_URL` in `scripts/helpers/pk/pk.conf`.

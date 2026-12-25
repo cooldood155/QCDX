@@ -38,10 +38,10 @@ def test_adopt(pk, tmp_path):
     assert code == 0 and "dry run: nothing changed" in out and not (root / "CMakePresets.json").exists()
     code, out = pk("adopt", "--yes", cwd=root)
     assert code == 0, out
-    assert "'my_plain'" in out
+    assert "'My-Plain'" in out
     for relative in ("CMakePresets.json", "deps.json", "scripts/pk.py", "scripts/helpers/verify/verify.conf",
                      "profiles/native", "cmake/toolchains/x86_64-mingw-w64.cmake", "cmake/projectkit/ProjectKit.cmake",
-                     "cmake/my_plainConfig.cmake.in", "include/.gitkeep", "tests/.gitkeep", ".pk/adopted.json"):
+                     "cmake/My-PlainConfig.cmake.in", "include/.gitkeep", "tests/.gitkeep", ".pk/adopted.json"):
         assert (root / relative).is_file(), relative
     assert json.loads((root / "deps.json").read_text()) == {"schema": 1, "manager": "system", "packages": {}}
     cmake = (root / "CMakeLists.txt").read_text()

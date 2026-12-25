@@ -103,6 +103,24 @@ def runtime_hint(kind: str) -> str:
     return "install compiler-rt, clang's runtime library" if clang else "install libasan and libubsan, gcc's libraries"
 
 
+def sanitizer_hints() -> List[str]:
+    """Which compiler has sanitizers on Windows: not GCC, nor Clang in the MSYS2 environments GCC belongs to."""
+    return ["pk sanitize --toolchain=msvc    (Visual Studio's compiler, the address sanitizer)",
+            "or Clang in MSYS2's CLANG64 shell: pacman -S mingw-w64-clang-x86_64-toolchain    (address and undefined)"]
+
+
+def fuzzer_hints(compiler: str = "") -> List[str]:
+    """Where libFuzzer comes from, for a compiler (CMake's name for it) that has none."""
+    system = host_platform()
+    if system == "windows":
+        return ["pk fuzz --toolchain=msvc    (Visual Studio's compiler has it, from 2019 on)"]
+    if system == "macos":
+        return ["brew install llvm    (Apple's clang comes without it)"]
+    if "clang" in compiler.lower():
+        return [runtime_hint("clang")]
+    return [f"pk fuzz --toolchain=clang    ({hint('clang')})"]
+
+
 def is_termux() -> bool:
     return "com.termux" in os.environ.get("PREFIX", "")
 

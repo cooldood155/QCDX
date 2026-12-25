@@ -83,7 +83,8 @@ def test_fix_knows_the_last_error(pk, tmp_path):
     assert pk("new", "rocket", "--no-git", "--deps=none")[0] == 0
     project = tmp_path / "rocket"
     for typed, code in (("build --relase", "PK102"), ("dep add nosuch", "PK410"), ("tree apply nosuch", "PK900"),
-                        ("rename Bad-Name", "PK901"), ("kit pull nope", "PK209"), ("ide add nope", "PK105")):
+                        ("rename Bad--Name", "PK901"), ("kit pull nope", "PK209"), ("ide add nope", "PK105"),
+                        ("add lib test", "PK910")):
         assert pk(*typed.split(), cwd=project)[0] != 0
         assert f"[{code}]" in pk("fix", "-n", cwd=project)[1], typed
         assert pk("status", cwd=project)[0] == 0

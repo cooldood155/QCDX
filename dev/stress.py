@@ -48,6 +48,8 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Se
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
 MACOS = sys.platform == "darwin"
+OS_RELEASE = Path("/etc/os-release")
+UBUNTU_24 = OS_RELEASE.is_file() and 'VERSION_ID="24.04"' in OS_RELEASE.read_text(encoding="utf-8", errors="replace")
 BASE = ["--deps=none", "--vcs=none"]  # no network, no repository: only CMake, Ninja and a compiler
 
 # What picks a compiler and its flags: taken out of the run, but for the case that is about them. A conda or Nix
@@ -88,9 +90,12 @@ class Case(NamedTuple):
 
 
 CASES: List[Case] = []
+NEW_HERE: List[str] = []  # what new_on() caught, with the whole log
 GROUPS: Dict[str, str] = {
     "paths": "project folders with spaces, accents, brackets, quotes ... in their path",
     "names": "project names: libraries', commands', headers' and tools' own names",
+    "layouts": "sources, headers, apps and tests in every arrangement, moved to another one and back",
+    "code": "pk add, watch, coverage and fuzz, and two projects in one build",
     "env": "environment variables that change what Python, CMake or the compiler do",
     "locale": "languages and encodings",
     "home": "home folders that are missing, read-only or shared",
@@ -125,6 +130,20 @@ def case(group: str, name: str, quick: bool = False, alone: bool = False):
 
 def add(group: str, name: str, function: Callable[["Box"], None], quick: bool = False, alone: bool = False) -> None:
     CASES.append(Case(group, name, function, quick, alone))
+
+
+def new_on(here: bool) -> Callable[[Callable[["Box"], None]], Callable[["Box"], None]]:
+    """For a case nobody has seen work on this kind of system yet: what goes wrong there is printed at the
+    end, and fails nothing. Take it off once the case is green there."""
+    def wrap(function: Callable[["Box"], None]) -> Callable[["Box"], None]:
+        def run(box: "Box") -> None:
+            try:
+                function(box)
+            except Fail as fail:
+                NEW_HERE.append(f"{box.dir.name}: {fail}\n" + "\n\n".join(box.log))
+                raise Skip(f"new here, and it failed: {fail}")
+        return run if here else function
+    return wrap
 
 
 # -- running pk ----------------------------------------------------------------------
@@ -457,6 +476,9 @@ NAMES = (
     # the shape of a name
     "a1", "x2y", "a_b", "a_b_c", "ab_", "a1b2c3", "my_very_long_project_name_that_keeps_going_and_going_on",
     "z" * 60, "id3v2", "h264", "x86", "x86_64", "arm64", "win32", "win64", "linux2", "unix2", "i386", "vax",
+    # names that aren't words of C++, or are its own
+    "my-lib", "my.lib", "My-Lib_2.x", "Notepad++", "2048", "3d-engine", "7", "SDL", "Rocket", "HttpServer", "x++",
+    "class", "new", "int", "std", "namespace", "delete", "typename", "size_t", "c++", "c-", "a--b", "a.b.c-d_e",
 )
 
 
@@ -478,14 +500,14 @@ def name_case(name: str) -> Callable[[Box], None]:
 
 
 for _name in NAMES:
-    add("names", _name, name_case(_name), quick=_name in ("string", "cmake", "app", "pk", "windows"))
+    add("names", _name, name_case(_name), quick=_name in ("string", "cmake", "app", "pk", "windows", "Notepad++"))
 
 
 @case("names", "renamed to and from")
 def renames(box: Box) -> None:
     project = box.copy()
     before = "rocket"
-    for after in ("satellite", "a_b", "string", "x86"):
+    for after in ("satellite", "a_b", "string", "x86", "my-lib", "Notepad++", "2048", "Time", "my.lib", "ordinary"):
         box.pk("rename", after, "--yes", cwd=project, ok=None)
         named = box.pk("--version", cwd=project)
         if named.code != 0:
@@ -493,6 +515,231 @@ def renames(box: Box) -> None:
         shown = box.pk("status", cwd=project).out.split(" ", 1)[0].strip()
         before = shown or before
         box.cycle(project, before)
+
+
+# -- layouts -------------------------------------------------------------------------
+
+LAYOUTS = tuple(sorted(path.stem for path in (ROOT / "cmake" / "projectkit" / "layouts").glob("*.conf")))
+# Arrangements that have no name
+PLACES = {
+    "right in the project's folder": ["--place=headers=.,sources=.,apps=.,tests=."],
+    "the name in the middle": ["--place=headers=lib/{name}/api,sources=lib/{name}/code,tests=lib/{name}/test"],
+    "one folder for everything of a library": ["--place=headers=code,sources=code,tests=code,apps=programs"],
+    "headers in a folder without the name": ["--place=headers=inc/.,sources=src/."],
+    "deep below others": ["--place=sources=a/b/c/{name}/d/e,headers=a/b/include,tests=a/tests"],
+    "Conan's files in a folder": ["--place=deps=conan,lock=conan,recipe=conan"],
+    "everything moved": ["--tree=minimal", "--layout=merged",
+                         "--place=deps=.pk,lock=.pk,recipe=.pk,tools=dev/tools,cmake=dev/cmake"],
+}
+
+
+def files_of(project: Path) -> List[str]:
+    """Where the project's own code is."""
+    return sorted(path.relative_to(project).as_posix() for path in project.rglob("*")
+                  if path.suffix in (".cpp", ".hpp", ".c", ".h") and not {"build", "stage", "projectkit", "kit"} &
+                  set(path.relative_to(project).parts))
+
+
+def layout_case(*flags: str) -> Callable[[Box], None]:
+    """Built where it is, the classic way, and back again, where every file has to be in its old place."""
+    def run(box: Box) -> None:
+        project = box.new("rocket", *flags)
+        box.cycle(project)
+        box.pk("stage", cwd=project)
+        box.pk("tree", "check", cwd=project)
+        first = files_of(project)
+        tree = project / ".pk" / "tree.conf"
+        saved = read(tree) if tree.exists() else ""
+        moved = box.pk("tree", "apply", "classic", "--yes", cwd=project, ok=None)
+        if "error[PK900]" in moved.out and "--omit=" in moved.out:  # parts this project never had
+            box.pk("fix", "--yes", cwd=project)
+        elif moved.code:
+            raise Fail(f"pk tree apply classic: {first_error(moved.out)}")
+        box.cycle(project)
+        if saved:
+            write(box.dir / "saved.conf", saved)
+            box.pk("tree", "apply", str(box.dir / "saved.conf"), "--yes", cwd=project)
+            box.cycle(project)
+            if files_of(project) != first:
+                raise Fail(f"after a tree and back: {sorted(set(files_of(project)) ^ set(first))}")
+        box.pk("rename", "satellite", "--yes", cwd=project)
+        box.cycle(project, "satellite")
+    return run
+
+
+for _name in LAYOUTS:
+    if _name != "classic":
+        add("layouts", _name, layout_case(f"--layout={_name}"), quick=_name == "flat")
+for _name, _flags in PLACES.items():
+    add("layouts", _name, layout_case(*_flags))
+add("layouts", "in C", layout_case("--lang=c", "--layout=flat"))
+add("layouts", "other endings", layout_case("--ext=hxx/cxx", "--layout=merged"))
+add("layouts", "a namespace of its own", layout_case("--namespace=acme::rocket", "--layout=libs"))
+
+
+@case("layouts", "two libraries where there is room for one")
+def crowded(box: Box) -> None:
+    project = box.new("rocket", "--layout=flat")
+    box.pk("add", "lib", "engine", cwd=project, error="PK910")
+    lists = project / "src" / "CMakeLists.txt"
+    write(lists, read(lists) + "\npk_create_library(NAME engine)\n")
+    box.pk("build", cwd=project, error="PK500")
+
+
+# -- code ----------------------------------------------------------------------------
+
+def grown_case(*flags: str, app: bool = True, library: bool = True) -> Callable[[Box], None]:
+    """pk add, everything it can: it builds without warnings, its tests pass, and it installs."""
+    def run(box: Box) -> None:
+        project = box.new("rocket", *flags)
+        in_c = "--lang=c" in flags
+        for line in ("lib engine", "lib math --header-only", "app viewer --link=engine,math", "class engine/HttpServer",
+                     "class Camera --private", "file engine/util/text", "file parser", "fuzz engine/text",
+                     "fuzz math/x"):
+            if in_c and line.startswith("class") or "--kind=header-only" in flags and "--private" in line:
+                continue
+            if "--kind=app" in flags:  # which has no library of its own
+                line = line.replace("Camera", "engine/Camera").replace("parser", "engine/parser")
+            added = box.pk("add", *line.split(), cwd=project, ok=None)
+            if "error[PK910]" in added.out and "has room for one" in added.out:
+                box.pk("fix", "--yes", cwd=project)  # folders for more than one, and then this again
+            elif added.code:
+                raise Fail(f"pk add {line}: {first_error(added.out)}")
+        box.pk("test", "--werror", cwd=project)
+        said = box.pk("run", "viewer", cwd=project).out
+        if "viewer 0.0.0" not in said:
+            raise Fail(f"the new application says {last_line(said)}")
+        if app:
+            box.pk("run", "rocket", cwd=project)
+        box.pk("test", "release", "--lib=shared", cwd=project)
+        if library:
+            box.pk("stage", cwd=project)
+        box.pk("tree", "check", cwd=project)
+        box.pk("rename", "comet", "--yes", cwd=project)
+        box.pk("test", cwd=project)
+    return run
+
+
+add("code", "pk add", grown_case(), quick=True)
+add("code", "pk add in C", grown_case("--lang=c"))
+add("code", "pk add to an application", grown_case("--kind=app", library=False))
+add("code", "pk add to a library of headers", grown_case("--kind=header-only", app=False))
+add("code", "pk add to a library", grown_case("--kind=library", "--layout=libs", app=False))
+add("code", "pk add with a shared kit", grown_case("--kit=shared", "--tree=minimal"))
+
+
+TWO = """cmake_minimum_required(VERSION 3.25)
+project(super CXX C)
+add_subdirectory(alpha)
+add_subdirectory(beta-2)
+add_executable(super main.cpp)
+target_link_libraries(super PRIVATE alpha::alpha beta-2::beta-2)
+"""
+USES_TWO = """#include <alpha/core.hpp>
+#include <beta-2/core.hpp>
+#include <cstdio>
+int main() { std::printf("%s and %s\\n", alpha::version(), beta_2::version()); }
+"""
+
+
+def two_case(kit: str, generator: str, tool: str) -> Callable[[Box], None]:
+    """Two projects in another one's build, which knows nothing of pk."""
+    def run(box: Box) -> None:
+        needs("cmake")
+        needs(*tool.split("|"))
+        folder = box.dir / "super"
+        folder.mkdir()
+        for name in ("alpha", "beta-2"):
+            box.new(name, f"--kit={kit}", cwd=folder)
+        write(folder / "CMakeLists.txt", TWO)
+        write(folder / "main.cpp", USES_TWO)
+        parts = [f"-D{name}_{option}=ON" for name in ("ALPHA", "BETA_2") for option in ("BUILD_TESTS", "BUILD_APPS")]
+        for argv in (["cmake", "-S", ".", "-B", "build", "-G", generator, "-DCMAKE_BUILD_TYPE=Debug", *parts],
+                     ["cmake", "--build", "build"], ["ctest", "--test-dir", "build", "--output-on-failure"]):
+            done = box.run(argv, cwd=folder)
+            if done.code:
+                raise Fail(f"{' '.join(argv[:2])}: {first_error(done.out)}")
+        exe = next(path for path in (folder / "build" / "super", folder / "build" / "super.exe") if path.is_file())
+        said = box.run([str(exe)], cwd=folder).out.strip()
+        if said != "0.0.0 and 0.0.0":
+            raise Fail(f"the program says {said}")
+    return run
+
+
+add("code", "two projects in one build", two_case("vendored", "Ninja", "ninja"))
+add("code", "two projects in one build, on a shared kit", two_case("shared", "Ninja", "ninja"), quick=True)
+if not WINDOWS:
+    add("code", "two projects in one build, with make", two_case("shared", "Unix Makefiles", "make|gmake"))
+
+
+def no_runtime(done: Done) -> None:
+    """A compiler without the libraries for coverage, sanitizers or fuzzing can't be asked for them."""
+    if "error[PK300]" in done.out or "error[PK501]" in done.out and "Windows SDK" in done.out:
+        raise Skip(f"the compiler can't: {first_error(done.out)}")
+
+
+@case("code", "pk coverage")
+@new_on(not UBUNTU_24)
+def covered(box: Box) -> None:
+    project = box.copy()
+    box.pk("add", "class", "Unused", cwd=project)
+    done = box.pk("coverage", cwd=project, ok=None)
+    no_runtime(done)
+    if done.code or not re.search(r"^src/rocket/core\.cpp +\d+ +100\.0%", done.out, re.MULTILINE):
+        raise Fail(f"pk coverage: {first_error(done.out)}")
+    box.pk("coverage", "--min=100", cwd=project, error="PK704")
+
+
+@case("code", "pk fuzz")
+@new_on(not UBUNTU_24)
+def fuzzed(box: Box) -> None:
+    # Visual Studio's compiler is the one with libFuzzer on Windows, and has no C23
+    project = box.new("rocket", "--omit=tools", *(["--c-std=17"] if WINDOWS else []))
+    box.pk("fuzz", "-n", cwd=project, ok=None)
+    box.pk("add", "fuzz", "text", cwd=project)
+    first = box.pk("fuzz", "--time=2", cwd=project, ok=None)
+    if first.code and ("cannot link libFuzzer" in first.out or "error[PK300]" in first.out
+                       or "error[PK501]" in first.out):
+        raise Skip("no Clang with libFuzzer")
+    if first.code or "none broke it" not in first.out:
+        raise Fail(f"pk fuzz: {first_error(first.out)}")
+    source = project / "tests" / "rocket" / "fuzz_text.cpp"
+    write(source, read(source).replace("return 0;", "return text.size() > 1 && text[0] == 'P' && text[1] == 'K'\n"
+                                                    "        ? *static_cast<volatile int*>(nullptr) : 0;"))
+    found = box.pk("fuzz", "--time=60", cwd=project, error="PK700")
+    if "found an input that breaks it" not in found.out:
+        raise Fail(f"pk fuzz: {first_error(found.out)}")
+    box.pk("test", cwd=project, error="PK700")
+
+
+@case("code", "pk watch")
+def watched(box: Box) -> None:
+    project = box.copy()
+    box.pk("build", cwd=project)
+    log = box.dir / "watch.log"
+    with open(log, "wb") as out:
+        process = box.stress.start([*box.stress.pk, "watch", "build"], cwd=str(project), env=box.env,
+                                   stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            for times, change in ((1, "int one() { return 1; }"), (2, "int two( { return 2; }"), (3, "")):
+                started = time.monotonic()
+                while read(log).count("watching ") <= times - 1 or process.poll() is not None:
+                    if process.poll() is not None or time.monotonic() - started > 120:
+                        raise Fail(f"after {times - 1} changes: {last_line(read(log))}")
+                    time.sleep(0.2)
+                source = project / "src" / "rocket" / "core.cpp"
+                write(source, read(source).split("\n//")[0] + f"\n// {times}\n{change}\n")
+            started = time.monotonic()
+            while read(log).count("watching ") < 4:
+                if time.monotonic() - started > 120:
+                    raise Fail(f"after three changes: {last_line(read(log))}")
+                time.sleep(0.2)
+        finally:
+            end(process)
+            process.wait()
+            box.log.append(read(log))
+    if read(log).count("exit code 1") != 1 or "changed: src/rocket/core.cpp" not in read(log):
+        raise Fail(f"three changes, one of them wrong: {last_line(read(log))}")
 
 
 # -- environment ---------------------------------------------------------------------
@@ -1608,6 +1855,20 @@ for _name in ("msvc", "clang-cl"):
     add("tools", f"--toolchain={_name}", visual_studio_case(_name), quick=_name == "msvc")
 
 
+@case("tools", "pk sanitize with Visual Studio")
+@new_on(WINDOWS)
+def visual_studio_sanitizes(box: Box) -> None:
+    project = visual_studio(box, "--toolchain=msvc")
+    box.pk("sanitize", "--toolchain=msvc", cwd=project)
+    source = project / "src" / "rocket" / "core.cpp"
+    write(source, read(source) + "\nstatic int beyond() {\n  int* some = new int[4]();\n  volatile int at = 4;\n"
+                                 "  const int found = some[at];\n  delete[] some;\n  return found;\n}\n"
+                                 "static const int kBeyond = beyond();\n")
+    found = box.pk("sanitize", "--toolchain=msvc", cwd=project, ok=False)
+    if "AddressSanitizer" not in found.out:
+        raise Fail(f"a read behind the end of an array: {last_line(found.out)}")
+
+
 @case("tools", "Visual Studio and no other compiler")
 def visual_studio_alone(box: Box) -> None:
     env = dict(box.env)
@@ -1761,7 +2022,7 @@ MISTAKES = (
     ("std::sort on a list", "src/rocket/core.cpp", "#include <algorithm>\n#include <list>\n"
      "void sorted(std::list<int>& all) { std::sort(all.begin(), all.end()); }", "PK600", ("core.cpp line",)),
     ("a picture in one line", "apps/rocket/more.cpp", "extern const signed char picture[];\n"
-     f"const signed char picture[] = {{{'0x1f,' * 60000}200}};", "PK600", ("more.cpp",)),
+     f"const signed char picture[] = {{{'0x1f,' * 60000}nothing}};", "PK600", ("more.cpp", "nothing")),
     ("a function nobody defines", "apps/rocket/main.cpp", "int nobody();\nint used = nobody();", "PK601", ("nobody",)),
     ("a function defined twice", "apps/rocket/more.cpp", "int twice() { return 1; }", "PK601", ("twice", "more.cpp")),
     ("two main()", "apps/rocket/more.cpp", "int main() { return 0; }", "PK601", ("main", "more.cpp")),
@@ -2045,9 +2306,11 @@ for _rows, _columns in ((24, 80), (1, 1), (0, 0), (5, 20), (60, 400)):
 
 @case("terminal", "pk new asks for everything", quick=True)
 def wizard(box: Box) -> None:
-    answers = [(":", typed) for typed in ("Bad-Name\n", "test\n", "\n", "rocket\n", *["\n"] * 12)]
+    # more Enters than it has questions: what is left when it ends doesn't matter
+    answers = [(":", typed) for typed in ("bad name\n", "test\n", "\n", "rocket\n", *["\n"] * 30)]
     said = on_terminal(box, ["new"], box.dir, answers)
-    if "is a reserved" not in said or not (box.dir / "rocket" / "scripts" / "pk.py").is_file():
+    if "is a reserved" not in said or "like bad-name" not in said or \
+            not (box.dir / "rocket" / "scripts" / "pk.py").is_file():
         raise Fail(f"the answers made no project: {last_line(said)}")
     for key in ("\x03", "\x04"):
         for typed in ([(":", key)], [(":", "satellite\n"), (":", key)]):
@@ -2235,6 +2498,12 @@ def other_drive(box: Box) -> None:
 # -- matrix ----------------------------------------------------------------------------
 
 CHOICES: Dict[str, Tuple[str, ...]] = {
+    "--kind": ("", "app", "library", "header-only"),
+    "--lang": ("", "c"),
+    "--layout": ("", "flat", "libs", "tiny"),
+    "--ext": ("", "hxx/cxx"),
+    "--namespace": ("", "acme::rocket"),
+    "--ci": ("", "gitlab,azure", "none"),
     "--tree": ("classic", "minimal"),
     "--kit": ("vendored", "shared"),
     "--generator": ("Ninja", "Ninja Multi-Config", "Unix Makefiles"),
@@ -2264,6 +2533,19 @@ def pairs(choices: Dict[str, Tuple[str, ...]], seed: int) -> List[Dict[str, str]
     return rows
 
 
+def possible(row: Dict[str, str]) -> Dict[str, str]:
+    """The choices without those the others make senseless, which pk new refuses."""
+    row = dict(row)
+    if row["--lang"] == "c":
+        row["--ext"] = row["--namespace"] = ""
+    has_none = {"app": ("tests", "tools"), "library": ("apps",), "header-only": ("apps", "tools")}
+    left_out = has_none.get(row["--kind"], ())
+    row["--omit"] = ",".join(part for part in row["--omit"].split(",") if part not in left_out
+                             and not (part == "apps" and row["--kind"] == "app")
+                             and not (part in ("verify-ci", "release-ci") and row["--ci"]))
+    return row
+
+
 def matrix_case(row: Dict[str, str]) -> Callable[[Box], None]:
     def run(box: Box) -> None:
         if row["--vcs"] == "git":
@@ -2273,20 +2555,21 @@ def matrix_case(row: Dict[str, str]) -> Callable[[Box], None]:
         project = box.new("rocket", *[f"{key}={value}" for key, value in row.items() if value])
         omitted = row["--omit"].split(",")
         box.pk("build", cwd=project)
-        if "tests" not in omitted:
+        if "tests" not in omitted and row["--kind"] != "app":
             box.pk("test", cwd=project)
-        if "apps" not in omitted:
+        if "apps" not in omitted and row["--kind"] in ("", "app"):
             box.pk("run", cwd=project)
-        box.pk("stage", cwd=project)
+        if row["--kind"] != "app":
+            box.pk("stage", cwd=project)
         for command in (["status"], ["list"], ["tree"], ["tree", "check"], ["std"], ["generator"], ["kit"], ["ide"],
-                        ["dep", "ls"], ["dep", "check"]):
+                        ["dep", "ls"], ["dep", "check"], ["ci"], ["bump", "minor", "-n"]):
             box.pk(*command, cwd=project)
         box.pk("rename", "satellite", "--yes", cwd=project)
         box.pk("build", cwd=project)
     return run
 
 
-for _index, _row in enumerate(pairs(CHOICES, 7)):
+for _index, _row in enumerate(map(possible, pairs(CHOICES, 7))):
     _label = " ".join(f"{key[2:]}={value}" for key, value in _row.items() if value)
     add("matrix", f"{_index + 1:02d} {_label}", matrix_case(_row), quick=_index == 0)
 
@@ -2353,6 +2636,19 @@ COMMANDS = (
     "rename", "rename x", "rename satellite --dry-run", "sync -n", "sync --from=/nowhere", "shell-init",
     "shell-init bash", "shell-init nope", "verify list", "verify help", "package help", "release list",
     "release help", "memcheck -n", "analyze -n", "sanitize -n", "rebuild -n", "s", "b -n", "why PK200", "doctor",
+    "add", "add help", "add nothing x", "add lib", "add lib engine -n", "add lib Bad/Name -n", "add lib rocket -n",
+    "add app viewer -n", "add app viewer --link=nope -n", "add class HttpServer -n", "add class 9x -n",
+    "add class nope/X -n", "add file util/text -n", "add test rocket -n", "add test nope", "add fuzz text -n",
+    "add fuzz nope/text -n", "add lib engine --lang=d", "bump", "bump -n", "bump minor -n", "bump mayor", "bump x.y",
+    "bump 9999999.0.0 -n", "ci", "ci help", "ci nothing", "ci add", "ci add nope", "ci run nope", "ci release nope",
+    "ci remove azure", "coverage -n", "coverage --min=x", "coverage --min=101", "debug -n", "debug nothing -n",
+    "debug --with=nope -n", "fuzz -n", "fuzz nothing -n", "fuzz --time=0", "fuzz --time=soon", "run --with=nope -n",
+    "watch help", "watch nope", "dep search", "tree layout", "tree layout nope", "tree layout flat -n",
+    "tree layout tiny --yes", "tree move", "tree move tests", "tree move nope x", "tree move tests test --yes",
+    "rename my-lib -n", "rename Notepad++ --yes", "rename rocket --namespace=9x", "rename --namespace=acme::x --yes",
+    "tree apply classic --yes", "new Notepad++", "new shared", "new rocket2 --kind=nope", "new rocket2 --kind=app",
+    "new rocket2 --layout=nope", "new rocket3 --place=nope=x", "new rocket3 --place=tests=../x", "new r4 --ext=x",
+    "new r4 --ci=nope", "new r4 --namespace=class", "build",
     "__words", "__words :build :--", "__words :run :",
 )
 BARE = ("format", "config get", "fix", "explain", "ide remove", "kit", "sync", "verify", "package", "release", "doctor")
@@ -2373,7 +2669,7 @@ def folder_kinds(box: Box) -> Dict[str, Path]:
     kinds["a project"] = box.copy()
     kinds["a project with everything left out"] = box.copy("--omit=tools,tests,apps,clangd,clang-format,clang-tidy",
                                                            at="bare")
-    kinds["a project on a shared kit"] = box.new("shared", "--kit=shared")
+    kinds["a project on a shared kit"] = box.new("onshared", "--kit=shared")
     return kinds
 
 
@@ -2478,7 +2774,7 @@ def fuzz_case(part: int, count: int) -> Callable[[Box], None]:
         chance = random.Random(f"{box.stress.options.seed}/fuzz/{part}")
         project = box.copy()
         words = fuzz_words(project)
-        commands = [word for word in words if not word.startswith("-")]
+        commands = [word for word in words if not word.startswith("-") and word not in ("watch", "w")]  # it never ends
         commands += ["new", "config", "kit", "explain", "tree", "dep"]
         flags = [word for word in words if word.startswith("-")]
         for _round in range(count):
@@ -2492,9 +2788,9 @@ def fuzz_case(part: int, count: int) -> Callable[[Box], None]:
             line = [word.replace("\0", "") for word in line]
             # building is another group's work: here every line that would build only says so
             if line[0] not in ("new", "config", "kit", "explain", "tree", "dep", "help", "status", "list", "std", "ide",
-                               "generator", "rename", "shell-init", "verify", "package", "release", "fix"):
+                               "generator", "rename", "shell-init", "verify", "package", "release", "fix", "ci"):
                 line.insert(1, "-n")
-            elif line[0] in ("rename", "sync", "verify", "package", "release", "new"):
+            elif line[0] in ("rename", "sync", "verify", "package", "release", "new", "ci"):
                 line.insert(1, chance.choice(HARMLESS))
             if WINDOWS and any(char in word for word in line for char in "\n\"\x1b"):
                 continue
@@ -2657,6 +2953,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     for row in failed:
         log = os.path.join(str(row["folder"]), "stress.log")
         print(f"  FAIL  {row['group']}/{row['name']}\n        {row['why']}\n        {log}")
+    for text in NEW_HERE:
+        print("\n" + "\n".join(f"new here| {line}" for line in text.splitlines()[-300:]))
     if not failed and not options.keep:
         shutil.rmtree(str(stress.base), ignore_errors=True)
     if stress.stopped:

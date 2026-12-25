@@ -95,7 +95,7 @@ def test_new_makes_a_first_commit(pk, tmp_path):
 
 # pk new refuses bad names, and non-empty folders unless --force
 def test_new_refuses_bad_names_and_full_directories(pk, tmp_path):
-    assert pk("new", "My-Project", "--no-git")[0] == 1
+    assert pk("new", "my project", "--no-git")[0] == 1
     (tmp_path / "taken").mkdir()
     (tmp_path / "taken" / "file.txt").write_text("x")
     assert pk("new", "probe", "taken", "--no-git")[0] == 1
@@ -132,17 +132,34 @@ def test_new_wizard(tmp_path):
 
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PK_HOME=str(tmp_path / "pk-home"), PK_INTERACTIVE="1",
                GIT_CONFIG_GLOBAL=str(tmp_path / "gitconfig"))
-    answers = "Bad Name\nrocket\n2\n\nfetch\n3\n\n\n17\nMIT\nA rocket\n"
+    answers = "Bad Name\nrocket\n\n\n2\n2\n\nfetch\n3\n\ngitlab\n\n17\nclass\nacme::rocket\nMIT\nA rocket\n"
     result = subprocess.run([sys.executable, "-m", "qcdx", "new", "--no-git"], cwd=str(tmp_path), env=env,
                             input=answers, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     project = tmp_path / "rocket"
     assert (project / ".pk" / "tree.conf").is_file()
+    assert (project / "src" / "core.cpp").is_file() and (project / "app" / "main.cpp").is_file()  # layout 2, single
     assert '"manager": "fetch"' in (project / "deps.json").read_text()
     assert "FRAMEWORK doctest" in (project / "tests" / "CMakeLists.txt").read_text()
     assert "&:compiler.cstd=17" in next(project.rglob("standards")).read_text()
     recipe = (project / "conanfile.py").read_text()
     assert 'license = "MIT"' in recipe and 'description = "A rocket"' in recipe
+    assert "namespace acme::rocket {" in (project / "src" / "core.cpp").read_text()
+    assert (project / ".gitlab-ci.yml").is_file() and not (project / ".github").exists()
+
+    # A . keeps the defaults of the questions that would come
+    result = subprocess.run([sys.executable, "-m", "qcdx", "new", "--no-git"], cwd=str(tmp_path), env=env,
+                            input="comet\n\n\n2\n.\n", capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "comet" / ".pk" / "tree.conf").is_file() and "package manager" not in result.stdout
+    assert (tmp_path / "comet" / "src" / "comet" / "core.cpp").is_file()
+
+    # An application has no tests to ask about, and is right in src/ when no layout is chosen
+    result = subprocess.run([sys.executable, "-m", "qcdx", "new", "--no-git"], cwd=str(tmp_path), env=env,
+                            input="tail\napp\nc\n\n\n\n\n2\n.\n", capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "tail" / "src" / "main.c").is_file() and "test framework" not in result.stdout
+    assert '"generator": "Unix Makefiles"' in (tmp_path / "tail" / "CMakePresets.json").read_text()
 
 
 # The wizard looks at the folder with the name, not after its last question
@@ -151,7 +168,7 @@ def test_new_wizard_with_a_folder_that_is_there(tmp_path):
     (tmp_path / "rocket" / "mine.txt").write_text("mine\n")
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PK_HOME=str(tmp_path / "pk-home"), PK_INTERACTIVE="1")
     result = subprocess.run([sys.executable, "-m", "qcdx", "new", "--no-git"], cwd=str(tmp_path), env=env,
-                            input="rocket\nrocket2\n" + "\n" * 10, capture_output=True, text=True)
+                            input="rocket\nrocket2\n" + "\n" * 11, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     said = result.stdout.replace("\n", " ")
     assert "rocket exists and is not empty project name" in said.replace("  ", " "), said

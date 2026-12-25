@@ -130,7 +130,7 @@ def test_verify_only_deletes_its_own(tmp_path):
     made = tmp_path / "made"
     assert verify_base.Verify.made_here(str(made))
     made.mkdir()
-    (made / "probe.cpp").write_text("")
+    (made / "pk_probe.cpp").write_text("")
     assert verify_base.Verify.made_here(str(made))
     (made / "core.cpp").write_text("")
     assert not verify_base.Verify.made_here(str(made))

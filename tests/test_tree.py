@@ -16,9 +16,9 @@ MINIMAL_MOVES = {"cmake/projectkit": ".pk/projectkit", "cmake": ".pk/cmake", "sc
                  "scripts/helpers": ".pk/settings", "profiles": ".pk/profiles", "cmake/toolchains": ".pk/toolchains"}
 
 
-# The default tree in Layout.cmake matches the one in tree.py
+# The default tree in Constants.cmake matches the one in tree.py
 def test_cmake_and_python_defaults_agree():
-    text = (ROOT / "cmake/projectkit/Layout.cmake").read_text(encoding="utf-8")
+    text = (ROOT / "cmake/projectkit/Constants.cmake").read_text(encoding="utf-8")
     block = re.search(r"set\(PK_TREE_DEFAULTS(.*?)\)", text, re.DOTALL).group(1)
     cmake = dict(pair.split("=", 1) for pair in re.findall(r'"([^"]+)"', block))
     python = {part.key: part.default for part in T.PARTS if part.movable}
@@ -75,7 +75,8 @@ def test_deleting_an_optional_line_leaves_it_out():
 # Broken drawings give an error saying what is wrong
 @pytest.mark.parametrize("edit, message", [
     (lambda d: d.replace("<kit>", "<kitt>"), "<kitt> is not a part"),
-    (lambda d: d.replace("<sources>", ""), "<sources> is missing"),
+    (lambda d: d.replace("<profiles>", ""), "<profiles> is missing"),
+    (lambda d: d.replace("<headers> optional", ""), "together with 'sources'"),
     (lambda d: d.replace("<apps>", "<tests>"), "is already on line"),
     (lambda d: d.replace("|-- .clangd ", "|-- src/.clangd "), "stays at '.clangd'"),
     (lambda d: d.replace("|-- profiles/", "|-- build/"), "keeps for itself"),
@@ -103,7 +104,7 @@ def test_conf_spellings():
     ("profiles = build/p", "keeps for itself"),
     ("profiles = cmake/projectkit/p", "inside the kit"),
     ("kit = src/kit", "inside sources"),
-    ("headers = src", "both are 'src'"),
+    ("tools = src", "both are 'src'"),
     ("omit = kit", "cannot be left out"),
     ("clangd = x/.clangd", "stays at '.clangd'"),
     ("profiles = a\nprofiles = b", "set twice"),

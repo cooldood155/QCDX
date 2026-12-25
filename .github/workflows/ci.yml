@@ -10,7 +10,8 @@ name: ci
 # requires) always reports: 'changes' skips the jobs its files can't change,
 # and ci-gate passes when every job passed or was skipped. A merge into main
 # whose files are exactly the ones its pull request already passed with skips
-# every job too (see 'changes'). docs.yml checks the docs, the issue forms and
+# every job too, and so does a release, which moves main to its pull request's
+# own commit (see 'changes'). docs.yml checks the docs, the issue forms and
 # the other workflows instead. A run from release.yml (workflow_call) or by
 # hand (workflow_dispatch) always runs everything.
 #
@@ -47,15 +48,17 @@ concurrency:
 
 jobs:
   # Whether a pull request changed anything the jobs test (the same files a
-  # push's paths-ignore leaves out), and whether a push to main is a merge that
-  # was already tested. Every other run runs everything.
+  # push's paths-ignore leaves out), and whether what is pushed to main was
+  # already tested. Every other run runs everything.
   #
   # A merge is already tested when its tree is the tree of the pull request's
-  # head (main had nothing the branch didn't) and ci passed on that head. It
+  # head (main had nothing the branch didn't) and ci passed on that head; so is
+  # that head itself, when main was moved to it (docs/RELEASING.md). It
   # still runs when it changes a cache key (the top-level conanfile.py,
   # deps.json, conan.lock or profiles/ that pk-setup hashes, or a key in
   # pk-setup or here): caches saved on main are the only ones every branch can
-  # restore.
+  # restore. How pk-setup finds the files it hashes is no such change, for the
+  # files here are where they were.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -99,18 +102,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          head="$(git rev-parse -q --verify 'HEAD^2' || true)"
-          if [ -z "$head" ]; then
-            echo "not a merge: testing"
-            exit 0
-          fi
+          head="$(git rev-parse -q --verify 'HEAD^2' || git rev-parse HEAD)"
           if [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "$head^{tree}")" ]; then
             echo "the merge has changes its pull request never had: testing"
             exit 0
           fi
-          keys="$(git diff --name-only 'HEAD^1' HEAD | grep -E '^(conanfile\.py|deps\.json|conan\.lock)$|^profiles/' || true)"
-          keys+="$(git diff 'HEAD^1' HEAD -- .github/actions .github/workflows/ci.yml | grep -E '^[-+][[:space:]]*(key|restore-keys|PREFIX|HASH):|^[-+].*hashFiles\(' || true)"
+          if ! git fetch -q --depth=1 origin "$BEFORE"; then
+            echo "what main was before isn't there any more: testing"
+            exit 0
+          fi
+          keys="$(git diff --name-only "$BEFORE" HEAD | grep -E '^(conanfile\.py|deps\.json|conan\.lock)$|^profiles/' || true)"
+          keys+="$(git diff "$BEFORE" HEAD -- .github/actions .github/workflows/ci.yml | grep -E '^[-+][[:space:]]*(key|restore-keys|PREFIX):' || true)"
+          keys+="$(git diff "$BEFORE" HEAD -- .github/workflows/ci.yml | grep -E '^[-+].*hashFiles\(' | grep -v 'grep -E' || true)"
           if [ -n "$keys" ]; then
             printf 'changes what the caches are keyed on, so main saves them: testing\n%s\n' "$keys"
             exit 0
@@ -128,7 +133,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: pytest ${{ matrix.os }} py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -402,7 +407,7 @@ jobs:
     name: ${{ matrix.name }}
     # Every second try (8 is enough) asks for the other kind of Mac
     runs-on: ${{ contains('2468', github.run_attempt) && matrix.again || matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

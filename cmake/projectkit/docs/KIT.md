@@ -47,7 +47,7 @@ to a newer kit is `pk kit use VERSION` in each, not a `pk sync` merge.
 | Command | What it does |
 | :-- | :-- |
 | `pk kit list [--check]` | every kit here, its size, how many known projects use it (`--check`: still as installed) |
-| `pk kit install` | this QCDX's own kit, as `stock/<its version>` |
+| `pk kit install` | the kit the project you are in names, else this QCDX's own, as `stock/<its version>` |
 | `pk kit install VERSION` | another release's, downloaded from PyPI and checked against PyPI's sha256 (`PK_KIT_INDEX` names a mirror) |
 | `pk kit install --from=PATH [--as=NAME]` | from a QCDX checkout, a QCDX wheel or sdist, or a `pk kit export` archive |
 | `pk kit remove KIT... [--force] [--yes]` | deletes kits; refuses one a known project uses unless `--force` |
@@ -143,9 +143,16 @@ it). `--force` saves over one; `--description=TEXT` says what it is for.
 
 ## CI and other machines
 
-A stock kit installs anywhere QCDX does. The `pk-setup` action does it for a
-project with `.pk/kit.conf` (`pip install qcdx==VERSION`, then `python -m qcdx
-kit install VERSION`); jobs that only run the kit's scripts use it as
+A stock kit installs anywhere QCDX does. On another machine that is
+
+```bash
+pip install qcdx              # in a virtual environment, or pipx install qcdx
+python -m qcdx kit install    # in the project: the kit .pk/kit.conf names
+```
+
+The CI files `pk new` and `pk ci` write do it for a project with `.pk/kit.conf`
+([`CI.md`](CI.md)). On GitHub the `pk-setup` action has it; jobs of your own that
+only run the kit's scripts use it as
 
 ```yaml
 - if: hashFiles('.pk/kit.conf') != ''
@@ -155,7 +162,7 @@ kit install VERSION`); jobs that only run the kit's scripts use it as
 ```
 
 (the release workflow of a new project does). `pk kit share` notes jobs
-that run the kit's scripts without `pk-setup`.
+that run the kit's scripts and don't install the kit first.
 
 A saved kit only exists where it was saved. For CI, or anyone else, either
 `pk kit export` it and `pk kit import` it there, or run `pk kit pull
@@ -180,7 +187,7 @@ what it added in `.pk/adopted.json`.
 `pk eject` makes a QCDX project a plain CMake project: no pk, no pk scripts,
 no kit to keep in sync. The kit's CMake modules (the `pk_*` functions; none of
 pk's Python) move to `cmake/modules/` (`--into=DIR`) and are the project's own
-from then on; `scripts/`, pk's settings, `.pk/`, `pk-setup`, the workflows that
+from then on; `scripts/`, pk's settings, `.pk/`, `pk-setup`, the CI files that
 run pk's scripts and `AGENTS.md` go. CMakeLists.txt, the presets, the recipe,
 deps.json and the profiles stay, and `README.md` gets the commands that build
 without pk in the place of pk's. Commit first: git is how to undo it.

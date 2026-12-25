@@ -65,6 +65,9 @@ static char g_error[512];
 /* errors ------------------------------------------------------------------ */
 
 /* Keeps the first error; later ones are usually knock-on failures. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 1, 2))) /* its callers' formats get checked */
+#endif
 static void set_error(const char* fmt, ...) {
     va_list ap;
     if (g_error[0] != '\0') {

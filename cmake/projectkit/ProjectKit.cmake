@@ -1,9 +1,12 @@
+include("${CMAKE_CURRENT_LIST_DIR}/Constants.cmake")
+# Older CMakes' functions read what these set here, like Constants.cmake
+include(GNUInstallDirs)
+include(GenerateExportHeader)
 include_guard(GLOBAL)
 
 set(PK_MODULE_DIR "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL
   "Directory holding the ProjectKit modules and templates.")
 
-include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 include("${CMAKE_CURRENT_LIST_DIR}/Layout.cmake")

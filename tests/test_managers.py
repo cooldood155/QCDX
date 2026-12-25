@@ -6,7 +6,7 @@ import tarfile
 
 import pytest
 
-from conftest import ROOT, requires_cmake
+from conftest import ROOT, program, requires_cmake
 
 sys.path.insert(0, str(ROOT / "cmake" / "projectkit" / "scripts"))
 
@@ -101,6 +101,24 @@ def test_conan_only_commands_refuse(pk, tmp_path):
     for args in (("verify", "list"), ("package", "create"), ("build", "-x", "x86_64-mingw-w64")):
         code, out = pk(*args, cwd=project)
         assert code == 2 and "PK301" in out and "pk dep switch conan" in out, f"{args}\n{out}"
+
+
+# A cross build takes Conan's toolchain, wherever the packages are from, and the tools for this machine take none
+@pytest.mark.parametrize("manager", ["system", "fetch", "cpm", "none"])
+def test_cross_builds_without_conan_packages(pk, tmp_path, monkeypatch, manager):
+    monkeypatch.setenv("PK_CONAN", str(program(tmp_path / "tools", "conan", "print('Conan version 2.33.0')\n")))
+    assert pk("new", "rocket", "--no-git", f"--deps={manager}")[0] == 0
+    project = tmp_path / "rocket"
+    code, out = pk("build", "-x", "x86_64-mingw-w64", "-n", cwd=project)
+    assert code == 0, out
+    install = next(line.replace("\\", "/").replace('"', "").replace("'", "")
+                   for line in out.splitlines() if " -pr:h " in line)
+    assert "/profiles/x86_64-mingw-w64 " in install and "--preset x86_64-mingw-w64-debug" in out, out
+    host_tools = next(line for line in out.splitlines() if "--preset host-tools" in line)
+    assert "CMAKE_TOOLCHAIN_FILE" not in host_tools, host_tools
+    (project / "conanfile.py").unlink()
+    code, out = pk("build", "-x", "x86_64-mingw-w64", "-n", cwd=project)
+    assert code == 2 and "this project has no conanfile.py it comes from" in " ".join(out.split()), out
 
 
 # pk config new.deps
