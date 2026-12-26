@@ -33,7 +33,7 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
-## [0.7.0] - 2026-12-25
+## [0.7.0] - 2026-12-26
 
 In short:
 

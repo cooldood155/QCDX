@@ -9,6 +9,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# release.yml runs these for a tag of QCDX, which isn't one of the projects made here
+for name in ("GITHUB_REF_TYPE", "GITHUB_REF_NAME", "CI_COMMIT_TAG", "BUILD_SOURCEBRANCH"):
+    os.environ.pop(name, None)
+
 
 # pk folds its messages at the terminal's width, which some machines' shells and CI export
 @pytest.fixture(autouse=True)
