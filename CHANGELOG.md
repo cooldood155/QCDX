@@ -33,6 +33,8 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-26
+
 ### Added
 
 - **Cross targets of your choice.** `pk cross` shows what a project can be built for
@@ -1211,7 +1213,8 @@ with a global `pk` command that creates projects and works inside them.
   `ci.yml`, then publishes the tested files to PyPI (trusted publishing) and
   GitHub Releases, with `SHA256SUMS` and provenance attestations.
 
-[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/cooldood155/QCDX/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.8.0
 [0.7.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.7.0
 [0.6.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.6.0
 [0.5.0]: https://github.com/cooldood155/QCDX/releases/tag/v0.5.0
