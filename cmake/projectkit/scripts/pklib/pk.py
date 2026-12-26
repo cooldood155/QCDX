@@ -1237,7 +1237,7 @@ class Pk:
         self.platform_label = f"cross {self.cross}" if self.cross else "native"
 
     def require_target(self) -> None:
-        """--cross=NAME is one of this project's targets, and its compiler is here."""
+        """--cross=NAME is one of this project's targets."""
         if self.cross.startswith("cross-"):
             self.cross = self.cross[len("cross-"):]
         if not os.path.isfile(self.layout.path(self.root, "profiles", self.cross)):
@@ -1249,6 +1249,8 @@ class Pk:
                 [fix_run(["pk", "cross", "add", name], f"adds {name}") for name in crosses.suggestions(self.cross)[:2]]
             self.die(f"no cross target '{self.cross}' (no {self.layout.rel('profiles', self.cross)})", "PK203",
                      f"cross targets here: {' '.join(names) or 'none'}", fixes, status=2)
+
+    def require_cross_compiler(self) -> None:
         known = crosses.find(self.cross)
         missing = targets.missing_compiler(f"cross-{self.cross}", known.compiler) if known and not self.dry_run else ""
         if known and missing and not os.environ.get("CONAN_HOST_TOOLCHAIN"):
@@ -1295,6 +1297,7 @@ class Pk:
                          "xrepo ones are built for this machine" if native else "",
                      fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
                      docs=["kit:PK_DEP.md#mixing-managers"], status=2)
+        self.require_cross_compiler()
         self.deps_toolchain = "conan"
 
     def check_presets_toolchain(self) -> None:

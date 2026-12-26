@@ -86,7 +86,8 @@ def commit_of(pk, given: str, here: str) -> Tuple[str, str]:
         pk.die("this project has no version to compare with: no tag vX.Y.Z", "PK707", fixes=[
             *([fix_run(["git", "fetch", "--tags"], "gets the tags of the remote")] if lines(["git", "remote"]) else []),
             fix_hint(f"{pk.self_name} abi COMMIT    (or a branch)")])
-    commit = capture(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"])[1].strip()
+    # ^0 and not ^{commit}: MSYS2's git takes the braces of what a Windows Python gives it for a list of names
+    commit = capture(["git", "rev-parse", "--verify", "--quiet", f"{ref}^0"])[1].strip()
     if not commit:
         right = problems.closest(ref, lines(["git", "for-each-ref", "--format=%(refname:short)", "refs/tags",
                                              "refs/heads"]))
