@@ -25,7 +25,7 @@ include_guard(GLOBAL)
 #
 # Every configuration generates <build>/pk-deps-usage.json: which target uses
 # which package, directly and through other targets. 'pk dep ls|why|tree' read
-# from the pk-deps-usage.json file.
+# from the pk-deps-usage.json file, and 'pk sbom' what is behind what ships.
 #
 # Schema and rules documented at: cmake/projectkit/docs/PK_DEP.md.
 
@@ -342,6 +342,8 @@ endfunction()
 # headers out of the project's warnings, EXCLUDE_FROM_ALL builds only what
 # the project links. They come first: CMake 3.25.1 (Debian 12) takes a SYSTEM
 # after the source for one more value of what is before it.
+# FETCHCONTENT_SOURCE_DIR_<PKG> is a folder of yours instead (pk gives it for a
+# package of the same workspace).
 function(_pk_deps_fetch name pkg)
   pk_get_state(DEPS_${name}_FETCH_GIT git)
   pk_get_state(DEPS_${name}_FETCH_TAG tag)
@@ -358,8 +360,10 @@ function(_pk_deps_fetch name pkg)
   else()
     list(APPEND source URL "${url}" URL_HASH "SHA256=${sha256}" DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   endif()
+  _pk_deps_export("${pkg}")
   _pk_fetch_cache(cache_root)
-  if(cache_root STREQUAL "")
+  string(TOUPPER "${content}" content_upper)
+  if(cache_root STREQUAL "" OR NOT "${FETCHCONTENT_SOURCE_DIR_${content_upper}}" STREQUAL "")
     FetchContent_Declare(${content} ${source})
     FetchContent_MakeAvailable(${content})
   else()
@@ -372,7 +376,6 @@ function(_pk_deps_fetch name pkg)
     set(cache "${cache_root}/${key}")
     file(MAKE_DIRECTORY "${cache_root}")
     file(LOCK "${cache_root}/${key}.lock" GUARD FUNCTION TIMEOUT 900)
-    string(TOUPPER "${content}" content_upper)
     if(EXISTS "${cache}/.pk-fetched")
       set(FETCHCONTENT_SOURCE_DIR_${content_upper} "${cache}")
       FetchContent_Declare(${content} ${source})
@@ -388,11 +391,24 @@ function(_pk_deps_fetch name pkg)
     set_property(DIRECTORY "${${content}_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
   endif()
 
+  pk_set_state(DEPS_${name}_FOLDER "${${content}_SOURCE_DIR}")
   if(NOT module_path STREQUAL "")
     list(APPEND CMAKE_MODULE_PATH "${${content}_SOURCE_DIR}/${module_path}")
     set(CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH}" PARENT_SCOPE)
   endif()
 endfunction()
+
+# CMake exports a library only when what it links is exported too, or comes from
+# find_package(). A package built along with the project has an export of its own
+# with <PKG>_INSTALL, a common name for that option. None of it gets installed.
+macro(_pk_deps_export pkg)
+  pk_project_prefix(_pk_prefix)
+  pk_identifier(_pk_word "${pkg}")
+  string(TOUPPER "${_pk_word}" _pk_word)
+  if(${_pk_prefix}_INSTALL AND NOT DEFINED ${_pk_word}_INSTALL)
+    set(${_pk_word}_INSTALL ON)
+  endif()
+endmacro()
 
 # Clones a pinned git ref once into the fetch cache (a lock keeps two
 # configures from filling it at once); OUT_VAR is the folder.
@@ -464,12 +480,17 @@ endfunction()
 
 # The cpm manager: CPMAddPackage() with the package's "cpm" entry, named after
 # its CMake package, so the find_package() after it finds what CPM added.
+# CPM_<PKG>_SOURCE is a folder of yours instead.
 function(_pk_deps_cpm name pkg)
   _pk_cpm_include()
   foreach(field IN ITEMS SOURCE GIT TAG URL SHA256 VERSION SOURCE_SUBDIR MODULE_PATH OPTIONS)
     pk_get_state(DEPS_${name}_CPM_${field} ${field})
   endforeach()
-  if(NOT SOURCE STREQUAL "")
+  if(NOT "${CPM_${pkg}_SOURCE}" STREQUAL "")  # what CPM makes of it, without its warning
+    set(args NAME "${pkg}" SOURCE_DIR "${CPM_${pkg}_SOURCE}" EXCLUDE_FROM_ALL YES SYSTEM YES)
+    set(CPM_${pkg}_SOURCE "")
+    set(VERSION "")
+  elseif(NOT SOURCE STREQUAL "")
     set(args URI "${SOURCE}" NAME "${pkg}")
   else()
     set(args NAME "${pkg}" EXCLUDE_FROM_ALL YES SYSTEM YES)
@@ -488,7 +509,9 @@ function(_pk_deps_cpm name pkg)
   if(OPTIONS)
     list(APPEND args OPTIONS ${OPTIONS})
   endif()
+  _pk_deps_export("${pkg}")
   CPMAddPackage(${args})
+  pk_set_state(DEPS_${name}_FOLDER "${${pkg}_SOURCE_DIR}")
   if(NOT MODULE_PATH STREQUAL "")
     list(APPEND CMAKE_MODULE_PATH "${${pkg}_SOURCE_DIR}/${MODULE_PATH}")
     set(CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH}" PARENT_SCOPE)
@@ -602,6 +625,23 @@ function(_pk_deps_prefix name manager OUT_VAR)
   set(${OUT_VAR} "${dirs}" PARENT_SCOPE)
 endfunction()
 
+# Which version find_package() found, and where: for 'pk sbom'
+function(_pk_deps_found name pkg pkg_upper)
+  foreach(word IN ITEMS "${pkg}" "${pkg_upper}")
+    if(NOT "${${word}_VERSION}" STREQUAL "")
+      pk_set_state(DEPS_${name}_FOUND_VERSION "${${word}_VERSION}")
+      break()
+    endif()
+  endforeach()
+  pk_get_state(DEPS_${name}_FOLDER folder)
+  foreach(word IN ITEMS "${pkg}_DIR" "${pkg}_INCLUDE_DIR" "${pkg_upper}_INCLUDE_DIR" "${pkg}_INCLUDE_DIRS")
+    if(folder STREQUAL "" AND ${word})
+      list(GET ${word} 0 folder)
+      pk_set_state(DEPS_${name}_FOLDER "${folder}")
+    endif()
+  endforeach()
+endfunction()
+
 # find_package() for manifest packages within the calling dir. Imported targets
 # are directory scoped.
 function(pk_deps_find)
@@ -662,6 +702,7 @@ function(pk_deps_find)
     set(CMAKE_PREFIX_PATH "${CMAKE_PREFIX_PATH}" PARENT_SCOPE)
     string(TOUPPER "${pkg}" pkg_upper)
     string(TOLOWER "${pkg}" pkg_lower)
+    _pk_deps_found("${name}" "${pkg}" "${pkg_upper}")
     string(REGEX REPLACE "([][+*?^$().|\\-])" "\\\\\\1" pkg_re "${pkg}")
     string(REGEX REPLACE "([][+*?^$().|\\-])" "\\\\\\1" pkg_upper_re "${pkg_upper}")
     string(REGEX REPLACE "([][+*?^$().|\\-])" "\\\\\\1" pkg_lower_re "${pkg_lower}")
@@ -726,6 +767,7 @@ function(pk_deps_link)
           set(keyword INTERFACE)
         endif()
         target_link_libraries(${t} ${keyword} ${dep_targets})
+        _pk_scan_linked(${t} ${dep_targets})
 
         pk_get_state(DEPS_${name}_TRANSITIVE_HEADERS th)
         if(ARG_ROLE STREQUAL "LIBRARY" AND keyword MATCHES "PUBLIC|INTERFACE" AND NOT th)
@@ -865,6 +907,117 @@ function(pk_deps_export_find_calls OUT_VAR)
 endfunction()
 
 # -----------------------------------------------------------------------------
+# What ships, for the licenses 'pk sbom' lists: the packages behind the
+# project's libraries and apps, the sources in the build that aren't the
+# project's own (fetched, a submodule, a copy), and the folders its own code
+# compiles from and includes
+# -----------------------------------------------------------------------------
+
+# The project's targets but its tests and the tools the build runs, also those
+# that plain add_library() and add_executable() made
+function(_pk_deps_shipped_targets OUT_VAR)
+  pk_get_targets(LIBRARY shipped)
+  pk_get_targets(APPLICATION applications)
+  pk_get_targets(TEST tests)
+  pk_get_targets(TOOL tools)
+  pk_tree_dir(tests_dir tests)
+  list(APPEND shipped ${applications})
+
+  set(queue "${PROJECT_SOURCE_DIR}")
+  while(queue)
+    list(POP_FRONT queue folder)
+    get_property(targets DIRECTORY "${folder}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(target IN LISTS targets)
+      get_target_property(type ${target} TYPE)
+      if(NOT type STREQUAL "UTILITY" AND NOT target IN_LIST tests AND NOT target IN_LIST tools)
+        list(APPEND shipped ${target})
+      endif()
+    endforeach()
+    get_property(folders DIRECTORY "${folder}" PROPERTY SUBDIRECTORIES)
+    foreach(folder IN LISTS folders)
+      get_directory_property(root DIRECTORY "${folder}" DEFINITION PROJECT_SOURCE_DIR)
+      if(root STREQUAL PROJECT_SOURCE_DIR AND NOT folder STREQUAL tests_dir)
+        list(APPEND queue "${folder}")
+      endif()
+    endforeach()
+  endwhile()
+  set(${OUT_VAR} "${shipped}" PARENT_SCOPE)
+endfunction()
+
+function(_pk_deps_shipped PACKAGES_VAR SOURCES_VAR FOLDERS_VAR)
+  _pk_deps_shipped_targets(queue)
+  set(visited "")
+  set(packages "")
+  set(sources "")
+  set(folders "")
+
+  while(queue)
+    list(POP_FRONT queue target)
+    if(target IN_LIST visited)
+      continue()
+    endif()
+    list(APPEND visited ${target})
+
+    get_target_property(folder ${target} SOURCE_DIR)
+    get_directory_property(root DIRECTORY "${folder}" DEFINITION PROJECT_SOURCE_DIR)
+    if(NOT root STREQUAL PROJECT_SOURCE_DIR)
+      get_directory_property(project DIRECTORY "${folder}" DEFINITION PROJECT_NAME)
+      get_directory_property(version DIRECTORY "${folder}" DEFINITION PROJECT_VERSION)
+      list(APPEND sources "${project}|${version}|${root}")
+    else()
+      foreach(property IN ITEMS INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES)
+        get_target_property(found ${target} ${property})
+        if(found)
+          list(APPEND folders ${found})
+        endif()
+      endforeach()
+      get_target_property(files ${target} SOURCES)
+      if(files)
+        list(FILTER files EXCLUDE REGEX "^\\$<")
+        foreach(file IN LISTS files)
+          cmake_path(GET file PARENT_PATH file)
+          cmake_path(ABSOLUTE_PATH file BASE_DIRECTORY "${folder}")
+          list(APPEND folders "${file}")
+        endforeach()
+      endif()
+    endif()
+
+    _pk_deps_link_items(private_items ${target} LINK_LIBRARIES)
+    _pk_deps_link_items(interface_items ${target} INTERFACE_LINK_LIBRARIES)
+    foreach(item IN LISTS private_items interface_items)
+      pk_get_state(DEPS_TARGET_OWNER_${item} owner)
+      if(owner)
+        list(APPEND packages ${owner})
+      endif()
+      _pk_deps_project_target(target "${item}")
+      if(target)
+        list(APPEND queue ${target})
+      endif()
+    endforeach()
+  endwhile()
+
+  list(TRANSFORM folders REPLACE "^\\$<BUILD_INTERFACE:([^>]*)>?$" "\\1")
+  list(FILTER folders EXCLUDE REGEX "\\$<")
+  foreach(list IN ITEMS packages sources folders)
+    list(REMOVE_DUPLICATES ${list})
+    list(SORT ${list})
+  endforeach()
+  set(${PACKAGES_VAR} "${packages}" PARENT_SCOPE)
+  set(${SOURCES_VAR} "${sources}" PARENT_SCOPE)
+  set(${FOLDERS_VAR} "${folders}" PARENT_SCOPE)
+endfunction()
+
+function(_pk_json_strings OUT_VAR)
+  set(items "")
+  foreach(item IN LISTS ARGN)
+    _pk_json_quote(item "${item}")
+    string(APPEND items ",${item}")
+  endforeach()
+  string(REGEX REPLACE "^," "" items "${items}")
+  set(${OUT_VAR} "[${items}]" PARENT_SCOPE)
+endfunction()
+
+# -----------------------------------------------------------------------------
 # pk-deps-usage.json, written once during the project's first configuration
 # -----------------------------------------------------------------------------
 
@@ -891,6 +1044,14 @@ function(_pk_deps_write_report project)
       string(TOLOWER "${field}" key)
       _pk_json_quote(q "${value}")
       string(JSON pkg_json SET "${pkg_json}" ${key} "${q}")
+    endforeach()
+    foreach(field IN ITEMS FOUND_VERSION FOLDER)
+      pk_get_state(DEPS_${name}_${field} value)
+      if(NOT value STREQUAL "")
+        string(TOLOWER "${field}" key)
+        _pk_json_quote(q "${value}")
+        string(JSON pkg_json SET "${pkg_json}" ${key} "${q}")
+      endif()
     endforeach()
 
     string(JSON json SET "${json}" packages "${name}" "${pkg_json}")
@@ -996,6 +1157,12 @@ function(_pk_deps_write_report project)
 
       string(JSON json SET "${json}" targets "${root}" "${t_json}")
     endforeach()
+  endforeach()
+
+  _pk_deps_shipped(packages sources folders)
+  foreach(list IN ITEMS packages sources folders)
+    _pk_json_strings(items ${${list}})
+    string(JSON json SET "${json}" shipped_${list} "${items}")
   endforeach()
 
   file(WRITE "${CMAKE_BINARY_DIR}/pk-deps-usage.json.tmp" "${json}\n")

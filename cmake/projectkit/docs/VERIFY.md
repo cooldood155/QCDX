@@ -123,7 +123,7 @@ PK_TYPE_STAGES host_tools_for_cross, cross_build, library_matrix
 | `cpack` | Builds the binary and source packages. |
 | `host_tools` | Configures the `host-tools` preset with the current build type and its matching toolchain, which also proves `<PREFIX>_LIBRARY_TYPE=NONE` is guarded. |
 | `host_tools_for_cross` | Same, but with the native profile, since host tools run on the build machine. |
-| `cross_build` | `conan install`, configure and build with the cross preset. No tests. |
+| `cross_build` | `conan install`, configure and build with the cross preset. The tests run when something here can run them (QEMU, Wine, Node.js). |
 | `reset` | Removes generated output unless `--keep` was given. |
 
 A stage that later stages depend on stops the rest of its list when it
@@ -255,14 +255,10 @@ satisfied. In `possible` mode only `os` and `arch` are checked, because those
 are properties of the machine, while an environment or a toolchain is something
 you could install or a terminal you could open.
 
-A cross target additionally requires `profiles/<triple>` to exist, and its
-preset names come from the same triple, so adding a cross target means three
-things: a record here, a Conan profile at `profiles/<triple>`, and configure
-presets named `<triple>-debug`, `<triple>-release` and so on.
-
-```python
-("cross-riscv64-linux-gnu", "cross", "any", "any", "-", "riscv64-linux-gnu-gcc", "Cross to Linux riscv64"),
-```
+A cross target is there when the project has its profile, `profiles/NAME`; its
+presets have the same name. `pk cross add NAME` writes both
+([`PK.md`](PK.md#cross-targets)). One of the project's own needs no record: it is
+`cross-NAME`, and its system, processor and compiler are read from the profile.
 
 ## 8. Typical sessions
 

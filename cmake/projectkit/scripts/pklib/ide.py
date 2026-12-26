@@ -108,11 +108,16 @@ class Project:
     """What the files are made from: the script path, the apps, and whether
     the project's own toolchain (PK_TOOLCHAIN in pk.conf) is MSVC-style."""
 
-    def __init__(self, root: str, script: str, apps: List[str], msvc: bool):
+    def __init__(self, root: str, script: str, apps: List[str], msvc: bool, folders: Optional[Dict[str, str]] = None):
         self.root = root
         self.script = script.replace("\\", "/")
         self.apps = apps
         self.msvc = msvc
+        # where a Debug build is, "" and where that is something else on linux, osx or windows
+        self.folders = folders or {"": "build/native-debug"}
+
+    def folder(self, system: str = "") -> str:
+        return "${workspaceFolder}/" + (self.folders.get(system) or self.folders[""]) + "/bin/"
 
     def path(self, *parts: str) -> str:
         return os.path.join(self.root, *parts)
@@ -144,15 +149,17 @@ def vscode_tasks(project: Project) -> List[dict]:
 def vscode_launch(project: Project) -> List[dict]:
     configs = []
     for app in project.apps:
-        program = "${workspaceFolder}/build/native-debug/bin/" + app
+        program = project.folder() + app
         entry: Dict[str, object] = OrderedDict((("name", OWNED + app), ("request", "launch")))
         if project.msvc:
-            entry.update((("type", "cppvsdbg"), ("program", program + ".exe"),
+            entry.update((("type", "cppvsdbg"), ("program", project.folder("windows") + app + ".exe"),
                           ("console", "integratedTerminal")))
         else:
-            entry.update((("type", "cppdbg"), ("program", program), ("MIMode", "gdb"),
-                          ("osx", OrderedDict((("MIMode", "lldb"),))),
-                          ("windows", OrderedDict((("program", program + ".exe"),
+            osx: Dict[str, object] = OrderedDict((("MIMode", "lldb"),))
+            if "osx" in project.folders:
+                osx = OrderedDict((("program", project.folder("osx") + app), ("MIMode", "lldb")))
+            entry.update((("type", "cppdbg"), ("program", program), ("MIMode", "gdb"), ("osx", osx),
+                          ("windows", OrderedDict((("program", project.folder("windows") + app + ".exe"),
                                                    ("miDebuggerPath", "gdb.exe")))),
                           ("externalConsole", False)))
         entry.update((("args", []), ("cwd", "${workspaceFolder}"), ("preLaunchTask", OWNED + "build")))
@@ -311,7 +318,7 @@ HOW = {
     "vscode": "open the folder; the 'pk: build' task builds (Ctrl+Shift+B), F5 debugs an app",
     "vs": "File > Open > Folder: Visual Studio reads CMakePresets.json; 'pk: <app>' debugs an app",
     "clion": "open the folder: CLion reads CMakePresets.json (pk build once first, for the dependencies)",
-    "xcode": "pk build -G xcode, then open build/native-debug/{project}.xcodeproj",
+    "xcode": "pk build -G xcode, then open {tree}/{project}.xcodeproj",
 }
 
 
@@ -338,7 +345,7 @@ def main(args: List[str], project: Project, self_name: str = "pk", name: str = "
         have = present(project.root)
         for ide in IDES:
             mark = "files" if ide in have else ("-    " if ide in ("vscode", "vs") else "ready")
-            sys.stdout.write(f"  {ide:<7} {mark}  {HOW[ide].format(project=name)}\n")
+            sys.stdout.write(f"  {ide:<7} {mark}  {HOW[ide].format(project=name, tree=project.folders[''])}\n")
         if not have:
             sys.stdout.write(f"\n{self_name} ide add vscode    (or vs) writes the files\n")
         return 0
@@ -379,7 +386,7 @@ def main(args: List[str], project: Project, self_name: str = "pk", name: str = "
                 sys.stdout.write(f"  .gitignore: {ide}'s files go into git now\n")
             if not written and ide in ("vscode", "vs"):
                 sys.stdout.write(f"{ide}: up to date\n")
-            sys.stdout.write(f"{ide}: {HOW[ide].format(project=name)}\n")
+            sys.stdout.write(f"{ide}: {HOW[ide].format(project=name, tree=project.folders[''])}\n")
     except (IdeError, OSError) as error:
         return refuse("PK215" if isinstance(error, OSError) else "PK202", f"ide: {error}",
                       f"{self_name} ide help    (what pk writes, and what it leaves alone)", status=1)

@@ -34,16 +34,17 @@ import tempfile
 import time
 import zlib
 from functools import lru_cache
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
-from . import (crash, generators, managers, msvc, plainsync, problems, readers, shells, standards, systems,
-               targets, toolchains, tools)
+from . import (crash, crosses, emulators, generators, kits, managers, msvc, plainsync, presets, problems, readers,
+               sbom, shells, standards, systems, targets, toolchains, tools, workspace)
 from . import names as project_names
 from . import tree as pktree
 from .common import (BUILD_TYPES, GIT, KIT_DIR, SCRIPTS_DIR, C, Lock, below, capture, child_env, conan_default_profile,
-                     confirm, current_folder, disk_time, entry, err, exit_code, finish_unread, flush, has_file, have,
-                     host_arch, host_platform, lines, load_conf, mend_encoding, mend_times, native_path, out, output,
-                     prefetch_versions, remove, repo_root, run, script_env, setup_output, shown, spare_home, walk_files)
+                     confirm, current_folder, disk_time, entry, err, exit_code, finish_unread, flush, graph_tests,
+                     has_file, have, host_arch, host_platform, lines, load_conf, mend_encoding, mend_times, native_path,
+                     out, output, prefetch_versions, remove, repo_root, run, script_env, setup_output, shown,
+                     spare_home, walk_files)
 from .problems import Problem, fix_hint, fix_run
 from .steps import Result, Runner
 from .verify_base import Verify
@@ -63,11 +64,14 @@ COMMANDS = (
     ("install and ship", "verify", "", "check", "full verification matrix (scripts/verify.py)"),
     ("install and ship", "package", "", "", "Conan packaging: create, upload, ... (scripts/package.py)"),
     ("install and ship", "release", "", "", "release archives how the CI makes them (scripts/release.py)"),
+    ("install and ship", "abi", "", "", "do programs built with an older version run with this one's libraries"),
+    ("install and ship", "sbom", "", "licenses", "the libraries of others in it: their licenses, and an SBOM"),
     ("code quality", "analyze", "", "", "build with clang-tidy and cppcheck (own tree)"),
     ("code quality", "sanitize", "", "", "build and test with sanitizers (own tree)"),
     ("code quality", "memcheck", "", "", "run the tests under Valgrind (own tree)"),
     ("code quality", "coverage", "cov", "", "run the tests and show which lines they ran (own tree)"),
     ("code quality", "fuzz", "", "", "look for inputs that break the fuzz tests (own tree)"),
+    ("code quality", "bench", "", "benchmark", "run the benchmarks, and compare with a saved run (own tree)"),
     ("code quality", "format", "fmt", "", "clang-format every C and C++ file (or --check)"),
     ("cleanup", "clean", "", "", "delete one build tree (--deps: its Conan output too)"),
     ("cleanup", "full-clean", "", "purge distclean", "delete everything generated, stage/ included"),
@@ -82,6 +86,8 @@ COMMANDS = (
     ("project and shell", "rename", "", "bootstrap", "rename a project made from the template"),
     ("project and shell", "std", "", "standard", "show or set the project's C and C++ standards"),
     ("project and shell", "generator", "gen", "", "show or set the project's default CMake generator"),
+    ("project and shell", "cross", "", "", "the systems it can be built for from here; add or remove one"),
+    ("project and shell", "presets", "", "", "the presets in CMakePresets.json, and what they are called"),
     ("project and shell", "bump", "", "", "show or raise the project's version"),
     ("project and shell", "ide", "", "editor", "write the files VS Code or Visual Studio need (CLion, Xcode: how)"),
     ("project and shell", "ci", "", "", "the files GitHub, GitLab and Azure run, and what their jobs do"),
@@ -89,7 +95,7 @@ COMMANDS = (
     ("project and shell", "shell-init", "", "", "a 'pk' function + completion for your shell"),
 )
 NAMES = [row[1] for row in COMMANDS]
-INSTALLED = ("new", "kit", "config", "adopt", "eject", "cmake-dir")  # src/qcdx/cli.py answers these itself
+INSTALLED = ("new", "workspace", "kit", "config", "adopt", "eject", "cmake-dir")  # src/qcdx/cli.py answers these
 # Other tools' words for what pk calls something else
 MEANT = {
     **dict.fromkeys(("remove", "rm", "delete", "del"), ("clean    (a build tree)", "dep rm NAME    (a package)")),
@@ -101,16 +107,16 @@ MEANT = {
 }
 # What is after '--' goes to the tool these run
 FORWARDS = ("configure", "build", "rebuild", "run", "test", "deps", "install", "analyze", "sanitize", "memcheck",
-            "coverage", "fuzz", "debug", "watch")
+            "coverage", "fuzz", "bench", "debug", "watch")
 # What these change, they finish, also when nobody reads their output any more
 CHANGES = ("add", "dep", "clean", "full-clean", "fix", "sync", "tree", "rename", "std", "generator", "ide", "ci",
-           "bump")
+           "bump", "cross", "presets")
 
 CONFIG_FLAGS = ["tests", "apps", "lib", "werror", "lto", "sanitize", "coverage", "analyze", "generator", "option",
                 "define", "reset"]
-TREE_FLAGS = ["type", "cross", "variant", "toolchain", "update", "dry", "verbose"]
+TREE_FLAGS = ["type", "cross", "variant", "toolchain", "update", "workspace", "dry", "verbose"]
 COMMAND_FLAGS = {
-    "deps": ["type", "cross", "update", "dry", "verbose"],
+    "deps": ["type", "cross", "update", "workspace", "dry", "verbose"],
     "configure": TREE_FLAGS + CONFIG_FLAGS,
     "build": TREE_FLAGS + CONFIG_FLAGS + ["jobs", "target"],
     "rebuild": TREE_FLAGS + CONFIG_FLAGS + ["jobs", "target"],
@@ -122,9 +128,12 @@ COMMAND_FLAGS = {
     "sanitize": TREE_FLAGS + CONFIG_FLAGS + ["jobs", "filter", "label"],
     "coverage": TREE_FLAGS + CONFIG_FLAGS + ["jobs", "filter", "label", "min"],
     "fuzz": TREE_FLAGS + CONFIG_FLAGS + ["jobs", "time"],
+    "bench": TREE_FLAGS + CONFIG_FLAGS + ["jobs", "save", "compare", "limit"],
     "bump": ["dry"],
     "install": TREE_FLAGS + CONFIG_FLAGS + ["jobs", "prefix"],
     "stage": TREE_FLAGS + CONFIG_FLAGS + ["jobs", "consumer"],
+    "abi": ["report", "toolchain", "generator", "option", "define", "reset", "update", "jobs", "dry", "verbose"],
+    "sbom": TREE_FLAGS + ["output", "licenses", "shipped"],
     "clean": ["type", "cross", "variant", "all", "deps", "yes", "dry", "verbose"],
     "full-clean": ["keepdeps", "cache", "yes", "dry", "verbose"],
     "format": ["check", "dry", "verbose"],
@@ -135,7 +144,7 @@ COMMAND_FLAGS = {
 FLAG_SPELLING = {
     "type": "-t, --type=TYPE", "cross": "-x, --cross=NAME", "variant": "--variant=NAME",
     "generator": "-G, --generator=NAME", "toolchain": "--toolchain=NAME",
-    "update": "--update", "dry": "-n, --dry-run", "verbose": "-v, --verbose",
+    "update": "--update", "workspace": "--no-workspace", "dry": "-n, --dry-run", "verbose": "-v, --verbose",
     "tests": "--tests, --no-tests", "apps": "--apps, --no-apps", "lib": "--lib=KIND",
     "werror": "--werror, --no-werror", "lto": "--lto, --no-lto",
     "sanitize": "--sanitize=LIST, --no-sanitize", "coverage": "--coverage, --no-coverage",
@@ -146,10 +155,12 @@ FLAG_SPELLING = {
     "consumer": "--no-consumer",
     "cache": "--cache", "yes": "-y, --yes", "from": "--from=URL|PATH", "branch": "--branch=NAME",
     "base": "--base=COMMIT", "nocommit": "--no-commit", "with": "--with=PROGRAM", "min": "--min=PERCENT",
-    "time": "--time=SECONDS",
+    "time": "--time=SECONDS", "save": "--save=FILE", "compare": "--compare=FILE", "limit": "--limit=PERCENT",
+    "report": "--report=FILE", "output": "--output=FILE", "licenses": "--licenses=FILE", "shipped": "--shipped=DIR",
 }
 SWITCHES = {
-    "--update": ("update", "update", True), "-n": ("dry", "dry_run", True),
+    "--update": ("update", "update", True), "--no-workspace": ("workspace", "no_workspace", True),
+    "-n": ("dry", "dry_run", True),
     "--dry-run": ("dry", "dry_run", True), "-v": ("verbose", "verbose", True),
     "--verbose": ("verbose", "verbose", True), "--reset": ("reset", "reset", True),
     "--all": ("all", "clean_all", True), "--deps": ("deps", "clean_deps", True),
@@ -174,6 +185,8 @@ VALUE_FLAGS = {
     "-j": "jobs", "--jobs": "jobs", "--target": "target", "-R": "filter", "--filter": "filter",
     "-L": "label", "--label": "label", "--prefix": "prefix", "--from": "from", "--branch": "branch",
     "--base": "base", "--with": "with", "--min": "min", "--time": "time",
+    "--save": "save", "--compare": "compare", "--limit": "limit", "--report": "report", "--output": "output",
+    "--licenses": "licenses", "--shipped": "shipped",
 }
 STATUS_OPTIONS = ("BUILD_TESTS", "BUILD_APPS", "LIBRARY_TYPE", "WERROR", "SANITIZE", "SA_ALL", "LTO",
                   "COVERAGE", "VALGRIND")
@@ -187,6 +200,7 @@ KIT_CONAN = (2, 4, 0)
 SYNC_STATE = "scripts/helpers/pk/upstream.conf"  # in the classic tree; Pk.sync_state follows the tree
 UPSTREAM_REF = "refs/projectkit/upstream"
 PRESETS_SCRIPT = os.path.join(SCRIPTS_DIR, "helpers", "pk", "presets.cmake")
+LAST_TOOLCHAIN = os.path.join("build", "pk-toolchain")  # with a preset for each compiler: the one asked for last
 DEPS_SCRIPT = os.path.join(SCRIPTS_DIR, "helpers", "pk", "deps.py")
 
 
@@ -381,6 +395,7 @@ class Pk:
         self.default_type = conf.get("PK_DEFAULT_TYPE", "Debug")
         self.default_jobs = conf.get("PK_DEFAULT_JOBS")
         self.stage_dir = conf.get("PK_STAGE_DIR", "stage")
+        self.emulator_conf = conf.get("PK_EMULATOR")
         self.native_profile = conf.get("PK_NATIVE_PROFILE", "native")
         self.project_toolchain = conf.get("PK_TOOLCHAIN", "")
         self.default_toolchain = self.project_toolchain or toolchains.user_default()
@@ -393,6 +408,7 @@ class Pk:
         self.sync_paths = conf.get("PK_SYNC_PATHS", " ".join(plainsync.DEFAULT_PATHS)).split()
         self.sync_pairs = self.map_sync_paths(self.sync_paths)
         self.sync_state = self.layout.rel("helpers", "pk/upstream.conf")
+        self.naming = presets.names(root, self.project, crosses.find)
 
         self.cmd = ""
         self.argv: List[str] = []
@@ -401,10 +417,14 @@ class Pk:
         self.variant = ""
         self.generator = ""
         self.compiler_name = ""
+        self.compiler_asked = False  # by a --toolchain on the command line
         self.compilers: Optional[toolchains.Toolchain] = None
+        self._emulator: Optional[emulators.Emulator] = None
         self.dry_run = False
         self.verbose = False
         self.update = False
+        self.no_workspace = conf.get("PK_WORKSPACE").lower() in ("0", "off", "no", "false")
+        self.local: Optional[workspace.Local] = None
         self.reset = False
         self.jobs = self.default_jobs
         self.filter = ""
@@ -428,6 +448,14 @@ class Pk:
         self.under: List[str] = []  # the program 'pk run --with=' puts in front of the app
         self.least = 0.0
         self.seconds = 60
+        self.save_to = ""
+        self.compare_with = ""
+        self.report_to = ""
+        self.as_typed: Dict[str, str] = {}
+        self.limit: Optional[float] = None
+        self.sbom_file = ""
+        self.licenses_file = ""
+        self.shipped_dir = ""
         self.positional: List[str] = []
         self.extra: List[str] = []
 
@@ -441,6 +469,7 @@ class Pk:
         self.tree_generator = ""
         self.multi_config = False
         self.deps_changed = False
+        self.configured = False  # by this command
         self.mended = False
         self.report_lines: List[str] = []
         self.locks: Dict[str, Lock] = {}
@@ -589,6 +618,8 @@ class Pk:
         env = dict(child_env(), PK_CONAN=os.environ.get("PK_CONAN") or "conan",
                    PK_NATIVE_PROFILE=self.native_profile, PK_REPORT_IN=self.root)
         env.pop("PK_CMAKE_VERSION", None)  # conan.lock pins ConanCenter's cmake, never a platform one
+        if self.no_workspace:
+            env["PK_WORKSPACE"] = "off"
         return run([python, DEPS_SCRIPT, *args], env=env)
 
     def flag_meaning(self, flag: str) -> str:
@@ -603,6 +634,7 @@ class Pk:
             "generator": "the build system CMake writes for: Ninja, Unix Makefiles, Ninja Multi-Config, ... "
                          "(remembered per tree; 'pk generator' sets the project's default)",
             "update": "re-run Conan even when the dependencies look current",
+            "workspace": "take released packages, not the ones this workspace's projects make",
             "dry": "print every command without running anything",
             "verbose": "every command and all of its output, live, the tools at their most detailed",
             "tests": "build the test suite; off by default, 'test' turns it on",
@@ -615,6 +647,13 @@ class Pk:
             "with": "start PROGRAM with the app: gdb, 'valgrind --leak-check=full'",
             "min": "fail when the tests run less of the lines",
             "time": "how long to look in each fuzz test: 30, 5m, 2h (default: 60 seconds)",
+            "save": "write the results into FILE (JSON), to compare with later",
+            "compare": "show what changed since the run in FILE, which --save wrote",
+            "limit": "with --compare: fail when one got slower by more than that",
+            "report": "write all that changed into FILE",
+            "output": "write the SBOM there, and the licenses only if --licenses says where",
+            "licenses": "write the licenses there",
+            "shipped": "an installed tree: list the toolchain's libraries that are in it too",
             "analyze": "run clang-tidy and cppcheck while compiling",
             "option": f"set project option {self.prefix}_NAME, e.g. -O VALGRIND=ON",
             "define": "pass any CMake cache variable through unchanged",
@@ -651,6 +690,7 @@ class Pk:
             "run": "run [APP] [TYPE] [flag...] [-- app args]",
             "clean": "clean [TYPE] [flag...]",
             "stage": "stage [TYPE] [flag...]",
+            "sbom": "sbom [TYPE] [--output=FILE] [--licenses=FILE] [flag...]",
             "full-clean": "full-clean [--keep-deps] [--cache] [-y] [-n]",
             "sync": "sync [--from URL|PATH] [--branch NAME] [--base COMMIT] [--no-commit] [-n]",
             "format": "format [--check] [path...]",
@@ -666,6 +706,9 @@ class Pk:
             "debug": "debug [APP] [TYPE] [flag...] [-- app args]",
             "watch": "watch [COMMAND [args...]]",
             "bump": "bump [major|minor|patch|X.Y.Z] [-n]",
+            "fuzz": "fuzz [NAME...] [flag...]",
+            "bench": "bench [NAME...] [TYPE] [flag...] [-- the benchmarks' args]",
+            "abi": "abi [TAG|COMMIT] [flag...]",
         }.get(command, command)
 
     def examples(self, command: str) -> List[str]:
@@ -683,6 +726,8 @@ class Pk:
             "sync": [f"{s} sync -n", f"{s} sync", f"{s} sync --from /path/to/QCDX"],
             "full-clean": [f"{s} full-clean -n", f"{s} full-clean", f"{s} full-clean --keep-deps",
                            f"{s} full-clean --cache --yes"],
+            "sbom": [f"{s} sbom", f"{s} sbom release --licenses=THIRD_PARTY_LICENSES.txt",
+                     f"{s} sbom release -x x86_64-mingw-w64"],
             "stage": [f"{s} stage", f"{s} stage release --lib=shared",
                       f'grep "^check|" {self.stage_dir}/pk-stage.txt'],
             "analyze": [f"{s} analyze"],
@@ -709,6 +754,11 @@ class Pk:
             "bump": [f"{s} bump", f"{s} bump minor", f"{s} bump 1.0.0"],
             "coverage": [f"{s} coverage", f"{s} coverage --min=80"],
             "fuzz": [f"{s} fuzz", f"{s} fuzz parse --time=10m", f"{s} add fuzz parse    (makes one)"],
+            "bench": [f"{s} bench", f"{s} bench parse --save=before.json",
+                      f"{s} bench --compare=before.json --limit=10",
+                      f"{s} bench -- --benchmark_filter=short    (a flag of Google Benchmark)",
+                      f"{s} add bench parse    (makes one)"],
+            "abi": [f"{s} abi", f"{s} abi v1.2.0 --report=abi.txt", f"{s} abi main --toolchain=clang"],
             "shell-init": [f"{s} shell-init --install    (once: the shell you are in now)",
                            f"{s} shell-init zsh --install",
                            f'eval "$({s} shell-init)"    (only this bash or zsh, nothing saved)'],
@@ -748,6 +798,16 @@ class Pk:
                      "Every fuzz test runs for --time, or only those with NAME in theirs. An input that",
                      "breaks one goes into its corpus/ folder: 'pk test' runs those there with any",
                      "compiler, and so it stays fixed."],
+            "bench": ["Every file bench_NAME.cpp among the tests, or those with NAME in theirs, built in",
+                      "Release in tree build/<preset>-bench and run one after the other. They are written",
+                      "with Google Benchmark ('pk dep add benchmark'), with Catch2 when the tests are, or",
+                      "are a program with a main() of its own, whose whole run is timed. No other command",
+                      "builds or runs them. --save and --compare measure each more than once."],
+            "abi": ["Builds the shared libraries of this checkout and of an older version, the newest tag",
+                    "vX.Y.Z before this one unless told otherwise, and compares them: a function that is",
+                    "gone or a type that changed breaks programs built with the older one. That is an",
+                    "error unless the major version (below 1.0 the minor one) is another. abidiff, from",
+                    "libabigail, sees both; without it only the functions' names are compared."],
             "analyze": ["Uses tree build/<preset>-analyze so your normal tree keeps compiling fast."],
             "memcheck": [f"Uses tree build/<preset>-memcheck with {self.prefix}_VALGRIND=ON and runs the",
                          "'valgrind' labelled tests. Linux only."],
@@ -779,6 +839,12 @@ class Pk:
                       f"{self.stage_dir}/pk-stage.txt, one 'kind|field|value' record per line:",
                       "  meta|type|Debug   file|lib/libx.a   check|<label>|pass   result|passed",
                       "Your build tree and its options are not touched."],
+            "sbom": ["Lists every library of others that the project's libraries and apps link, with what those",
+                     "need: name, version, license, and where it is from. Test frameworks and the build's",
+                     "tools aren't in it. Without flags it writes build/NAME-VERSION.cdx.json (CycloneDX) and",
+                     "build/THIRD_PARTY_LICENSES.txt, which has the text of every license. 'release' and",
+                     "'package' put them in what they make. A license pk doesn't find: PK_RELEASE_LICENSE_FILES",
+                     f"in {self.layout.rel('helpers', 'release/release.conf')} names its file."],
             "ide": ["vscode writes .vscode/ (settings, tasks running pk, a debug configuration per app,",
                     "the extensions to install), vs writes .vs/launch.vs.json (a debug configuration",
                     "per app); both let their files past .gitignore. CLion and Xcode need no files:",
@@ -954,6 +1020,7 @@ class Pk:
         elif flag == "toolchain":
             value = value.strip()
             self.compiler_name = os.path.abspath(self.typed_path(value)) if os.path.dirname(value) else value
+            self.compiler_asked = True
         elif flag == "generator":
             generator = generators.resolve(value)
             if not generator:
@@ -998,6 +1065,21 @@ class Pk:
             if not given:
                 self.usage_die(f"--time takes seconds, or 5m, or 2h, not '{value}'", "PK105")
             self.seconds = int(given.group(1)) * {"m": 60, "h": 3600}.get(given.group(2), 1)
+        elif flag in ("save", "compare", "report"):
+            if not value:
+                self.usage_die(f"--{flag} takes a file", "PK104")
+            self.as_typed[flag] = value
+            setattr(self, {"save": "save_to", "compare": "compare_with", "report": "report_to"}[flag],
+                    self.typed_path(value))
+        elif flag == "limit":
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?%?", value):
+                self.usage_die(f"--limit takes a percentage, not '{value}'", "PK105")
+            self.limit = float(value.rstrip("%"))
+        elif flag in ("output", "licenses", "shipped"):
+            if not value.strip():
+                self.usage_die(f"--{flag} takes a {'folder' if flag == 'shipped' else 'file'}", "PK104")
+            setattr(self, {"output": "sbom_file", "licenses": "licenses_file", "shipped": "shipped_dir"}[flag],
+                    self.typed_path(value))
         else:
             if flag == "prefix" or (flag == "from" and "://" not in value and not re.search(r"@.*:", value)):
                 value = self.typed_path(value)
@@ -1013,14 +1095,42 @@ class Pk:
         return binary, toolchain
 
     def cross_names(self) -> List[str]:
-        names = []
-        for preset in preset_query("configure-presets"):
-            if preset == "native-debug" or preset == "host-tools" or not preset.endswith("-debug"):
-                continue
-            name = preset[:-len("-debug")]
-            if os.path.isfile(self.layout.path(self.root, "profiles", name)):
-                names.append(name)
-        return names
+        """The cross targets: a profile, and presets of its name."""
+        folder = self.layout.path(self.root, "profiles")
+        there = os.listdir(folder) if os.path.isdir(folder) else []
+        found = {self.naming.cross(name, "Debug"): name for name in there
+                 if name not in (self.native_profile, standards.PROFILE_NAME) and not name.startswith(("ci-", "."))}
+        return [found[preset] for preset in preset_query("configure-presets") if preset in found]
+
+    def native_preset(self, build_type: str) -> str:
+        """The preset of a native build: where names have the system or the compiler in them, this machine's."""
+        return self.naming.native(build_type, self.machine() if self.naming.machines else None)
+
+    def machine(self) -> presets.Machine:
+        return targets.machine(compiler=self.machine_compiler() if self.naming.compilers else "-")
+
+    def machine_compiler(self) -> str:
+        """gcc, clang, msvc, ...: the compiler asked for, or the one that builds when none is."""
+        if generators.is_visual_studio(self.generator):
+            return "clang-cl" if toolchains.msvc_family(self.compiler_name) == "clang-cl" else "msvc"
+        name = self.compiler_name or self.default_toolchain
+        kind = toolchains.msvc_family(name) if name not in ("", "auto") else self.compiler_in_use()[1]
+        if not kind:
+            word = re.search(r"clang|gcc", os.path.basename(name))
+            kind = word.group() if word else "clang" if "clang" in capture([name, "--version"])[1].lower() else "gcc"
+        return {"apple-clang": "clang", "intel-cl": "intel"}.get(kind, kind)
+
+    @property
+    def emulator(self) -> emulators.Emulator:
+        """What runs the programs of the cross target here."""
+        if self._emulator is None:
+            known = targets.cross(self.cross, self.root)
+            if known is None and self.emulator_conf:
+                known = crosses.find("x86_64-linux-gnu")  # only for its type: PK_EMULATOR says it all
+            folder = os.path.join(self.root, "build", "pk-emulators")
+            self._emulator = emulators.find(known, self.emulator_conf, folder) if known else emulators.Emulator(
+                [], "", False, f"pk doesn't know what kind of machine {self.cross} is", [fix_hint(emulators.GIVEN)])
+        return self._emulator
 
     def app_names(self) -> List[str]:
         return self.names_of("apps", "app")
@@ -1086,23 +1196,21 @@ class Pk:
         self.type_lower = self.type.lower()
 
         if self.cross:
-            if self.cross.startswith("cross-"):
-                self.cross = self.cross[len("cross-"):]
-            if not os.path.isfile(self.layout.path(self.root, "profiles", self.cross)):
-                names = self.cross_names()
-                right = problems.closest(self.cross, names)
-                fixes = [fix_run(self.corrected(self.cross, right), f"{right}, not {self.cross}", rerun=False)] \
-                    if right else []
-                self.die(f"no cross target '{self.cross}' (no {self.layout.rel('profiles', self.cross)})", "PK203",
-                         f"cross targets here: {' '.join(names) or 'none'}", fixes, status=2)
-            self.preset = f"{self.cross}-{self.type_lower}"
+            self.require_target()
+            self.preset = self.naming.cross(self.cross, self.type)
         else:
-            self.preset = f"native-{self.type_lower}"
+            if self.naming.compilers and not self.compiler_name:
+                self.compiler_name = self.last_toolchain()
+            self.preset = self.native_preset(self.type)
 
         dirs = self.preset_dirs(self.preset)
         if dirs is None:
-            self.die(f"CMakePresets.json has no configure preset '{self.preset}'", "PK204")
+            add = ["pk", "presets", "add", *([f"--toolchain={self.compiler_name}"] if self.compiler_name else [])]
+            self.die(f"CMakePresets.json has no configure preset '{self.preset}'", "PK204",
+                     fixes=[fix_run(add, "adds this machine's")] if self.naming.machines and not self.cross else [])
             return
+        if self.naming.compilers and self.compiler_asked and not self.cross and not self.dry_run:
+            self.keep_toolchain()
         self.tree, self.toolchain = dirs
         if self.variant:
             self.tree = f"{self.tree}-{self.variant}"
@@ -1127,6 +1235,39 @@ class Pk:
                      fixes=[fix_run(["pk", "dep", "switch"], "give the presets the toolchain deps.json needs")])
         self.conan_dir = os.path.dirname(os.path.dirname(self.toolchain))
         self.platform_label = f"cross {self.cross}" if self.cross else "native"
+
+    def require_target(self) -> None:
+        """--cross=NAME is one of this project's targets, and its compiler is here."""
+        if self.cross.startswith("cross-"):
+            self.cross = self.cross[len("cross-"):]
+        if not os.path.isfile(self.layout.path(self.root, "profiles", self.cross)):
+            names = self.cross_names()
+            right = problems.closest(self.cross, names)
+            fixes = [fix_run(["pk", "cross", "add", self.cross], "makes its profile, toolchain file and presets")] \
+                if crosses.find(self.cross) else \
+                [fix_run(self.corrected(self.cross, right), f"{right}, not {self.cross}", rerun=False)] if right else \
+                [fix_run(["pk", "cross", "add", name], f"adds {name}") for name in crosses.suggestions(self.cross)[:2]]
+            self.die(f"no cross target '{self.cross}' (no {self.layout.rel('profiles', self.cross)})", "PK203",
+                     f"cross targets here: {' '.join(names) or 'none'}", fixes, status=2)
+        known = crosses.find(self.cross)
+        missing = targets.missing_compiler(f"cross-{self.cross}", known.compiler) if known and not self.dry_run else ""
+        if known and missing and not os.environ.get("CONAN_HOST_TOOLCHAIN"):
+            self.die(f"{self.cross} can't be built here: {missing}", "PK300",
+                     fixes=[fix_hint(systems.cross_hint(known))], docs=["kit:PK.md#cross-targets"])
+
+    def last_toolchain(self) -> str:
+        """The --toolchain given last: with one tree for each compiler, no tree can remember it."""
+        try:
+            with open(LAST_TOOLCHAIN, encoding="utf-8", errors="surrogateescape") as file:
+                return file.read().strip()
+        except OSError:
+            return ""
+
+    def keep_toolchain(self) -> None:
+        with contextlib.suppress(OSError):
+            os.makedirs("build", exist_ok=True)
+            with open(LAST_TOOLCHAIN, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as file:
+                file.write(f"{self.compiler_name if self.compiler_name != 'auto' else ''}\n")
 
     def managers_toolchain(self) -> str:
         """The toolchain deps.json's managers need: conan, vcpkg or ''."""
@@ -1334,6 +1475,9 @@ class Pk:
             if name and os.path.isfile(name):
                 with open(name, "rb") as file:
                     checksum = zlib.crc32(file.read(), checksum)
+        if self.local and self.local.conan:
+            checksum = zlib.crc32(self.local.key(self, self.cross if host_profile else "").encode("utf-8", "replace"),
+                                  checksum)
         return str(checksum)
 
     def deps_current(self, conan_dir: str, toolchain: str, host_profile: str,
@@ -1347,6 +1491,9 @@ class Pk:
         if root and not self.same_folder(root):
             return False, f"the project moved here from {root}"
         if key != self.deps_key(host_profile):
+            here = ", ".join(self.local.conan) if self.local else ""
+            if here != (stamp_get(conan_dir, "workspace") or ""):
+                return False, f"{here or 'nothing'} from the workspace now"
             return False, "conanfile.py, deps.json, conan.lock or a profile changed"
         if want_tests and stamp_get(conan_dir, "tests") != "1":
             return False, "tests need Catch2, the last install skipped it"
@@ -1371,7 +1518,7 @@ class Pk:
         self.old_conanfile_warning()
         host_profile = self.layout.rel("profiles", cross) if cross else ""
         label = f"cross {cross}" if cross else "native"
-        want_tests = want_tests and not cross
+        want_tests = want_tests and (not cross or self.emulator.works)
 
         current, why = self.deps_current(conan_dir, toolchain, host_profile, want_tests)
         if current and not self.update:
@@ -1385,7 +1532,8 @@ class Pk:
             if conan_default_profile():
                 self.info("made Conan's default profile, as 'conan profile detect' does")
 
-        unpinned = self.unpinned_packages()
+        local = self.local if self.local and self.local.conan else None
+        unpinned = [name for name in self.unpinned_packages() if not local or name not in local.conan]
         if unpinned and not self.dry_run:
             self.info(f"conan.lock doesn't pin {', '.join(unpinned)} yet: {self.self_name} dep lock")
             if self.deps_tool(["lock"]) != 0:
@@ -1397,18 +1545,23 @@ class Pk:
             args.append(f"--profile={self.native_profile}")
         if cross:
             args.append(f"--host-profile={cross}")
-        skip = "False" if want_tests else "True"
-        args += ["--", "-c", f"tools.build:skip_test={skip}", "-c", f"tools.graph:skip_test={skip}"]
-        args += self.standards_settings()
+        args += ["--", *self.conan_flags(want_tests)]
         if self.verbose:
             args.append("-vvv")
+        env = None
+        if local:
+            folder = f"{workspace.FOLDER}/{os.path.relpath(conan_dir, 'build').replace(os.sep, '-')}"
+            args += [f"--lockfile={folder}/conan.lock", "--lockfile-partial"]
+            if not self.dry_run:
+                env = dict(child_env(), CONAN_HOME=self.of_workspace(lambda: local.conan_home(self, folder, cross)))
+                local.lockfile(folder)
         if self.cmd == "deps":
             args += self.extra
 
         results = []
 
         def conan(argv: List[str]) -> int:
-            results.append(self.runner.run(argv, heading, "conan", f"{os.path.basename(self.tree)}.deps"))
+            results.append(self.runner.run(argv, heading, "conan", f"{os.path.basename(self.tree)}.deps", env=env))
             return results[-1].status
 
         if self.dry_run:
@@ -1423,7 +1576,8 @@ class Pk:
             self.step_failed("deps", "conan", results[-1], message, profiles=profiles)
         with open(os.path.join(conan_dir, STAMP_NAME), "w", encoding="utf-8", errors="surrogateescape",
                   newline="\n") as file:
-            file.write(f"key={self.deps_key(host_profile)}\ntests={1 if want_tests else 0}\nroot={self.root}\n")
+            file.write(f"key={self.deps_key(host_profile)}\ntests={1 if want_tests else 0}\nroot={self.root}\n"
+                       + (f"workspace={', '.join(local.conan)}\n" if local else ""))
         self.deps_changed = True
 
     def write_vcpkg_json(self) -> None:
@@ -1554,20 +1708,23 @@ class Pk:
                       "'Mixing managers')")
 
     def standards_settings(self) -> List[str]:
-        """The project's C++ standard for Conan where the native profile can't
-        include profiles/standards (icx: intel-cc has no compiler.cstd); and
-        MSVC, which has no C23 or C++26, stops here instead of in Conan."""
+        """The project's standards for Conan where its settings don't have them: MSVC's C23 and
+        C++26 are the one before there, and pk_project_setup() takes the project's own again when
+        CMake has a flag for it. For icx the native profile can't include profiles/standards
+        (intel-cc has no compiler.cstd)."""
         kind = os.environ.get("PK_CC_KIND", "")
-        if kind not in ("msvc", "intel", "intel-cl"):
-            return []
         wanted, _source = standards.current(self.root, self.layout.rel("profiles"), self.native_profile)
-        short = standards.unsupported(kind, wanted)
-        if short:
-            fits = standards.fitting(kind, wanted)
-            self.die(f"{kind} can't build this project's standards: {'; '.join(short)}", "PK401",
-                     fixes=[fix_run(["pk", "std", fits.cxx, fits.c], f"C++{fits.cxx} / C{fits.c}", rerun=True)],
-                     docs=["kit:PK.md#compilers-on-windows"])
-        return ["-s:h", f"&:compiler.cppstd={wanted.cxx}"] if kind.startswith("intel") else []
+        fits = standards.fitting(kind, wanted)
+        settings = []
+        if fits.cxx != wanted.cxx or kind.startswith("intel"):
+            settings += ["-s:h", f"&:compiler.cppstd={fits.cxx}"]
+        if fits.c != wanted.c:
+            settings += ["-s:h", f"&:compiler.cstd={fits.c}"]
+        return settings
+
+    def conan_flags(self, want_tests: bool) -> List[str]:
+        skip = "False" if want_tests else "True"
+        return ["-c", f"tools.build:skip_test={skip}", *graph_tests(want_tests), *self.standards_settings()]
 
     def unpinned_packages(self) -> List[str]:
         """deps.json packages conan.lock has no pin for (a framework 'pk new --tests'
@@ -1586,9 +1743,9 @@ class Pk:
         if tools is None:
             self.info("no host-tools preset, skipping host tools")
             return
-        native = self.preset_dirs(f"native-{self.type_lower}")
+        native = self.preset_dirs(presets.native_base(self.naming, self.type))
         if native is None:
-            self.die(f"no native-{self.type_lower} preset for host tools", "PK204")
+            self.die(f"no {presets.native_base(self.naming, self.type)} preset for host tools", "PK204")
             return
         tools_tree, native_toolchain = tools[0], native[1]
 
@@ -1651,11 +1808,20 @@ class Pk:
             self.want_tests = "OFF"
 
         if self.cross and self.want_tests == "ON":
-            if needs:
+            if needs and self.cmd != "test":
                 self.die(f"'{self.cmd}' runs binaries, a cross build cannot", "PK301",
-                         fixes=[fix_hint(f"{self.self_name} build -x {self.cross}    (builds, runs nothing)")],
+                         fixes=[fix_hint(f"{self.self_name} test -x {self.cross}    (runs its tests)")],
                          status=2)
-            self.warn("tests are built but not run for cross targets")
+            if needs and not self.emulator.works:
+                self.nothing_runs()
+            if not self.emulator.works:
+                self.warn("tests are built but not run for cross targets")
+
+    def nothing_runs(self) -> None:
+        """No program for the cross target can run here."""
+        self.die(f"nothing here runs the programs of {self.cross}", "PK301", self.emulator.why,
+                 [*self.emulator.fixes, fix_hint(f"{self.self_name} build -x {self.cross}    (builds, runs nothing)")],
+                 status=2, docs=["kit:PK.md#cross-targets"])
 
     def same_folder(self, other: str) -> bool:
         """Whether `other`, a folder a build tree remembers, is this project's
@@ -1706,7 +1872,7 @@ class Pk:
         except OSError:
             pass
 
-    def configure(self, force: bool) -> None:
+    def configure(self, force: bool, why: str = "requested") -> None:
         given = {} if self.reset else self.given_options()
         given.update(definition.partition("=")[::2] for definition in self.config_defs)
         given[f"{self.prefix}_BUILD_TESTS"] = self.want_tests
@@ -1717,6 +1883,10 @@ class Pk:
         if self.pass_compilers and self.compilers:
             defs += [f"CMAKE_C_COMPILER={self.compilers.cc}", f"CMAKE_CXX_COMPILER={self.compilers.cxx}"]
         defs += self.manager_defs()
+        workspace_defs = self.workspace_defs({key.split(":")[0] for key in given})
+        defs += workspace_defs
+        if self.cross and self.want_tests == "ON" and self.emulator.works:
+            defs.append(f"CMAKE_CROSSCOMPILING_EMULATOR={';'.join(self.emulator.cmake)}")
         cached_cxx = cache_get(self.tree, "CMAKE_CXX_COMPILER") or ""
         cached_toolchain = cache_get(self.tree, "CMAKE_TOOLCHAIN_FILE") or ""
         have_toolchain = "conan" if "conan_toolchain" in cached_toolchain else \
@@ -1759,14 +1929,15 @@ class Pk:
         elif self.deps_changed:
             reason = "dependencies changed"
         elif force:
-            reason = "requested"
+            reason = why
         else:
             for definition in defs:
                 key, _, value = definition.partition("=")
                 key = key.split(":", 1)[0]
                 cached = cache_get(self.tree, key) or ""
                 if normalize_value(cached) != normalize_value(value):
-                    reason = f"{key}: {cached or 'unset'} -> {value or 'empty'}"
+                    reason = f"{key}: {cached or 'unset'} -> {value or 'empty'}" if definition not in workspace_defs \
+                        else "other packages from the workspace" if value else "released packages, not the workspace's"
                     break
 
         if not reason:
@@ -1793,9 +1964,14 @@ class Pk:
                 open(unfinished, "w").close()
         self.cmake_step(args, f"configure {self.preset}{variant}: {reason}", f"{os.path.basename(self.tree)}.configure",
                         f"configure failed for {self.preset}{variant}")
+        self.configured = True
         if not self.dry_run:
             with contextlib.suppress(OSError):
                 os.remove(unfinished)
+            self.keep_workspace_defs(workspace_defs)
+            _caches.pop(self.tree, None)
+            for note in filter(None, (cache_get(self.tree, "PK_STANDARDS_NOTE") or "").split(";")):
+                self.info(note)
 
     def manager_defs(self) -> List[str]:
         """The cache variables deps.json's managers need at configure."""
@@ -1817,6 +1993,47 @@ class Pk:
             if xmake:
                 defs.append(f"XMAKE_CMD={xmake.replace(os.sep, '/')}")
         return defs
+
+    def of_workspace(self, what: Callable[[], object]):
+        """`what` a workspace does for this project, its errors in pk's shape."""
+        try:
+            return what()
+        except workspace.WorkspaceError as error:
+            self.die(error.message, error.code, error.why, [fix_hint(fix) for fix in error.fixes],
+                     docs=["kit:PK.md#workspaces"])
+
+    def take_local(self) -> None:
+        """The packages that other projects of the workspace make: built there first, taken from there."""
+        self.local = None if self.no_workspace else self.of_workspace(lambda: workspace.of(self.root))
+        if self.local is None:
+            return
+        for note in self.local.notes:
+            self.warn(note)
+        if self.local.taken:
+            self.info(f"workspace {self.local.workspace.name}: {self.local.said()}    (--no-workspace: released ones)")
+        self.of_workspace(lambda: self.local.install(self))
+
+    def workspace_defs(self, given: Set[str]) -> List[str]:
+        """The cache variables CMake finds the workspace's packages with, but for those you gave yourself. One the tree
+        had for a package that comes from elsewhere now is emptied."""
+        now = {key: value for key, value in (self.local.variables(self) if self.local else {}).items()
+               if key not in given}
+        try:
+            with open(os.path.join(self.tree, workspace.GIVEN), encoding="utf-8") as file:
+                before = [key for key in json.load(file) if key not in now and key not in given]
+        except (OSError, ValueError):
+            before = []
+        return [f"{key}={value}" for key, value in now.items()] + [f"{key}=" for key in before]
+
+    def keep_workspace_defs(self, defs: List[str]) -> None:
+        path = os.path.join(self.tree, workspace.GIVEN)
+        given = [definition.partition("=")[0] for definition in defs if not definition.endswith("=")]
+        with contextlib.suppress(OSError):
+            if given:
+                with open(path, "w", encoding="utf-8", newline="\n") as file:
+                    json.dump(given, file, indent=1)
+            elif os.path.exists(path):
+                os.remove(path)
 
     def lock(self, name: str, what: str) -> bool:
         """Waits until no other pk works on `what` (a build tree, the
@@ -1868,6 +2085,7 @@ class Pk:
             self.start_over()
         self.decide_tests(needs_tests)
         self.banner()
+        self.take_local()
         self.dependencies(self.want_tests == "ON")
         self.configure(force_configure)
 
@@ -1920,6 +2138,8 @@ class Pk:
             args += ["-R", self.filter]
         if self.label:
             args += ["-L", self.label]
+        elif normalize_value(cache_get(self.tree, f"{self.prefix}_BUILD_BENCHMARKS")) == "ON":
+            args += ["-LE", "^bench$"]  # 'pk bench' runs those
         if self.verbose:
             args.append("-VV")
         args += self.extra
@@ -1962,6 +2182,7 @@ class Pk:
         self.no_positionals()
         self.select()
         self.banner()
+        self.take_local()
         self.dependencies(normalize_value(cache_get(self.tree, f"{self.prefix}_BUILD_TESTS")) == "ON")
         return 0
 
@@ -2037,7 +2258,9 @@ class Pk:
                 self.usage_die(f"several apps: {' '.join(apps)}", "PK107",
                                [fix_hint(f"{self.self_name} run {app_name}") for app_name in apps[:3]])
         if self.cross:
-            self.die("cannot run a cross-compiled binary on this machine", "PK301", status=2)
+            self.require_target()
+            if not self.emulator.works:
+                self.nothing_runs()
         self.prepare(False, False)
 
         if not app:  # an adopted project: what its build makes
@@ -2062,7 +2285,7 @@ class Pk:
         else:
             self.build()
 
-        exe = f"{self.tree}/bin/{app}{self.v.exe_suffix}"
+        exe = f"{self.tree}/bin/{app}{self.exe_suffix()}"
         if not self.dry_run and not os.path.isfile(exe):
             exe = self.find_executable(app) or exe
         if not self.dry_run and not os.path.isfile(exe):
@@ -2073,29 +2296,16 @@ class Pk:
             self.die(f"no {exe}", "PK701", f"executables in {self.tree}/bin: {' '.join(found) or 'none'}",
                      [fix_run(self.corrected(app, right), f"{right}, not {app}", rerun=False)] if right else [])
 
-        generators = os.path.join(self.conan_dir, "generators")
-        names = ("conanrun.bat", "conanrun.sh") if os.name == "nt" else ("conanrun.sh",)
-        run_script = next((os.path.join(generators, n) for n in names
-                           if os.path.isfile(os.path.join(generators, n))), "")
-
         self.step(f"run {app}")
         exe_path = os.path.normpath(os.path.join(self.root, exe))
-        command = [exe_path, *self.extra]
+        command = [*(self.emulator.argv if self.cross else []), exe_path, *self.extra]
         if self.under:
             self.require_tools(self.under[0])
             split = {"gdb": ["--args"], "lldb": ["--"]}.get(re.sub(r"(-[0-9.]+)?(\.exe)?$", "",
                                                                   os.path.basename(self.under[0])), [])
             command = [self.under[0], *self.under[1:], *split, *command]
         self.unlock()  # your program can run for hours
-        env = dict(os.environ)
-        if run_script:
-            if self.loud:
-                self.info(f"with the Conan run environment {run_script.replace(os.sep, '/')}")
-            if not self.dry_run:
-                with_conan = script_env(run_script)
-                if with_conan is None:
-                    self.warn(f"could not read {run_script}, running without it")
-                env = with_conan or env
+        env = self.program_env()
         if self.loud:
             self.show(command)
         if self.dry_run:
@@ -2118,8 +2328,26 @@ class Pk:
         self.explain_crash(app, exe_path, status, env.get("PATH", "").split(os.pathsep))
         return crash.exit_status(status)
 
+    def program_env(self) -> Dict[str, str]:
+        """The environment of the project's own programs: with Conan's, which has its shared libraries on PATH."""
+        generators = os.path.join(self.conan_dir, "generators")
+        names = ("conanrun.bat", "conanrun.sh") if os.name == "nt" else ("conanrun.sh",)
+        script = next((os.path.join(generators, name) for name in names
+                       if os.path.isfile(os.path.join(generators, name))), "")
+        if not script:
+            return dict(os.environ)
+        if self.loud:
+            self.info(f"with the Conan run environment {script.replace(os.sep, '/')}")
+        with_conan = None if self.dry_run else script_env(script)
+        if with_conan is None and not self.dry_run:
+            self.warn(f"could not read {script}, running without it")
+        return with_conan or dict(os.environ)
+
     def cmd_debug(self) -> int:
         """pk run, in a debugger."""
+        if self.cross:
+            self.die("a debugger here can't start the programs of a cross target", "PK301",
+                     fixes=[fix_hint(f"{self.self_name} run -x {self.cross}    (runs it, with an emulator)")], status=2)
         if not self.under:
             first = ("lldb", "gdb") if host_platform() == "macos" else ("gdb", "lldb")
             found = next((name for name in first if have(name)), "")
@@ -2172,13 +2400,18 @@ class Pk:
     def find_executable(self, app: str) -> str:
         """The app's executable anywhere in the build tree, for projects that
         do not put them in bin/ (an adopted one): the one nearest the top."""
-        name = f"{app}{self.v.exe_suffix}"
+        name = f"{app}{self.exe_suffix()}"
         found = []
         for directory, dirs, files in os.walk(self.tree):
             dirs[:] = [d for d in dirs if d not in ("CMakeFiles", "_deps", "pk-kit", "generators")]
-            if name in files and os.access(os.path.join(directory, name), os.X_OK):
+            if name in files and (self.cross or os.access(os.path.join(directory, name), os.X_OK)):
                 found.append(os.path.relpath(os.path.join(directory, name), self.root).replace(os.sep, "/"))
         return min(found, key=lambda path: (path.count("/"), path)) if found else ""
+
+    def exe_suffix(self) -> str:
+        """What the names of the programs in this tree end with."""
+        known = targets.cross(self.cross, self.root) if self.cross else None
+        return emulators.suffix(known) if known else self.v.exe_suffix
 
     def targets_made(self) -> List[str]:
         """Every target of the build tree."""
@@ -2189,6 +2422,12 @@ class Pk:
         except OSError:
             return []
         return sorted({name for name, end in folders if end == ".dir"})
+
+    def has_target(self, name: str) -> bool:
+        """Whether the build tree has a target, whose file can be newer than the tree's last configure."""
+        if not self.dry_run and name not in self.targets_made() and not self.configured:
+            self.configure(True, "a file that is new")
+        return self.dry_run or name in self.targets_made()
 
     def executables(self) -> List[str]:
         """The targets whose executable is in the build tree."""
@@ -2245,7 +2484,7 @@ class Pk:
         self.turn_on_sanitizers()
         self.variant_command("fuzz", True)
         target = f"{self.project}_fuzz_tests"
-        if not self.dry_run and target not in self.targets_made():
+        if not self.has_target(target):
             place = self.layout.shown("tests") if self.layout.has("tests") else "tests/"
             self.die("this project has no fuzz tests", "PK701",
                      f"a fuzz test is a file fuzz_NAME.cpp in {place} with a function LLVMFuzzerTestOneInput()",
@@ -2325,6 +2564,82 @@ class Pk:
                 [fix_hint(f"{self.self_name} debug {tests[0]} --variant={self.variant} -- {kept[0]}    "
                           "(stops where it breaks)")])
 
+    def cmd_bench(self) -> int:
+        """The benchmarks among the tests, one after the other, in a Release tree of their own."""
+        from . import bench
+
+        names, self.positional = self.positional, []
+        save, compare = self.as_typed.get("save", ""), self.as_typed.get("compare", "")
+        before: Dict[str, bench.Result] = {}
+        then: Dict[str, str] = {}
+        if self.compare_with:
+            try:
+                before, then = bench.load(self.compare_with)
+            except bench.BenchError as error:
+                self.die(f"--compare={compare}: {error}", "PK105", status=2, fixes=[
+                    fix_hint(f"{self.self_name} bench --save=FILE    (on the version to compare with)")])
+        elif self.limit is not None:
+            self.usage_die("--limit is about what --compare=FILE shows", "PK106")
+        self.type = self.type or "Release"
+        self.add_option("BUILD_BENCHMARKS", "ON")
+        self.variant_command("bench", True)
+        target = f"{self.project}_benchmarks"
+        if not self.has_target(target):
+            place = self.layout.shown("tests") if self.layout.has("tests") else "tests/"
+            self.die("this project has no benchmarks", "PK701", f"a benchmark is a file bench_NAME.cpp in {place}",
+                     [fix_hint(f"{self.self_name} add bench NAME    (starts one)")], status=1)
+        self.build(target)
+        there = [] if self.dry_run else bench.programs(capture(
+            ["ctest", "--test-dir", self.tree, *(["-C", self.type] if self.multi_config else []),
+             "--show-only=json-v1", "-L", "^bench$"], cwd=self.root)[1])
+        chosen = [program for program in there if not names or any(name in program.name for name in names)]
+        if names and not chosen and not self.dry_run:
+            self.die(f"no benchmark is called {' or '.join(names)}", "PK701",
+                     f"there is {', '.join(program.name for program in there)}",
+                     [fix_hint(f"{self.self_name} bench {program.name}") for program in there[:3]], status=1)
+        self.unlock()  # they can run for hours
+        results = bench.measure(self, chosen)
+        if results is None:
+            return 1
+        if self.dry_run or not (self.save_to or self.compare_with):
+            return 0
+        if not results:
+            self.die("nothing was measured", "PK701", "what is after '--' left no benchmark" if self.extra else
+                     "the programs have none in them", status=1)
+        compiler = self.compiler_values(self.tree)
+        now = {"project": self.project, "version": cache_get(self.tree, "CMAKE_PROJECT_VERSION") or "",
+               "type": self.type, "compiler": " ".join(filter(None, [
+                   compiler.get("COMPILER_ID"), compiler.get("COMPILER_VERSION")])),
+               "cpu": bench.cpu(), "system": f"{host_platform()}-{host_arch()}"}
+        slower: List[str] = []
+        if self.compare_with:
+            changes = bench.compare(before, results, not names and not self.extra)
+            other = bench.differs(then, now)
+            if other:
+                self.warn(f"{compare} is from another machine or build, which changes the times too: "
+                          f"{', '.join(other)}")
+            slower = [f"{name} {change:+.1f}%" for name, change in changes.items()
+                      if self.limit is not None and change > self.limit]
+        same = self.save_to and self.compare_with and os.path.abspath(self.save_to) == os.path.abspath(
+            self.compare_with)
+        if self.save_to and not (slower and same):
+            try:
+                bench.save(self.save_to, results, now)
+            except OSError as error:
+                self.die_refused(error, f"could not write {save}")
+            out(f"\nsaved {len(results)} benchmark{'s' if len(results) != 1 else ''} in {save}")
+        if slower:
+            self.die(f"{len(slower)} benchmark{'s' if len(slower) != 1 else ''} got slower by more than "
+                     f"{self.limit:g}%", "PK705", ", ".join(slower[:5]) + (", ..." if len(slower) > 5 else ""),
+                     [fix_hint(f"{self.self_name} bench --save={compare}    (when that is how it has to be)")])
+        return 0
+
+    def cmd_abi(self) -> int:
+        from . import abi
+
+        given, self.positional = self.positional, []
+        return abi.main(self, given)
+
     def cmd_coverage(self) -> int:
         """The tests in a tree of their own, whose objects count what ran."""
         from . import coverage
@@ -2367,17 +2682,109 @@ class Pk:
             self.die(f"the tests run {total:.1f}% of the lines, and --min is {self.least:g}%", "PK704", status=1)
         return status
 
+    def cmd_sbom(self) -> int:
+        """The libraries of others that are in what the tree builds, with their licenses."""
+        from .package import GraphError, Package
+
+        self.no_positionals()
+        # what links what is written while CMake configures: a changed CMakeLists.txt counts at once. An installed
+        # tree was built just now
+        self.prepare(False, not self.shipped_dir)
+        settings = self.layout.rel("helpers", "release/release.conf")
+        release = load_conf(self.root, settings)
+        try:
+            extra = sbom.given(self.root, release.get("PK_RELEASE_LICENSE_FILES"))
+        except ValueError as error:
+            self.die(f"PK_RELEASE_LICENSE_FILES: {error}", "PK202", f"{settings} says where the licenses are that pk "
+                     "can't find", [fix_hint('PK_RELEASE_LICENSE_FILES="stb@2.30=third_party/stb/LICENSE"')])
+            return 2
+        graph = None
+        if "conan" in self.plan.managers:
+            package = Package(self.root)
+            idle = [sbom.reference(name, self.plan.packages[name])[0] for name in self.idle_packages()]
+            profile = self.native_profile if os.path.isfile(self.layout.rel("profiles", self.native_profile)) else ""
+            flags = self.conan_flags(False)
+            argv = [*package.conan_args("install", self.type, package.profile_args(profile, self.cross), flags), *flags]
+            if self.loud:
+                self.show(argv)
+            try:
+                graph = package.graph(argv, idle) if not self.dry_run else None
+            except GraphError as error:
+                self.die("Conan could not list the packages of this build", "PK400",
+                         details=str(error).splitlines()[-8:],
+                         fixes=[fix_hint(f"{self.self_name} deps {self.type.lower()} --update -v    (what is wrong)")])
+        if self.dry_run:
+            return 0
+        cache = {key: cache_get(self.tree, key) or "" for key in (
+            "VCPKG_INSTALLED_DIR", "VCPKG_TARGET_TRIPLET", "CMAKE_CXX_COMPILER", "CMAKE_C_COMPILER")}
+        found = sbom.gather(self.root, self.tree, self.plan.data, graph, cache, self.shipped_dir, extra)
+        self.show_libraries(found)
+        version = cache_get(self.tree, "CMAKE_PROJECT_VERSION") or ""
+        when = sbom.date(self.root)
+        both = not self.sbom_file and not self.licenses_file
+        wrote = []
+        if both or self.sbom_file:
+            wrote.append(self.sbom_file or os.path.join("build", f"{'-'.join(filter(None, (self.project, version)))}"
+                                                        ".cdx.json"))
+            own = release.get("PK_RELEASE_LICENSE").split() or sbom.named(sbom.texts_in(self.root))
+            sbom.write(wrote[-1], sbom.cyclonedx(
+                self.project, version, found.libraries, sbom.read_text(os.path.join(KIT_DIR, "VERSION")),
+                "application" if self.app_names() else "library", own, when,
+                {"build_type": self.type, "target": self.cross or f"{host_platform()}-{host_arch()}"}), when)
+        licenses = self.licenses_file or os.path.join("build", sbom.LICENSES)
+        if (both or self.licenses_file) and found.libraries:
+            wrote.append(licenses)
+            sbom.write(licenses, sbom.licenses_text(self.project, version, found.libraries), when)
+        elif not found.libraries and sbom.read_text(licenses).startswith(sbom.FIRST):
+            os.remove(licenses)  # of libraries it had once
+        for path in wrote:
+            self.info(f"wrote {self.relative(path)}")
+        return 0
+
+    def idle_packages(self) -> List[str]:
+        """deps.json's packages that no library or app links, as the tree's report has it."""
+        try:
+            with open(os.path.join(self.tree, "pk-deps-usage.json"), encoding="utf-8",
+                      errors="surrogateescape") as file:
+                shipped = json.load(file).get("shipped_packages")
+        except (OSError, ValueError):
+            return []
+        return [name for name, entry in self.plan.packages.items() if shipped is not None and name not in shipped
+                and entry.get("cmake") is not False]
+
+    def show_libraries(self, found: sbom.Found) -> None:
+        rows = [("LIBRARY", "VERSION", "LICENSE", "FROM")]
+        rows += [(library.name, library.version or "?", library.license or "?", library.manager)
+                 for library in found.libraries]
+        wide = [max(len(row[column]) for row in rows) for column in range(4)]
+        for row in rows if found.libraries else ():
+            out("  ".join(f"{word:<{size}}" for word, size in zip(row, wide)).rstrip())
+        if not found.libraries:
+            out(f"{self.project} links no libraries of others")
+        for library in found.libraries:
+            if not library.texts:
+                self.warn(f"no license text for {library.label}: {library.missing or 'none was found'}")
+        if found.idle:
+            self.info(f"left out, nothing links them: {', '.join(found.idle)}")
+        if found.unknown:
+            self.warn(f"linked, and not in deps.json, so pk doesn't know their licenses: {', '.join(found.unknown)}")
+
     @staticmethod
-    def compiler_of(tree: str) -> Tuple[str, str]:
-        """The compiler a tree was configured with, and CMake's name for its kind, lower case."""
+    def compiler_values(tree: str) -> Dict[str, str]:
+        """COMPILER, COMPILER_ID and COMPILER_VERSION, as CMake found them in a tree."""
         for language in ("CXX", "C"):
             for path in sorted(glob.glob(os.path.join(tree, "CMakeFiles", "*", f"CMake{language}Compiler.cmake"))):
                 with open(path, encoding="utf-8", errors="replace") as file:
-                    values = dict(re.findall(rf'^set\(CMAKE_{language}_(COMPILER|COMPILER_ID) "([^"]*)"\)', file.read(),
-                                             re.MULTILINE))
+                    values = dict(re.findall(rf'^set\(CMAKE_{language}_(COMPILER(?:_ID|_VERSION)?) "([^"]*)"\)',
+                                             file.read(), re.MULTILINE))
                 if values.get("COMPILER"):
-                    return values["COMPILER"], values.get("COMPILER_ID", "").lower()
-        return "", ""
+                    return values
+        return {}
+
+    def compiler_of(self, tree: str) -> Tuple[str, str]:
+        """The compiler a tree was configured with, and CMake's name for its kind, lower case."""
+        values = self.compiler_values(tree)
+        return values.get("COMPILER", ""), values.get("COMPILER_ID", "").lower()
 
     def cmd_bump(self) -> int:
         """project(VERSION), which everything else reads: the recipe, the package files, the release."""
@@ -2579,6 +2986,8 @@ class Pk:
             flags.append(f"-fsanitize={sanitize}")
         if normalize_value(cache_get(self.tree, f"{self.prefix}_COVERAGE")) == "ON":
             flags.append("--coverage")
+        if self.local:
+            args += [f"-D{key}={value}" for key, value in self.local.variables(self).items() if key.endswith("_DIR")]
         return args + ([f"-DCMAKE_CXX_FLAGS={' '.join(flags)}"] if flags else [])
 
     def cmd_stage(self) -> int:
@@ -3030,7 +3439,7 @@ class Pk:
     def source_files(self) -> List[str]:
         """The project's C and C++ files: git's tracked and new ones, or with no
         git every one outside what the build makes and the kit."""
-        suffixes = tuple(f".{ext}" for ext in (*pktree.SOURCE_EXTS, *pktree.HEADER_EXTS))
+        suffixes = tuple(f".{ext}" for ext in pktree.CODE_EXTS)
         if self.in_git():
             return [name for name in lines(["git", "ls-files", "-co", "--exclude-standard", "--",
                                             *[f"*{s}" for s in suffixes]]) if not self.is_input(name)]
@@ -3118,6 +3527,16 @@ class Pk:
         self.no_positionals()
         describe = output(["git", "describe", "--always", "--dirty"]) or "-"
         out(f"{C.bold}{self.project}{C.reset} {describe}  ({self.root}, prefix {self.prefix})")
+        version = kits.version_of(KIT_DIR) or "?"
+        shared = pktree.shared_kit(self.root)
+        where = f"shared {shared}" if shared else f"in {self.layout.rel('kit')}/"
+        newer = self.newer_qcdx(version)
+        out(f"kit {version} {where}" + (f"    {C.yellow}{newer}: '{self.self_name} sync'{C.reset}"
+                                        if newer and "pipx" not in newer else f"    {newer}" if newer else ""))
+
+        local = self.of_workspace(lambda: workspace.of(self.root))
+        if local:
+            out(f"workspace {local.workspace.name}" + (f": {local.said()}" if local.taken else ""))
 
         out(f"\n{C.bold}build trees{C.reset}")
         caches = sorted(glob.glob(os.path.join("build", "*", "CMakeCache.txt")))
@@ -3206,15 +3625,17 @@ class Pk:
             if result is None:
                 out(f"  {name}")
             elif result[0]:
-                out(f"  {name:<28} {C.green}ready{C.reset}")
+                self.cross, self._emulator = name, None
+                out(f"  {name:<28} {C.green}ready{C.reset}{self.emulator.runs}")
             else:
                 out(f"  {name:<28} {result[1] or 'not available'}")
         if not names:
-            out("  none")
+            out(f"  none ({self.self_name} cross add NAME)")
 
         out(f"\n{C.bold}native presets{C.reset}")
+        crossed = {self.naming.cross(name, build_type) for name in names for build_type in BUILD_TYPES}
         for preset in preset_query("configure-presets"):
-            if preset.startswith("native-") or preset == "host-tools":
+            if preset not in crossed:
                 out(f"  {preset}")
         return 0
 
@@ -3241,7 +3662,6 @@ class Pk:
     def compiler_in_use(self) -> Tuple[str, str]:
         """The C compiler the native profile picks: the tool, and its kind
         (gcc, clang, apple-clang) for the version table."""
-        msystem = os.environ.get("MSYSTEM", "")
         wanted = self.default_toolchain or ("msvc" if self.only_visual_studio() else "")
         if wanted and wanted != "auto":
             if os.name == "nt" and toolchains.msvc_family(wanted) in toolchains.MSVC_KINDS:
@@ -3256,21 +3676,7 @@ class Pk:
                 return "", ""
             text = "" if picked.kind else capture([picked.cc, "--version"], merge=True)[1]
             return picked.cc, toolchains.kind_of(picked, text)
-        if msystem.startswith("CLANG"):
-            names = ["clang"]
-        elif msystem:
-            names = ["gcc"]
-        else:
-            names = [os.path.basename(word) for word in os.environ.get("CC", "").split()
-                     if os.path.basename(word) not in ("ccache", "sccache", "distcc")][:1]
-            names += ["clang", "cc", "gcc"] if host_platform() == "macos" else ["gcc", "clang", "cc"]
-        tool = next((name for name in names if have(name)), "")
-        if not tool:
-            return "", ""
-        text = capture([tool, "--version"], merge=True)[1].lower()
-        if "apple" in text:
-            return tool, "apple-clang"
-        return tool, "clang" if "clang" in text else "gcc"
+        return toolchains.detected()
 
     def check_line(self, ok: bool, label: str, detail: str, fix: str = "", warn: bool = False) -> bool:
         if ok:
@@ -3285,8 +3691,6 @@ class Pk:
     def doctor_kit(self) -> bool:
         """The kit's lines of 'pk doctor': where it comes from, and whether a
         shared one is installed and unchanged."""
-        from . import kits
-
         version = kits.version_of(KIT_DIR) or "?"
         ref = pktree.shared_kit(self.root)
         newer = self.newer_qcdx(version)
@@ -3395,7 +3799,7 @@ class Pk:
         out(f"{C.bold}project{C.reset}  {self.project} at {self.root}\n")
 
         out(f"{C.bold}required{C.reset}")
-        build_tool = generators.tool(generators.preset_generator(self.root, "native-debug") or "Ninja") or "ninja"
+        build_tool = generators.tool(self.default_generator()) or "ninja"
         required = ("conan", "cmake", "ctest", build_tool) if "conan" in self.plan.managers else \
             ("cmake", "ctest", build_tool)
         in_git = self.in_git()
@@ -3404,7 +3808,7 @@ class Pk:
         picked = self.compilers
         self.format_needs()
         every = [*required, "conan", "clang-format", "clang-tidy", "cppcheck", "ccache", "pkg-config", "valgrind",
-                 *([picked.cc, picked.cxx] if picked else []), "gcc", "cc", "clang"]
+                 "abidiff", *([picked.cc, picked.cxx] if picked else []), "gcc", "cc", "clang"]
         found = [tool for tool in dict.fromkeys(every) if have(tool)]
         compilers = {"gcc", "cc", "clang", *([picked.cc, picked.cxx] if picked else [])}
         prefetch_versions([([tool, "--version"], False) for tool in found] +
@@ -3435,6 +3839,8 @@ class Pk:
         self.tool_line("pkg-config", "verify's pkg-config check")
         if system == "linux":
             self.tool_line("valgrind", "pk memcheck")
+        if system not in ("macos", "windows"):
+            self.tool_line("abidiff", "pk abi, to see types too")
 
         out(f"\n{C.bold}versions{C.reset}")
         python_ok = sys.version_info >= (3, 9)
@@ -3467,8 +3873,9 @@ class Pk:
         wants = f" for {standards.said(wanted)}" if any(wanted) else ""
         if compiler and kind and standards.unsupported(kind, wanted):
             fits = standards.fitting(kind, wanted)
-            failed = not self.check_line(False, "compiler", f"{kind}: {'; '.join(standards.unsupported(kind, wanted))}",
-                                         f"{self.self_name} std {fits.cxx} {fits.c}") or failed
+            self.check_line(False, "compiler", f"{kind}{wants}, built as {standards.said(fits)} where it has no flag "
+                            "for them", f"{self.self_name} std {fits.cxx} {fits.c}   (what {kind} always has)",
+                            warn=True)
         elif compiler and kind in toolchains.MSVC_KINDS:
             self.check_line(True, "compiler", f"{kind}{wants}")
         elif compiler and kind:
@@ -3551,6 +3958,9 @@ class Pk:
         script = os.path.join(self.root, *self.layout.rel("scripts", "pk.py").split("/"))
         return problems.apply_fix(self.root, [sys.executable, script], self.assume_yes, self.dry_run, self.self_name)
 
+    def default_generator(self) -> str:
+        return generators.preset_generator(self.root, presets.native_base(self.naming, "Debug")) or "Ninja"
+
     def cmd_generator(self, args: List[str]) -> int:
         self.cmd = "generator"
         dry = False
@@ -3564,7 +3974,7 @@ class Pk:
                 self.usage_die(f"generator: unknown option {arg}", "PK102")
             else:
                 given.append(arg)
-        current = generators.preset_generator(self.root, "native-debug") or "Ninja"
+        current = self.default_generator()
         if not given:
             out(f"{C.bold}{current}{C.reset}   the project's default (CMakePresets.json)")
             for cache in sorted(glob.glob(os.path.join(self.root, "build", "*", "CMakeCache.txt"))):
@@ -3600,7 +4010,21 @@ class Pk:
         from . import ide
 
         return ide.Project(self.root, self.layout.rel("scripts", "pk.py"), self.app_names(),
-                           toolchains.msvc_family(self.project_toolchain) in ("msvc", "clang-cl", "intel-cl"))
+                           toolchains.msvc_family(self.project_toolchain) in ("msvc", "clang-cl", "intel-cl"),
+                           self.debug_folders())
+
+    def debug_folders(self) -> Dict[str, str]:
+        """Where a native Debug build is, and on the systems where that has another name."""
+        def folder(machine: Optional[presets.Machine]) -> str:
+            return presets.tree(self.root, self.naming.native("Debug", machine))
+
+        if not self.naming.machines:
+            return {"": folder(None)}
+        mine, found = self.machine(), {}
+        for system, word in (("linux", "linux"), ("macos", "osx"), ("windows", "windows")):
+            found[word] = folder(mine if mine.os == system else
+                                 next(machine for machine in presets.MACHINES if machine.os == system))
+        return {"": folder(mine), **found}
 
     def cmd_ide(self, args: List[str]) -> int:
         from . import ide
@@ -3847,10 +4271,16 @@ class Pk:
             out("\n".join(["add", "remove", "run", "release", "setup", "help", "github", "gitlab", "azure", "native",
                            *(record[0] for record in targets.RECORDS)]))
         elif resolved == "add":
-            out("\n".join(["lib", "app", "test", "class", "file", "help", "--link=", "--header-only", "--private",
+            out("\n".join(["lib", "app", "test", "fuzz", "bench", "class", "file", "help", "--link=", "--header-only",
+                           "--private",
                            "--namespace=", "--lang=c", "--no-tests", "--dry-run", *self.library_names()]))
         elif resolved == "generator":
             out("\n".join(["ninja", "make", "mingw", "msys", "multi", "nmake", "xcode", "vs"]))
+        elif resolved == "cross":
+            out("\n".join(["add", "remove", "list", "help", *crosses.KNOWN]))
+        elif resolved == "presets":
+            out("\n".join(["names", "add", "list", "help", presets.DEFAULT, "[{target}-]{type}",
+                           "{os}-{arch}-{compiler}-{type}"]))
         elif resolved == "std":
             out("\n".join(standards.CXX_STANDARDS + ("--cxx=", "--c=", "-n", "--help")))
         elif resolved == "tree":
@@ -3858,6 +4288,8 @@ class Pk:
                            *pktree.preset_names(), *pktree.layout_names()]))
         elif resolved == "explain":
             out("\n".join(problems.CATALOG))
+        elif resolved == "abi":
+            out("\n".join(lines(["git", "tag", "--list"])))
         elif resolved not in ("format", "status", "doctor", "list", "rename", "full-clean", "sync", "tree", "fix"):
             words = ["debug", "release", "relwithdebinfo", "minsizerel"]
             if resolved == "run":
@@ -3927,6 +4359,11 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
                    why="inside Conan, packages come from Conan, fetch, cpm or the system",
                    fixes=[fix_run(["pk", "dep", "switch", "conan"], "move the project to Conan", rerun=False)],
                    docs=["kit:PK_DEP.md#mixing-managers"], status=2)
+    if resolved in ("verify", "package", "release") and args and args[0] not in ("help", "-h", "--help", "list"):
+        local = pk.of_workspace(lambda: workspace.of(root))
+        if local and local.taken:
+            pk.info(f"workspace {local.workspace.name}: {resolved} takes released packages, as others will: not "
+                    f"{', '.join(local.relative(each.member) for each in local.taken.values())}")
     if resolved == "verify":
         from . import verify
 
@@ -3951,6 +4388,10 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
         from . import ci
 
         return ci.main(args, root, f"{pk.self_name} ci", pk.project)
+    if resolved in ("cross", "presets"):
+        from . import crosscmd
+
+        return crosscmd.main(resolved, args, pk)
     if resolved == "rename":
         from . import bootstrap
 
@@ -3980,6 +4421,10 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
             from . import ci
 
             return ci.main(["help"], root, f"{pk.self_name} ci", pk.project)
+        if topic in ("cross", "presets"):
+            from . import crosscmd
+
+            return crosscmd.main(topic, ["help"], pk)
         pk.cmd = topic
         return pk.help_command(topic)
     if resolved == "shell-init":

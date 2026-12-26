@@ -9,7 +9,7 @@ function(pk_add_library_targets NAME)
   endif()
 
   set(one_value_args KIND LINKAGE)
-  set(multi_value_args SOURCES)
+  set(multi_value_args SOURCES MODULES)
   cmake_parse_arguments(ARG
     "" "${one_value_args}" "${multi_value_args}" ${ARGN})
 
@@ -19,7 +19,7 @@ function(pk_add_library_targets NAME)
   set(local_export_target "")
 
   if(ARG_KIND STREQUAL "COMPILED")
-    if(NOT ARG_SOURCES)
+    if(NOT ARG_SOURCES AND NOT ARG_MODULES)
       message(FATAL_ERROR
         "pk_add_library_targets (func): No SOURCES were provided?")
     endif()
@@ -83,6 +83,9 @@ function(pk_configure_libraries)
     GENERATED_HEADERS
     PUBLIC_HEADERS
     PRIVATE_HEADERS
+    PUBLIC_MODULES
+    SOURCE_MODULES
+    PRIVATE_MODULES
     SOURCE_LANGUAGES
     TARGETS)
   cmake_parse_arguments(ARG
@@ -163,6 +166,19 @@ function(pk_configure_libraries)
           FILES       ${ARG_PRIVATE_HEADERS})
     endif()
 
+    if(ARG_PUBLIC_MODULES OR ARG_SOURCE_MODULES)
+      # What includes a header in an installed module is compiled where only the
+      # include folders are known that are said this way
+      target_include_directories(${target} PUBLIC
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    endif()
+    _pk_add_modules(${target} PUBLIC ${file_set}_modules
+      "${ARG_PUBLIC_BASE_DIR}" ${ARG_PUBLIC_MODULES})
+    _pk_add_modules(${target} PUBLIC ${file_set}_source_modules
+      "${ARG_PRIVATE_BASE_DIR}" ${ARG_SOURCE_MODULES})
+    _pk_add_modules(${target} PRIVATE ${file_set}_private_modules
+      "${ARG_PRIVATE_BASE_DIR}" ${ARG_PRIVATE_MODULES})
+
     if(ARG_GENERATED_HEADERS)
       target_sources(${target}
         ${pub}
@@ -183,6 +199,7 @@ function(pk_configure_libraries)
     endif()
 
     if(NOT target_type STREQUAL "INTERFACE_LIBRARY")
+      _pk_scan_modules(${target})
       target_compile_definitions(${target} PRIVATE
         ${prefix}_VERSION_STRING="${PROJECT_VERSION}")
 
@@ -233,6 +250,8 @@ function(pk_create_library)
     SOURCES
     PUBLIC_HEADERS
     PRIVATE_HEADERS
+    MODULES
+    PRIVATE_MODULES
     LINK_PUBLIC
     LINK_PRIVATE
     LINK_INTERFACE
@@ -348,6 +367,10 @@ function(pk_create_library)
     "${PK_HEADER_REGEX}" ${ARG_PUBLIC_HEADERS})
   pk_resolve_files(ARG_PRIVATE_HEADERS "'${ARG_NAME}' PRIVATE_HEADERS"
     "${PK_HEADER_REGEX}" ${ARG_PRIVATE_HEADERS})
+  pk_resolve_files(ARG_MODULES "'${ARG_NAME}' MODULES"
+    "${PK_MODULE_REGEX}" ${ARG_MODULES})
+  pk_resolve_files(ARG_PRIVATE_MODULES "'${ARG_NAME}' PRIVATE_MODULES"
+    "${PK_MODULE_REGEX}" ${ARG_PRIVATE_MODULES})
 
   foreach(header IN LISTS ARG_PUBLIC_HEADERS)
     if(header IN_LIST ARG_PRIVATE_HEADERS)
@@ -409,14 +432,16 @@ function(pk_create_library)
     INCLUDE_DIR "${ARG_INCLUDE_DIR}" ${include_part}
     OUT_SOURCES globbed_sources
     OUT_PUBLIC_HEADERS globbed_public_headers
-    OUT_PRIVATE_HEADERS globbed_private_headers)
+    OUT_PRIVATE_HEADERS globbed_private_headers
+    OUT_MODULES globbed_modules)
 
-  if(source_dir_given AND NOT globbed_sources AND NOT globbed_private_headers)
+  if(source_dir_given AND NOT globbed_sources AND NOT globbed_private_headers
+      AND NOT globbed_modules)
     message(FATAL_ERROR
       "pk_create_library (func): 'SOURCE_DIR' for '${ARG_NAME}' contains "
       "no sources or headers: '${ARG_SOURCE_DIR}'.")
   endif()
-  if(include_dir_given AND NOT globbed_public_headers)
+  if(include_dir_given AND NOT globbed_public_headers AND NOT globbed_modules)
     message(FATAL_ERROR
       "pk_create_library (func): 'INCLUDE_DIR' for '${ARG_NAME}' contains "
       "no headers: '${ARG_INCLUDE_DIR}'.")
@@ -436,7 +461,30 @@ function(pk_create_library)
   list(APPEND ARG_PUBLIC_HEADERS ${globbed_public_headers})
   list(APPEND ARG_PRIVATE_HEADERS ${globbed_private_headers})
 
-  if(NOT ARG_SOURCES AND require_sources)
+  # Everything that links the library can import its modules, but not those in a
+  # folder called private
+  foreach(module IN LISTS globbed_modules)
+    if(module IN_LIST ARG_MODULES OR module IN_LIST ARG_PRIVATE_MODULES)
+      continue()
+    endif()
+    foreach(folder IN ITEMS "${ARG_SOURCE_DIR}" "${ARG_INCLUDE_DIR}")
+      cmake_path(IS_PREFIX folder "${module}" inside)
+      if(folder AND inside)
+        cmake_path(RELATIVE_PATH module BASE_DIRECTORY "${folder}" OUTPUT_VARIABLE shown)
+        break()
+      endif()
+    endforeach()
+    if(shown MATCHES "(^|/)private/")
+      list(APPEND ARG_PRIVATE_MODULES "${module}")
+    else()
+      list(APPEND ARG_MODULES "${module}")
+    endif()
+  endforeach()
+  foreach(module IN LISTS ARG_MODULES ARG_PRIVATE_MODULES)
+    _pk_modules_check("'${ARG_NAME}'" "${module}")
+  endforeach()
+
+  if(NOT ARG_SOURCES AND NOT ARG_MODULES AND require_sources)
     message(FATAL_ERROR
       "'pk_create_library' (func): Sources are required when the "
       "'REQUIRE_SOURCES' option is provided, yet no 'SOURCES' were provided.")
@@ -453,7 +501,7 @@ function(pk_create_library)
   endif()
 
   pk_resolve_language(language source_languages "library '${ARG_NAME}'"
-    "${ARG_LANGUAGE}" ${ARG_SOURCES})
+    "${ARG_LANGUAGE}" ${ARG_SOURCES} ${ARG_MODULES} ${ARG_PRIVATE_MODULES})
   if(NOT ARG_LANGUAGE)
     message(STATUS "${PROJECT_NAME}: library '${ARG_NAME}' language ${language}")
   endif()
@@ -470,7 +518,7 @@ function(pk_create_library)
   endif()
 
   if(ARG_KIND STREQUAL "AUTO")
-    if(ARG_SOURCES)
+    if(ARG_SOURCES OR ARG_MODULES)
       set(ARG_KIND "COMPILED")
     elseif(flags_selected OR ARG_PRIVATE_HEADERS)
       message(FATAL_ERROR
@@ -485,17 +533,18 @@ function(pk_create_library)
     message(STATUS "${PROJECT_NAME}: library '${ARG_NAME}' detected as ${ARG_KIND}")
   endif()
 
-  if(ARG_KIND STREQUAL "COMPILED" AND NOT ARG_SOURCES)
+  if(ARG_KIND STREQUAL "COMPILED" AND NOT ARG_SOURCES AND NOT ARG_MODULES)
     message(FATAL_ERROR
       "pk_create_library (func): '${ARG_NAME}' is 'KIND' COMPILED but no "
       "sources were found in '${ARG_SOURCE_DIR}' and none were given via "
       "'SOURCES'.")
   elseif(NOT ARG_KIND STREQUAL "COMPILED"
-      AND (ARG_SOURCES OR ARG_PRIVATE_HEADERS OR flags_selected))
+      AND (ARG_SOURCES OR ARG_PRIVATE_HEADERS OR ARG_MODULES OR ARG_PRIVATE_MODULES
+        OR flags_selected))
     message(FATAL_ERROR
       "pk_create_library (func): '${ARG_NAME}' is 'KIND' ${ARG_KIND} but "
-      "has sources, private headers or a 'LOCKED_*' linkage, which only apply "
-      "to COMPILED libraries.")
+      "has sources, private headers, modules or a 'LOCKED_*' linkage, which "
+      "only apply to COMPILED libraries.")
   elseif(ARG_KIND STREQUAL "HEADER_ONLY" AND NOT ARG_PUBLIC_HEADERS)
     message(FATAL_ERROR
       "pk_create_library (func): '${ARG_NAME}' is 'KIND' HEADER_ONLY but "
@@ -516,7 +565,8 @@ function(pk_create_library)
   pk_add_library_targets(${ARG_NAME}
     KIND "${ARG_KIND}"
     LINKAGE "${linkage}"
-    SOURCES ${ARG_SOURCES})
+    SOURCES ${ARG_SOURCES}
+    MODULES ${ARG_MODULES})
 
   pk_identifier(word "${ARG_NAME}")
   string(TOLOWER "${word}" file_set)
@@ -581,6 +631,23 @@ function(pk_create_library)
     set(default_links "")
   endif()
 
+  # A file set has one folder that its files' paths start in
+  set(public_modules "")
+  set(source_modules "")
+  foreach(module IN LISTS ARG_MODULES)
+    cmake_path(IS_PREFIX private_base_dir "${module}" NORMALIZE in_sources)
+    cmake_path(IS_PREFIX public_base_dir "${module}" NORMALIZE in_headers)
+    if(in_headers)
+      list(APPEND public_modules "${module}")
+    elseif(in_sources)
+      list(APPEND source_modules "${module}")
+    else()
+      message(FATAL_ERROR
+        "pk_create_library (func): '${ARG_NAME}' module is neither in "
+        "'${public_base_dir}' nor in '${private_base_dir}': '${module}'.")
+    endif()
+  endforeach()
+
   pk_configure_libraries(
     TARGETS ${${target_list_var}}
     BASE_NAME "${ARG_NAME}"
@@ -590,7 +657,10 @@ function(pk_create_library)
     PUBLIC_BASE_DIR "${public_base_dir}"
     PRIVATE_BASE_DIR "${private_base_dir}"
     PUBLIC_HEADERS ${ARG_PUBLIC_HEADERS}
-    PRIVATE_HEADERS ${ARG_PRIVATE_HEADERS})
+    PRIVATE_HEADERS ${ARG_PRIVATE_HEADERS}
+    PUBLIC_MODULES ${public_modules}
+    SOURCE_MODULES ${source_modules}
+    PRIVATE_MODULES ${ARG_PRIVATE_MODULES})
 
   pk_link_targets(
     ${default_links}
@@ -619,6 +689,19 @@ function(pk_create_library)
       list(APPEND install_file_sets
         FILE_SET ${file_set}_generated_headers
           DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+    endif()
+    if(public_modules)
+      list(APPEND install_file_sets
+        FILE_SET ${file_set}_modules
+          DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+    endif()
+    if(source_modules)
+      list(APPEND install_file_sets
+        FILE_SET ${file_set}_source_modules
+          DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+    endif()
+    if(ARG_MODULES)
+      set_property(GLOBAL PROPERTY PK_${PROJECT_NAME}_PACKAGE_MODULES:${ARG_EXPORT_SET} ON)
     endif()
 
     pk_register_targets(INSTALLED_LIBRARY TARGETS ${${target_list_var}})

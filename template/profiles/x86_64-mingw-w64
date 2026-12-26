@@ -1,21 +1,21 @@
-# Cross target: 64-bit Windows via MinGW-w64 GCC (x86_64-w64-mingw32).
+# Cross target: 64-bit x86 Windows via MinGW-w64 GCC (x86_64-w64-mingw32).
 #
 # Composed as
 #   conan install . -pr:b native -pr:h profiles/x86_64-mingw-w64 --build=missing
 #   cmake --workflow --preset x86_64-mingw-w64-release
 #
-# Named for the toolchain, not the triple, because the sibling ARM64 target
-# needs a different vendor (llvm-mingw) for the same OS and the triple alone
+# Named for the toolchain, not the triple, because the ARM64 target needs a
+# different vendor (llvm-mingw) for the same system and the triple alone
 # would not say so.
-#
-# Change build_folder_vars here and it breaks the matching preset's
-# toolchainFile, which points at:
-# build/windows-x86_64-release/generators/conan_toolchain.cmake.
 #
 # No plain compiler.cstd: Ubuntu 24.04's MinGW-w64 GCC is 13 and Conan only
 # accepts cstd=23 from GCC 14. The project's own standards come from
 # 'standards' ('&:' only), which Conan doesn't check, so it still builds as
 # C23 (-std=c2x).
+#
+# Change build_folder_vars here and it breaks the matching preset's
+# toolchainFile, which points at
+# build/windows-x86_64-release/generators/conan_toolchain.cmake.
 
 {% set compiler, version, compiler_exe = detect_api.detect_gcc_compiler("x86_64-w64-mingw32-gcc") %}
 
@@ -43,7 +43,5 @@ tools.cmake.cmaketoolchain:generator=Ninja
 # other characters.
 tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "x86_64-mingw-w64.cmake") | replace("\\", "/") }}"]
 tools.cmake.cmake_layout:build_folder_vars=["settings.os", "settings.arch", "settings.build_type"]
-
 tools.build:compiler_executables={"c": "x86_64-w64-mingw32-gcc", "cpp": "x86_64-w64-mingw32-g++"}
-
 tools.build:skip_test=True

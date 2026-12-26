@@ -50,6 +50,23 @@ PACKAGES: Dict[str, Dict[str, object]] = {
     },
 }
 
+# What 'pk bench' measures with, unless the tests' framework is Catch2, which can too
+BENCHMARK = "benchmark"
+GOOGLE_BENCHMARK: Dict[str, object] = {
+    "ref": "benchmark/[>=1.8.3 <2]", "kind": "test",
+    "cmake": {"package": "benchmark", "targets": ["benchmark::benchmark_main"],
+              "extra_targets": ["benchmark::benchmark"]},
+    "notes": "Google Benchmark; auto linked to the files bench_NAME by the CMake command 'pk_create_test'.",
+}
+
+
+def package(name: str, manager: str) -> Dict[str, object]:
+    """The deps.json entry of a test framework or Google Benchmark, in a project whose packages are from `manager`.
+    A system seldom has them, and CMake can build them from source."""
+    entry = json.loads(json.dumps({**PACKAGES, BENCHMARK: GOOGLE_BENCHMARK}[name]))
+    return {**entry, "manager": "fetch"} if manager == "system" and name == BENCHMARK else entry
+
+
 class FrameworkError(Exception):
     pass
 
@@ -76,7 +93,7 @@ def apply(root: str, name: str, framework: str) -> None:
     packages = data.setdefault("packages", {})
     packages.pop("catch2", None)
     if framework in PACKAGES:
-        packages[framework] = json.loads(json.dumps(PACKAGES[framework]))
+        packages[framework] = package(framework, "conan")
     data["packages"] = dict(sorted(packages.items()))
     write_text(deps_path, json.dumps(data, indent=2) + "\n")
 

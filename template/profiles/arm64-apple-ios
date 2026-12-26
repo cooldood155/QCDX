@@ -7,8 +7,8 @@
 #
 # Conan's toolchain sets CMAKE_SYSTEM_NAME iOS, the SDK and the deployment
 # target from these settings. Apps for a device need signing, which is
-# Xcode's job: this builds the libraries and programs. os.sdk=iphonesimulator
-# builds for the simulator instead (and changes the build folder).
+# Xcode's job: this builds the libraries and programs. 'pk cross add
+# arm64-apple-ios-simulator' is for the simulator.
 #
 # Change build_folder_vars here and it breaks the matching preset's
 # toolchainFile, which points at

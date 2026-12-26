@@ -13,7 +13,7 @@ import os
 import shutil
 from typing import Dict, List, NamedTuple, Tuple
 
-from . import tools
+from . import crosses, tools
 from .common import host_platform, linux_distro, shown
 
 
@@ -32,25 +32,38 @@ def _tools(clang_tools: str, **names: str) -> Dict[str, str]:
     packages.update({tool: packages.get(tool, clang_tools) for tool in _CLANG_TOOLS})
     if "gcc" in packages:
         packages["g++"] = packages["cc"] = packages["gcc"]
+    packages.setdefault("abidiff", "libabigail")
     return packages
 
 
 LINUX: Dict[str, Manager] = {
     "debian": Manager("apt-get", "sudo apt install", {"gcc": "build-essential", "g++": "build-essential",
-                                                      "cc": "build-essential", "ninja": "ninja-build"}),
-    "fedora": Manager("dnf", "sudo dnf install", _tools("clang-tools-extra", gcc="gcc-c++", ninja="ninja-build")),
-    "rhel": Manager("dnf", "sudo dnf install", _tools("clang-tools-extra", gcc="gcc-c++", ninja="ninja-build")),
+                                                      "cc": "build-essential", "ninja": "ninja-build",
+                                                      "node": "nodejs", "abidiff": "abigail-tools"}),
+    "fedora": Manager("dnf", "sudo dnf install", _tools("clang-tools-extra", gcc="gcc-c++", ninja="ninja-build",
+                                                        node="nodejs")),
+    "rhel": Manager("dnf", "sudo dnf install", _tools("clang-tools-extra", gcc="gcc-c++", ninja="ninja-build",
+                                                      node="nodejs")),
     "arch": Manager("pacman", "sudo pacman -S", _tools("clang", gcc="base-devel", pkg_config="pkgconf",
-                                                       pipx="python-pipx")),
-    "alpine": Manager("apk", "sudo apk add", _tools("clang-extra-tools", gcc="build-base", pkg_config="pkgconf")),
-    "suse": Manager("zypper", "sudo zypper install", _tools("clang-tools", gcc="gcc-c++", pipx="python3-pipx")),
+                                                       pipx="python-pipx", node="nodejs")),
+    "alpine": Manager("apk", "sudo apk add", _tools("clang-extra-tools", gcc="build-base", pkg_config="pkgconf",
+                                                    node="nodejs", qemu_user="qemu-aarch64 qemu-arm qemu-x86_64",
+                                                    abidiff="libabigail-tools")),
+    "suse": Manager("zypper", "sudo zypper install", _tools("clang-tools", gcc="gcc-c++", pipx="python3-pipx",
+                                                            node="nodejs", qemu_user="qemu-linux-user",
+                                                            abidiff="libabigail-tools")),
     "gentoo": Manager("emerge", "sudo emerge", _tools("llvm-core/clang", cmake="dev-build/cmake",
                                                       ninja="dev-build/ninja", ccache="dev-util/ccache",
                                                       cppcheck="dev-util/cppcheck", valgrind="dev-debug/valgrind",
-                                                      pipx="dev-python/pipx")),
+                                                      pipx="dev-python/pipx", node="net-libs/nodejs",
+                                                      abidiff="dev-util/libabigail",
+                                                      qemu_user="app-emulation/qemu",
+                                                      wine="app-emulation/wine-vanilla")),
     "void": Manager("xbps-install", "sudo xbps-install -S", _tools("clang-tools-extra", gcc="base-devel",
                                                                    pipx="python3-pipx")),
-    "nixos": Manager("nix-shell", "nix-shell -p", _tools("clang-tools", pkg_config="pkg-config", make="gnumake")),
+    "nixos": Manager("nix-shell", "nix-shell -p", _tools("clang-tools", pkg_config="pkg-config", make="gnumake",
+                                                         node="nodejs", qemu_user="qemu",
+                                                         wine="wineWowPackages.stable")),
     "solus": Manager("eopkg", "sudo eopkg install", _tools("llvm-clang", gcc="-c system.devel")),
     "termux": Manager("pkg", "pkg install", _tools("clang", gcc="clang")),
 }
@@ -70,7 +83,8 @@ MACOS = (
 WINDOWS = (
     Manager("winget", "winget install", _tools("LLVM.LLVM", gcc="BrechtSanders.WinLibs.POSIX.UCRT", clang="LLVM.LLVM",
                                                cmake="Kitware.CMake", ninja="Ninja-build.Ninja", git="Git.Git",
-                                               ccache="Ccache.Ccache", cppcheck="Cppcheck.Cppcheck")),
+                                               ccache="Ccache.Ccache", cppcheck="Cppcheck.Cppcheck",
+                                               node="OpenJS.NodeJS")),
     Manager("scoop", "scoop install", _tools("llvm", clang="llvm")),
     Manager("choco", "choco install", _tools("llvm", gcc="mingw", clang="llvm", pkg_config="pkgconfiglite")),
 )
@@ -79,7 +93,7 @@ WINDOWS = (
 # RHEL, Rocky, Alma and CentOS have these in a repository that is not on by itself
 EPEL = "sudo dnf install epel-release"
 REPOSITORIES = {"ninja-build": "sudo dnf config-manager --set-enabled crb", "ccache": EPEL, "cppcheck": EPEL,
-                "pipx": EPEL}
+                "pipx": EPEL, "libabigail": EPEL}
 
 # (clang's, gcc's) sanitizer and coverage libraries, where they are packages of their own
 RUNTIMES: Dict[str, Tuple[str, str]] = {
@@ -119,6 +133,15 @@ def fuzzer_hints(compiler: str = "") -> List[str]:
     if "clang" in compiler.lower():
         return [runtime_hint("clang")]
     return [f"pk fuzz --toolchain=clang    ({hint('clang')})"]
+
+
+def cross_hint(cross: "crosses.Cross") -> str:
+    """How to get the compilers of a cross target here."""
+    system = host_platform()
+    package = crosses.package(cross, linux_distro() if system == "linux" else system)
+    if not package:
+        return f"get it: {crosses.MAKERS[cross.family]}"
+    return " ".join([as_user(manager()[0].command), package])
 
 
 def is_termux() -> bool:

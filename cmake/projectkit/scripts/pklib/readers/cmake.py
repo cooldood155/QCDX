@@ -228,6 +228,28 @@ def old_compiler(text: str, language: str, value: str, context: Context) -> Diag
                      docs=(f"{CMAKE}/prop_tgt/{language}_STANDARD.html",))
 
 
+def no_modules(file: str, needs: List[str]) -> Diagnosis:
+    """A C++ module, and something here is too old for one: Modules.cmake says what."""
+    fixes: List[Dict[str, object]] = []
+    for need in needs:
+        if need.startswith("CMake"):
+            fixes.append(program_fix("cmake"))
+        elif need.startswith("C++20"):
+            fixes.append(fix_run(["pk", "std", "20"], "C++20 for the project"))
+        elif need.startswith("GCC"):
+            newer = [*(f"gcc-{number}" for number in range(20, 13, -1)),
+                     *(f"clang-{number}" for number in range(26, 15, -1))]
+            found = next((name for name in newer if tools.find(name)), "")
+            fixes.append(fix_run(["pk", "configure", f"--toolchain={found}"], "a compiler here that has them")
+                         if found else
+                         fix_hint("a newer compiler    (pk build --toolchain=NAME picks one)"))
+        elif need.startswith("Ninja or"):
+            fixes.append(fix_run(["pk", "configure", "-G", "Ninja"], "Ninja for this build tree"))
+        else:
+            fixes.append(program_fix("ninja"))
+    return Diagnosis("PK508", f"{file} is a C++ module, which needs {', and '.join(needs)}", fixes)
+
+
 # What git, curl (CMake's downloads) and vcpkg say when a server can't be reached
 UNREACHABLE = re.compile(r"Could not resolve (?:host|proxy)|Couldn't (?:resolve|connect)"
                          r"|Failed to connect to|Could not connect to"
@@ -341,6 +363,14 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
                          [fix_hint(line) for line in systems.fuzzer_hints(match.group(1))]
                          + [fix_hint("pk test    (the inputs that are there, with any compiler)")], details)
 
+    match = re.search(r"'([^']+)'\s+is\s+a\s+benchmark,\s+and\s+the\s+project\s+has\s+nothing", text)
+    if match:
+        return Diagnosis("PK503", f"{' '.join(match.group(1).split())} is a benchmark, and the project has nothing to "
+                         "measure it with", [
+                             fix_run(["pk", "dep", "add", "benchmark"], "Google Benchmark"),
+                             fix_hint("or a main() of its own in the file: pk takes the time of the whole program")],
+                         docs=("kit:PK.md#benchmarks",))
+
     match = re.search(r'requires the language dialect\s+"(CXX|C)(\d+)"', text)
     if match:
         return old_compiler(text, match.group(1), match.group(2), context)
@@ -351,6 +381,11 @@ def cmake_errors(text: str, context: Context) -> Optional[Diagnosis]:
         fixes = [program_fix("ninja")] if tool == "ninja" else [fix_hint(f"install {tool} again")]
         return Diagnosis("PK300", f"{match.group(1)} is there but does not run: {match.group(2).strip()}", fixes,
                          details)
+
+    match = re.search(r"has\s+a\s+C\+\+\s+module,\s+(\S+)\.\s+That\s+needs,\s+or\s+newer:\s*\n"
+                      r"((?: +\S[^\n]*\n)+)", text)
+    if match:
+        return no_modules(match.group(1), [line.strip() for line in match.group(2).splitlines()])
 
     match = re.search(r"CMake (\d+\.\d+(?:\.\d+)?) or higher is required\.\s+You are running version (\S+)", text)
     if match:

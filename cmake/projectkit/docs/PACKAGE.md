@@ -164,6 +164,7 @@ a shell variable, so it can also be given as an environment variable.
 | `PK_BUILD_TYPES` | `Release` | Space separated after parsing. |
 | `PK_TEST_FOLDER` | empty | Test package folder override. |
 | `PK_TEST_SOURCE` | empty | Exported to the test recipe, which forwards it to CMake. |
+| `PK_THIRD_PARTY` | `ON` | `create` and `export-pkg` put a [`licenses/` folder](#licenses) in the package. |
 | `PK_CONAN` | `conan` | The Conan executable, for pinned or wrapped installations. |
 | `PK_TEST_BUILD_DIR` | `$PK_REPO_ROOT/build/test_package` | Where `create` builds the test package. Inside `build/` so the verify cleanup removes it. |
 
@@ -174,6 +175,19 @@ PK_PROFILE="native"
 PK_BUILD_TYPES="Release"
 PK_TEST_SOURCE="${PK_REPO_ROOT}/scripts/helpers/verify/consumer.cpp"
 ```
+
+### Licenses
+
+A Conan package keeps its licenses in its `licenses/` folder. `create` and
+`export-pkg` fill it: the project's own `LICENSE`, and `THIRD_PARTY_LICENSES.txt`
+with the license of every library that is linked into the package, as in a
+[release](RELEASE.md#licenses-and-sbom). A project that uses the package finds them
+there with its own `pk sbom`.
+
+For that a `conan install` runs first, which says what the package depends on. It
+writes nothing in the project and installs what `create` needs anyway. The folder is
+made by the kit's CMake when Conan installs the build, so the recipe says nothing of
+it. `PK_THIRD_PARTY="OFF"` leaves it out.
 
 ## 8. Typical sessions
 

@@ -16,8 +16,8 @@ from typing import Dict, List, Optional, Tuple
 from .common import C, flush, out
 from .problems import Problem, closest, fix_hint, report
 
-COMMANDS = ("build", "test", "run", "stage", "analyze", "sanitize", "memcheck", "coverage", "format", "configure",
-            "verify", "debug")
+COMMANDS = ("build", "test", "run", "stage", "analyze", "sanitize", "memcheck", "coverage", "bench", "format",
+            "configure", "verify", "debug")
 SKIP = {".git", "build", "stage", "_install", "__pycache__", ".cache", ".conan-cache", "node_modules"}
 Files = Dict[str, Tuple[int, int]]
 

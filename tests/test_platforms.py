@@ -50,14 +50,14 @@ def test_cross_folders_match(name, folder):
     assert f"build/{folder}-release/generators" in read(ROOT / "template" / "profiles" / name)
 
 
-# musl: user.qcdx:libc in every package ID, natively (Alpine) too
+# musl: user.pk:libc in every package ID, natively (Alpine) too
 def test_musl_keeps_glibc_binaries_out():
     for name in ("x86_64-linux-musl", "aarch64-linux-musl"):
         text = read(ROOT / "template" / "profiles" / name)
-        assert 'user.qcdx:libc=musl\ntools.info.package_id:confs=["user.qcdx:libc"]' in text
+        assert 'user.pk:libc=musl\ntools.info.package_id:confs=["user.pk:libc"]' in text
         assert '"const.musl"' in text
     native = read(ROOT / "template" / "profiles" / "native")
-    assert 'detect_api.detect_libc()[0] == "musl"' in native and "user.qcdx:libc=musl" in native
+    assert 'detect_api.detect_libc()[0] == "musl"' in native and "user.pk:libc=musl" in native
 
 
 # FreeBSD is a host of its own; install hints follow the Linux distribution
@@ -238,7 +238,8 @@ def test_template_recipe_skips_cmake_tool_on_freebsd(monkeypatch):
     for system, want_tools in (("Linux", ["cmake/[>=3.30 <5]"]), ("Macos", ["cmake/[>=3.30 <5]"]),
                                ("Windows", ["cmake/[>=3.30 <5]"]), ("FreeBSD", [])):
         tools, tests = [], []
-        fake = types.SimpleNamespace(recipe_folder=str(ROOT / "template"), settings_build=types.SimpleNamespace(os=system),
+        fake = types.SimpleNamespace(recipe_folder=str(ROOT / "template"),
+                                     settings_build=types.SimpleNamespace(os=system),
                                      tool_requires=tools.append, test_requires=tests.append)
         fake._pk_deps = lambda fake=fake: recipe._pk_deps(fake)
         recipe.build_requirements(fake)

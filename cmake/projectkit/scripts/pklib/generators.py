@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 # generator -> the tool it needs on PATH
 SINGLE: Dict[str, str] = {
@@ -141,23 +141,12 @@ def build_types(text: str) -> Dict[str, str]:
     return {name: walk(name) for name in presets}
 
 
-def section(text: str, key: str) -> Tuple[int, int]:
-    """Where the list "key": [...] of CMakePresets.json starts and ends."""
-    found = re.search(rf'"{key}"\s*:\s*\[', text)
-    if not found:
-        return 0, 0
-    depth = 0
-    for token in re.finditer(r'"(?:\\.|[^"\\])*"|[\[\]]', text[found.end() - 1:]):
-        depth += {"[": 1, "]": -1}.get(token.group(), 0)
-        if not depth:
-            return found.start(), found.end() - 1 + token.end()
-    return 0, 0
-
-
 def fit_presets(text: str, generator: str) -> str:
     """CMakePresets.json's text with the one type a multi-config generator's tree
     builds: in the configure presets (CMAKE_CONFIGURATION_TYPES) and in the
     build and test presets ("configuration"). Other generators need neither."""
+    from .presets import section
+
     multi = is_multi(generator)
     types = build_types(text)
     text = re.sub(r'("CMAKE_BUILD_TYPE":[ \t]*"([^"]*)")(?:,\s*"CMAKE_CONFIGURATION_TYPES":[ \t]*"\2")?',

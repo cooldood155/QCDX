@@ -87,12 +87,14 @@ NAME = "{name}"
 # The files CMake collects (Constants.cmake has the same lists).
 SOURCE_EXTS = ("c", "cc", "cpp", "cxx", "c++")
 HEADER_EXTS = ("h", "hh", "hpp", "hxx", "h++", "ipp", "tpp", "txx", "inl")
+MODULE_EXTS = ("cppm", "ixx", "mpp", "ccm", "cxxm", "c++m")  # C++ module interfaces
+CODE_EXTS = (*SOURCE_EXTS, *HEADER_EXTS, *MODULE_EXTS)
 _EXT = "|".join(re.escape(ext) for ext in SOURCE_EXTS)
 _TEST_EXT = _EXT + "|" + "|".join(re.escape(ext) for ext in HEADER_EXTS[:5])
 # In a folder that parts share, a file's name says whose it is (Layout.cmake
 # has the same patterns).
-TEST_FILE = re.compile(rf"(?:tests?(?:[_-].*)?|.*[._-]tests?|.*Tests?|fuzz(?:er)?[_-].*|.*[._-]fuzz(?:er)?)"
-                       rf"\.(?:{_TEST_EXT})")
+TEST_FILE = re.compile(rf"(?:tests?(?:[_-].*)?|.*[._-]tests?|.*Tests?|(?:fuzz(?:er)?|bench(?:mark)?)[_-].*"
+                       rf"|.*[._-](?:fuzz(?:er)?|bench(?:mark)?))\.(?:{_TEST_EXT})")
 FUZZ_INPUT = re.compile(r"(?:^|/)corpus/(?:fuzz(?:er)?[_-][^/]*|[^/]*[._-]fuzz(?:er)?)/")
 MAIN_FILE = re.compile(rf"(?:.*[_-])?main\.(?:{_EXT})")
 PRIVATE = "private"  # headers next to their sources are public, except in this folder
@@ -183,7 +185,7 @@ def omit_key(word: str) -> Optional[str]:
 
 
 def is_code(path: str) -> bool:
-    return path.lower().endswith(tuple(f".{ext}" for ext in (*SOURCE_EXTS, *HEADER_EXTS)))
+    return path.lower().endswith(tuple(f".{ext}" for ext in CODE_EXTS))
 
 
 def _has_code(folder: str) -> bool:

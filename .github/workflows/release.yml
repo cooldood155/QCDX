@@ -1,7 +1,8 @@
 name: release
 
 # Pushing a tag like v0.2.0 (it must equal cmake/projectkit/VERSION) runs the
-# whole ci workflow, then publishes the very artifacts it tested:
+# ci workflow, then publishes the very artifacts it tested. When the commit
+# passed ci in its pull request, only those artifacts are tested again:
 #
 #   PyPI             qcdx-X.Y.Z-py3-none-any.whl, qcdx-X.Y.Z.tar.gz
 #   GitHub release   the same two, pk.pyz and SHA256SUMS

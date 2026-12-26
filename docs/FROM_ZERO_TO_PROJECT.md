@@ -148,7 +148,8 @@ On GitHub, with the [GitHub CLI](https://cli.github.com):
 gh repo create myproject --source=. --public --push
 ```
 
-With MSVC, which has no C23, start the project on C17: `--c-std=17` (3).
+Visual Studio has C23 only with a new CMake, and builds the C code as C17
+otherwise: `--c-std=17` starts the project there (3).
 
 ### 2.2 From the GitHub template
 
@@ -404,7 +405,8 @@ The creator builds one test executable per library variant, so a
 `STATIC+SHARED` build tests both.
 
 `pk coverage` runs the tests and shows the lines of the project they never ran
-([`PK.md`](../cmake/projectkit/docs/PK.md#every-day)).
+([`PK.md`](../cmake/projectkit/docs/PK.md#every-day)), and `pk bench` the
+benchmarks among them ([`PK.md`](../cmake/projectkit/docs/PK.md#benchmarks)).
 
 ### 4.4 Dependencies
 
@@ -488,7 +490,8 @@ git tag -s v0.1.0 -m "myproject 0.1.0"
 git push origin main v0.1.0
 ```
 
-It builds, tests and archives every target and leaves a draft to publish:
+It builds, tests and archives every target, each with the licenses of the
+libraries in it (`pk sbom` lists them), and leaves a draft to publish:
 [`RELEASE.md`](../cmake/projectkit/docs/RELEASE.md).
 
 ## 7. Use it from another project
@@ -507,19 +510,18 @@ find_package(myproject CONFIG REQUIRED)
 target_link_libraries(other PRIVATE myproject::myproject)
 ```
 
-While developing both at once, skip packaging entirely:
+While developing both at once, skip packaging entirely: with the two projects side
+by side, `pk workspace init` in the folder above lets each take the other from its
+folder ([Workspaces](../cmake/projectkit/docs/PK.md#workspaces)):
 
 ```bash
-cd path/to/myproject
-pk package editable add
+cd path/to                       # has myproject/ and other-project/
+pk workspace init
 
-cd path/to/other-project
-pk deps
+cd other-project
+pk dep add myproject
+pk build                         # builds myproject first, when it has to
 ```
-
-Consumers resolve an editable when they install their dependencies, so run
-that again in the consumer after changing the recipe. Source edits alone don't
-need it.
 
 ## 8. Cross builds
 
@@ -531,19 +533,28 @@ pk build -x wasm32-emscripten
 
 The toolchain comes from Conan, also in a project that has no package there.
 
-`pk` builds the host tools natively first, then the cross build. Tests are
-built but not run: binaries for another system can't run here. Every target
-and what it needs installed: [`PLATFORMS.md`](PLATFORMS.md) and
-[`BUILDING.md`](BUILDING.md).
+`pk` builds the host tools natively first, then the cross build. Its tests and
+programs run here too when something can run them:
 
-A target of your own needs three things, named after one triple:
+```bash
+pk test -x aarch64-linux-gnu     # in QEMU (the package qemu-user)
+pk run -x x86_64-mingw-w64       # in Wine
+```
 
-1. A Conan profile at `profiles/<triple>`.
-2. Configure presets named `<triple>-debug`, `<triple>-release` and so on.
-3. A record in `RECORDS` in `cmake/projectkit/scripts/pklib/targets.py`, for
-   `pk verify` and releases.
+Every target and what it needs installed: [`PLATFORMS.md`](PLATFORMS.md) and
+[`BUILDING.md`](BUILDING.md); `pk cross` says what is missing on this machine.
 
-Then:
+One more target, or one less:
+
+```bash
+pk cross add arm-linux-gnueabihf                  # one pk knows: pk cross list --all
+pk cross add my-board --like=arm-linux-gnueabihf  # one of your own, a copy to change
+pk cross remove arm64-apple-ios
+```
+
+That is a Conan profile (`profiles/my-board`), a CMake toolchain file
+(`cmake/toolchains/my-board.cmake`) and presets (`my-board-debug`, ...). `pk
+verify` and releases know it from there (`cross-my-board`):
 
 ```bash
 pk verify list-possible
@@ -667,7 +678,7 @@ infrastructure in `.pk/`): [`TREE.md`](../cmake/projectkit/docs/TREE.md).
 | `Conan has not generated dependencies for Debug yet` | The dependencies weren't installed for this build type. `pk build` installs them when needed (`pk deps` by itself). |
 | `is not the Conan output for that build type` | The preset's toolchain belongs to another build type. Use the matching preset, or pass `-DCMAKE_TOOLCHAIN_FILE` explicitly. |
 | `no sources found for '<project>'` | Sources are not under `src/<project>/`, or a rename left a directory behind. |
-| C23 refused with MSVC (PK401) | Conan's `msvc` has no C23: `pk std 23 17`. |
+| `C23 is built as C17` with MSVC | CMake has no flag for its C23 (older than 4.2, or Visual Studio older than 17.9). `pk std 23 17` when the code should stay at what it has. |
 | Shared build links but the consumer sees undefined symbols | Public headers are missing the `<PROJECT>_EXPORT` macro. |
 | `cannot determine the project name` from a script | The script ran outside the project, or `project()` is not in the top-level `CMakeLists.txt`. |
 | Two projects in one tree fight over options | They don't: options are prefixed per project. Set `<PROJECT>_BUILD_TESTS`, not a bare `BUILD_TESTS`. |

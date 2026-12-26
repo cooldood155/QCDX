@@ -137,6 +137,7 @@ function(pk_create_tool)
     add_executable(${ARG_ALIAS} ALIAS ${ARG_NAME})
   endif()
 
+  _pk_scan_modules(${ARG_NAME})
   pk_enable_static_analysis(${ARG_NAME})
 
   set_target_properties(${ARG_NAME} PROPERTIES

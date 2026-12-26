@@ -27,16 +27,20 @@ What you get:
   and settings by itself, and so do `pk_create_app`, `pk_create_test` and
   `pk_create_tool`
 - Linux, macOS, Windows and FreeBSD, with GCC, Clang, MSVC, clang-cl or Intel's
-  icx, and cross builds to ARM, musl, MinGW, Android, iOS and WebAssembly
+  icx, and cross builds to ARM (32-bit too), RISC-V, musl, MinGW, Android, iOS
+  and WebAssembly, tested in QEMU, Wine and Node.js
 - packages from Conan, or from vcpkg, FetchContent, CPM, xrepo, conda, Spack or
   the system, all listed in one `deps.json`
 - errors that say what went wrong and which command fixes it, and `pk fix`,
   which runs that command
 - warnings as errors, hardening, sanitizers, clang-tidy, cppcheck, Valgrind,
-  coverage and fuzzing, each a flag or a command
+  coverage, fuzzing and benchmarks, each a flag or a command
+- C++ modules, when your compiler is new enough for them (`--modules`)
 - `pk watch test`, which tests again when you save, and `pk debug`
+- several projects next to each other built and tested as one, each still with its
+  own repository and releases (`pk workspace`)
 - a CI for GitHub, GitLab or Azure that builds, tests and releases for all of
-  these systems
+  these systems, with the licenses of every library in a release and an SBOM
 - the infrastructure out of the way in `.pk/` (`--tree=minimal`), or not in the
   project at all (`--kit=shared`)
 - completion in bash, zsh, fish, nushell and PowerShell, and files for VS Code
@@ -107,6 +111,9 @@ fails, `pk fix` fixes it and `pk explain` says what the error means.
 | `--tree=minimal`, `--omit=tools,clangd` | where the rest goes, and what to leave out |
 | `--namespace=acme::rocket` | the C++ namespace |
 | `--cxx-std=20 --c-std=17` | the standards |
+| `--modules` | the sample library as a C++ module |
+| `--cross=arm-linux-gnueabihf,...`, `none` | the systems it can be cross-built for |
+| `--presets='{os}-{arch}-{compiler}-{type}'` | what the CMake presets are called |
 | `--deps=vcpkg`, `fetch`, `cpm`, `xrepo`, `conda`, `spack`, `system`, `none` | the package manager; `none` for a project that needs no package at all |
 | `--tests=gtest`, `doctest`, `boost`, `none` | the test framework |
 | `--ci=github`, `gitlab`, `azure`, `none` | the CI, or several of them |
@@ -131,11 +138,14 @@ pk config set new.tree minimal
 | `pk test [TYPE]` | build with tests and run them with ctest |
 | `pk watch [COMMAND]` | build, test or run again every time a file changes |
 | `pk debug [APP]` | the application in gdb or lldb |
-| `pk add lib NAME` | one more library, app, test, fuzz test, class or file |
+| `pk add lib NAME` | one more library, app, test, fuzz test, benchmark, class, module or file |
 | `pk stage` | install into `stage/`, check the package and write a report |
 | `pk dep ...` | add, change, remove, update and inspect third-party packages |
 | `pk coverage` | run the tests and show the lines they never ran |
 | `pk fuzz` | look for inputs that break the fuzz tests |
+| `pk bench` | run the benchmarks, and show what got slower since a saved run |
+| `pk abi` | whether the shared libraries still fit programs built with the last version |
+| `pk sbom` | every library of others in the project, with its license |
 | `pk bump minor` | raise the project's version |
 | `pk std [CXX [C]]` | show or set the project's C and C++ standards |
 | `pk generator [NAME]` | show or set the default CMake generator (`pk build -G NAME` for one tree) |
@@ -143,6 +153,7 @@ pk config set new.tree minimal
 | `pk ci add gitlab` | the files of one more CI |
 | `pk rename NAME` | a new name, everywhere the project has the old one |
 | `pk status` | the build trees, their options and dependency state |
+| `pk workspace build` | build (or test, format, ...) every project of a workspace, in the right order |
 | `pk doctor` | tools, versions and environment, with the fix for each problem |
 | `pk sync` | bring kit updates from QCDX into the project |
 | `pk full-clean` | remove everything the build generated |
@@ -184,6 +195,7 @@ pk add lib engine               # a library with its tests
 pk add app viewer --link=engine
 pk add class engine/Camera      # a header and a source
 pk add fuzz engine/scene        # a fuzz test
+pk add module engine/render     # a C++ module
 ```
 
 By hand it is not much more. Each kind of target lives in its own directory, named
@@ -267,9 +279,10 @@ pk build -x wasm32-emscripten        # also: aarch64-linux-gnu, x86_64-linux-mus
                                      # aarch64-linux-android, arm64-apple-ios, ...
 ```
 
-`pk` builds the host tools natively first, then the cross build. Binaries built
-for another system can't run here: tests are built but not run on cross
-builds. Every target: [`PLATFORMS.md`](docs/PLATFORMS.md).
+`pk` builds the host tools natively first, then the cross build. `pk test -x
+aarch64-linux-gnu` runs its tests in QEMU, `-x x86_64-mingw-w64` in Wine, WebAssembly
+in Node.js. `pk cross add` gives the project one more target: 32-bit ARM or x86,
+RISC-V, or one of your own. Every target: [`PLATFORMS.md`](docs/PLATFORMS.md).
 
 ## Verification and CI
 

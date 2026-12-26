@@ -87,8 +87,8 @@ SETTING_KEYS: Dict[str, Tuple[str, ...]] = {
 }
 CONDA_CHANNELS = ["conda-forge"]
 
-# Where QCDX knows a test framework from, per manager; the versions match the
-# ones the template's conan.lock pins. module_path goes on CMAKE_MODULE_PATH
+# Where QCDX knows a test framework and Google Benchmark from, per manager; the
+# versions match the ones the template's conan.lock pins. module_path goes on CMAKE_MODULE_PATH
 # (Catch2's 'include(Catch)'). vcpkg, conda and xrepo know them by their own
 # names; Spack calls GoogleTest 'googletest'.
 KNOWN: Dict[str, Dict[str, Dict[str, object]]] = {
@@ -96,11 +96,13 @@ KNOWN: Dict[str, Dict[str, Dict[str, object]]] = {
         "catch2": {"git": "https://github.com/catchorg/Catch2.git", "tag": "v3.8.1", "module_path": "extras"},
         "gtest": {"git": "https://github.com/google/googletest.git", "tag": "v1.17.0"},
         "doctest": {"git": "https://github.com/doctest/doctest.git", "tag": "v2.5.3", "module_path": "scripts/cmake"},
+        "benchmark": {"git": "https://github.com/google/benchmark.git", "tag": "v1.9.4"},
     },
     "cpm": {
         "catch2": {"source": "gh:catchorg/Catch2@3.8.1", "module_path": "extras"},
         "gtest": {"source": "gh:google/googletest@1.17.0"},
         "doctest": {"source": "gh:doctest/doctest@2.5.3", "module_path": "scripts/cmake"},
+        "benchmark": {"source": "gh:google/benchmark@1.9.4"},
     },
     "spack": {
         "gtest": {"spec": "googletest@1.17"},

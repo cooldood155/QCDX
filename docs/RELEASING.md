@@ -3,8 +3,8 @@
 *How a QCDX release is made, from the version bump to PyPI. A project made
 with `pk new` releases its own way: [`RELEASE.md`](../cmake/projectkit/docs/RELEASE.md).*
 
-A release is one tag. Pushing `vX.Y.Z` runs `release.yml`, which runs the
-whole `ci.yml` and then publishes the very files CI tested:
+A release is one tag. Pushing `vX.Y.Z` runs `release.yml`, which builds the
+files, tests them and then publishes those very files:
 
 | Where | What |
 | :-- | :-- |
@@ -107,6 +107,10 @@ The tag must be `v` plus exactly what `VERSION` says, or the `plan` job stops
 the release. `vX.Y.Z-rc.1` (anything after a `-`) is published as a
 pre-release.
 
+When this very commit passed `ci` in its pull request, the release's own run
+builds the files and tests only those, on Linux and Windows: five minutes, and no
+Mac to wait for. For any other commit it runs all of `ci`.
+
 ### 6. Approve the upload
 
 The `pypi` job waits on the `pypi` environment when it has required reviewers:
@@ -132,19 +136,31 @@ there.
 | Where | What to do |
 | :-- | :-- |
 | `plan` | the tag doesn't match `VERSION`. Delete the tag (`git push origin :vX.Y.Z`, `git tag -d vX.Y.Z`), fix, tag again. Nothing was published |
-| `ci` | nothing was published. Delete the tag, fix on `main`, tag again. When GitHub only had no machine for a job, leave it alone (see below) |
+| `ci` | nothing was published, so the tag can still move (see below). When GitHub only had no machine for a job, leave it alone (below that) |
 | `pypi` | nothing reached PyPI if the upload itself failed: re-run the job. PyPI never accepts the same file name twice, so a version that did reach PyPI can't be uploaded again; fix forward with the next patch |
 | `github` | PyPI has the release already: re-run the job; it only creates the GitHub release |
 | `template-sync` | re-run it, or run it by hand with the tag as `ref`. Its token (`TEMPLATE_REPO_TOKEN`) may have expired |
+
+The fix for a red `ci` gets a pull request like any other. When that is green,
+take the old tag away, then move `main` and tag again as in steps 4 and 5:
+
+```bash
+git push origin :vX.Y.Z
+git tag -d vX.Y.Z
+```
+
+A run for a tag isn't quite the same as one for a pull request: GitHub tells it
+the tag's name, and pk goes by that name when it makes a release. The tests
+don't get to see it (`tests/conftest.py`), for the tag is QCDX's and not their
+projects'.
 
 GitHub gives a job up when it finds no machine for it in 15 minutes: `The job
 was not acquired by Runner of type hosted`. It is short of arm64 Macs, at times
 for hours, so the one macOS job of `ci` asks for an Intel one. When there is none
 of those either, nothing is wrong and there is nothing to do. `ci-gate` starts
 `retry.yml`, which runs the job again until it gets its Mac, every second time
-an arm64 one (GitHub allows 50 tries, about 12 hours), and the release goes on
-from there. It is the same on a pull request, and for the stress test, which has
-one job on each kind.
+an arm64 one (GitHub allows 50 tries, about 12 hours). It is the same for the
+stress test, which has one job on each kind.
 
 ## One-time setup
 

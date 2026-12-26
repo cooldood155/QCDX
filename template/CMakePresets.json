@@ -470,7 +470,7 @@
       "targets": ["qcdx_codegen"] },
 
     { "name": "x86_64-linux-gnu-debug",
-      "configurePreset": "x86_64-linux-gnu-debug"},
+      "configurePreset": "x86_64-linux-gnu-debug" },
     { "name": "x86_64-linux-gnu-release",
       "configurePreset": "x86_64-linux-gnu-release" },
     { "name": "x86_64-linux-gnu-relwithdebinfo",
@@ -839,6 +839,7 @@
         }
       ]
     },
+
     {
       "name": "x86_64-linux-musl-debug",
       "steps": [
@@ -883,6 +884,7 @@
         }
       ]
     },
+
     {
       "name": "aarch64-linux-musl-debug",
       "steps": [
@@ -927,6 +929,7 @@
         }
       ]
     },
+
     {
       "name": "wasm32-emscripten-debug",
       "steps": [
@@ -971,6 +974,7 @@
         }
       ]
     },
+
     {
       "name": "aarch64-linux-android-debug",
       "steps": [
@@ -1015,6 +1019,7 @@
         }
       ]
     },
+
     {
       "name": "arm64-apple-ios-debug",
       "steps": [

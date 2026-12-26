@@ -24,6 +24,10 @@ A name that isn't an identifier is spelled as one inside them: the macros of
 in a source, where a user gets the version of the library that is really there and
 not of the headers it was built with; the template's has a function for it.
 
+Two files that pk writes are about the project's dependencies, not code: `pk sbom`
+puts `THIRD_PARTY_LICENSES.txt` and `NAME-VERSION.cdx.json` (an SBOM) in `build/`,
+and releases carry both ([`RELEASE.md`](../cmake/projectkit/docs/RELEASE.md#licenses-and-sbom)).
+
 ## `app_paths`: where the program and its files are
 
 Every application made with `pk_create_app` gets a generated
@@ -99,10 +103,11 @@ add_custom_command(TARGET myproject_app POST_BUILD
   VERBATIM)
 ```
 
-With a multi-config generator (Visual Studio, Ninja Multi-Config) the build
-tree has an extra `bin/<config>/` level, so `root` is only right once
-installed. CMake warns about it. The kit's presets use `Ninja`, which doesn't,
-and pk's trees hold one configuration each, where this doesn't happen.
+With a generator that has several configurations in one build tree (Visual
+Studio, Xcode, Ninja Multi-Config) programs are in `bin/Debug/` and
+`bin/Release/`, one folder deeper. The program knows its own configuration and
+leaves that folder out, so `root` is `build/<tree>` there as well. In trees pk
+makes there is no such folder: they hold one configuration each.
 
 ## How it works
 

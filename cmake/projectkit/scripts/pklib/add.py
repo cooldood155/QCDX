@@ -27,8 +27,10 @@ usage: {self} lib NAME [flag...]           a library: sample code, tests, pk_cre
        {self} app NAME [flag...]           an application: main and pk_create_app()
        {self} test NAME                    tests for a library that has none
        {self} fuzz [LIBRARY/]NAME          a fuzz test, which '{pk} fuzz' runs
+       {self} bench [LIBRARY/]NAME         a benchmark, which '{pk} bench' runs
        {self} class [LIBRARY/]NAME [flag...]   a class: a header and a source of a library
        {self} file [LIBRARY/]NAME [flag...]    a header and a source, with nothing in them yet
+       {self} module [LIBRARY/]NAME        a C++ module: its interface and a source
 
 Everything goes where the project's tree has it ('{pk} tree'), and is built
 by the next '{pk} build'. LIBRARY is only needed when there is more than one
@@ -40,6 +42,7 @@ flags:
   --header-only       lib: only headers; class, file: no source
   --sources           lib: compiled, in a project that is only headers so far
   --private           class, file: the header goes to the sources, not installed
+  --modules           lib: a C++ module instead of a header
   --namespace=NAME    the C++ namespace, a::b too
   --lang=c, c++       lib, app, file: the language, without it the project's
   --no-tests          lib: no tests for it
@@ -47,8 +50,9 @@ flags:
 
 A package is added with '{pk} dep add NAME/VERSION'."""
 
-KINDS = ("lib", "app", "test", "fuzz", "class", "file")
-SPELLED = {"library": "lib", "application": "app", "tests": "test", "cls": "class", "header": "file", "source": "file"}
+KINDS = ("lib", "app", "test", "fuzz", "bench", "class", "file", "module")
+SPELLED = {"library": "lib", "application": "app", "tests": "test", "cls": "class", "header": "file", "source": "file",
+           "benchmark": "bench"}
 
 
 class AddError(Exception):
@@ -67,6 +71,7 @@ class Flags(NamedTuple):
     lang: str
     tests: bool
     dry_run: bool
+    modules: bool = False
 
 
 def snake(name: str) -> str:
@@ -131,7 +136,8 @@ class Project:
         if not self.tree.has("sources"):
             return False
         folder = self.tree.folder("sources", library)
-        return any(name.lower().endswith(tuple(f".{ext}" for ext in pktree.SOURCE_EXTS)) for name in
+        return any(name.lower().endswith(tuple(f".{ext}" for ext in (*pktree.SOURCE_EXTS, *pktree.MODULE_EXTS)))
+                   for name in
                    self.code_in(folder)) or any(path.startswith(f"{folder}/") for path in self.files)
 
     def names_of(self, library: str) -> Names:
@@ -270,12 +276,15 @@ class Project:
                                      r"\g<1>\npk_project_setup()", "the call, after include(ProjectKit)")])
         # An application's own library is part of its programs, no package has it
         inside = not treecmd.installs(self.text("CMakeLists.txt") or "")
+        words, lang = Names(name, flags.namespace), self.lang(flags.lang)
+        if flags.modules:
+            self.modules_go(lang, only)
         self.need(*(["headers"] if only else ["headers", "sources"]))
         self.room("library", "headers", "sources", *(["tests"] if flags.tests else []))
         headers = self.tree.folder("headers", name)
         sources = self.tree.folder("sources", name)
-        words, lang = Names(name, flags.namespace), self.lang(flags.lang)
-        library = samples.Library(name, words.namespace, words.word, lang, identifier(self.name))
+        library = samples.Library(name, words.namespace, words.word, lang, identifier(self.name),
+                                  words.word if flags.modules else "")
         file_of = self.renamed(name)
         self.create(posixpath.join(headers, file_of(library.header)), samples.header(library, only=only))
         if not only:
@@ -286,7 +295,8 @@ class Project:
             lines.append("  LANGUAGE C")
         lines += ["  LOCKED_STATIC", "  NO_INSTALL"] if inside and not only else ["  NO_INSTALL"] if inside else []
         lines += ["  VERSION_HEADER"] if only else ["  REQUIRE_SOURCES"]
-        self.call("sources", "\n".join([*lines, "  REQUIRE_PUBLIC_HEADERS"]) + self.links(flags, ()).replace(
+        lines += [] if flags.modules else ["  REQUIRE_PUBLIC_HEADERS"]
+        self.call("sources", "\n".join(lines) + self.links(flags, ()).replace(
             "LINK_PRIVATE", "LINK_INTERFACE" if only else "LINK_PRIVATE") + ")\n")
         if not only and not inside:
             self.recipe(name, words.word.upper())
@@ -328,19 +338,19 @@ class Project:
         return samples.EMPTY_TESTS[framework].replace("@INCLUDE@", self.includes(name)).replace("@NAME@", name).replace(
             "@WORD@", identifier(name)), f"tests_{identifier(name).lower()}.cpp"
 
-    def fuzz(self, given: str) -> None:
-        """fuzz_NAME.cpp in the library's tests, which CMake makes a program of its own."""
+    def among_tests(self, kind: str, given: str, what: str) -> Tuple[str, str]:
+        """(library, name) of a file in a library's tests that CMake makes a program of its own."""
         *folders, name = [word for word in given.split("/") if word]
         libraries = self.named("library")
         library = "/".join(folders) if folders else self.name if self.name in libraries or not libraries else \
             libraries[0] if len(libraries) == 1 else ""
         if not library:
             raise AddError(f"which library is it for? {', '.join(libraries)}", code="PK106", status=2,
-                           fixes=[fix_hint(f"{self.pk} add fuzz {each}/{name}") for each in libraries[:3]])
+                           fixes=[fix_hint(f"{self.pk} add {kind} {each}/{name}") for each in libraries[:3]])
         if library not in libraries:
             right = closest(library, libraries)
             raise AddError(f"there is no library {library}" + (f"; did you mean {right}?" if right else ""),
-                           "a fuzz test links the library whose functions it calls",
+                           f"{what} links the library whose functions it calls",
                            [fix_hint(f"{self.pk} add lib {library}    (makes it, with tests)")])
         if not re.fullmatch(r"[\w.+-]+", name):
             raise AddError(f"'{name}' can't be the name of a file")
@@ -348,14 +358,104 @@ class Project:
         if library not in self.named("test"):
             self.room("test", "tests")
             self.call("tests", f"pk_create_test(NAME {library})\n")
+        return library, name
+
+    def fuzz(self, given: str) -> None:
+        """fuzz_NAME.cpp in the library's tests."""
+        library, name = self.among_tests("fuzz", given, "a fuzz test")
         lang = self.lang("", library)
         folder = self.tree.folder("tests", library)
         stem = name if re.search(r"(^|[._-])fuzz(er)?([._-]|$)", name) else f"fuzz_{name}"
         _header, ext = self.extensions(folder, folder, lang)
         self.create(posixpath.join(folder, f"{stem}.{ext}"), samples.fuzz_test(self.includes(library), lang, stem))
 
+    def bench(self, given: str) -> None:
+        """bench_NAME.cpp in the library's tests, with what the project has to measure it, or Google Benchmark. A
+        library in C needs none of that: its benchmark is a program that pk takes the time of."""
+        framework, there = self.framework(), self.packages()
+        library, name = self.among_tests("bench", given, "a benchmark")
+        kind = frameworks.BENCHMARK if frameworks.BENCHMARK in there else \
+            "catch2" if framework == "catch2" and framework in there else \
+            "none" if self.lang("", library) == "c" else frameworks.BENCHMARK
+        if kind == frameworks.BENCHMARK and kind not in there:
+            self.add_package(kind)
+        folder = self.tree.folder("tests", library)
+        stem = name if re.search(r"(^|[._-])bench(mark)?([._-]|$)", name) else f"bench_{name}"
+        _header, ext = self.extensions(folder, folder, "c" if kind == "none" else "c++")
+        version = self.version_of(library)
+        words = version or samples.Library(library, "", "", "c++", identifier(self.name))
+        self.create(posixpath.join(folder, f"{stem}.{ext}"),
+                    samples.benchmark(words, bool(version), self.includes(library), kind, name))
+
+    def modules_go(self, lang: str, only: bool = False) -> None:
+        """Stops where a C++ module can't be."""
+        from . import standards
+
+        if lang == "c":
+            raise AddError("modules are C++'s, and this is C", fixes=[
+                fix_hint(f"{self.pk} add lib NAME --lang=c++ --modules    (a C++ library with one)")])
+        if only:
+            raise AddError("a module is compiled, and this library is only headers", fixes=[
+                fix_hint(f"{self.pk} add lib NAME --sources --modules    (a compiled library with one)")])
+        wanted = standards.from_cmake(self.root)
+        if wanted and wanted.cxx in ("98", "11", "14", "17"):
+            raise AddError(f"modules need C++20, and this project is C++{wanted.cxx}", fixes=[
+                fix_run(["pk", "std", "20"], "C++20 for the project")])
+
+    def module_of(self, library: str) -> str:
+        """The module that a library's first interface file is for, '' when it has none."""
+        for key in ("headers", "sources"):
+            for path in sorted(treecmd.walk(self.root, self.tree.folder(key, library))) if self.tree.has(key) else ():
+                if path.lower().endswith(tuple(f".{ext}" for ext in pktree.MODULE_EXTS)):
+                    found = re.search(r"^[ \t]*export[ \t]+module[ \t]+([\w.]+)[ \t]*;", self.text(path) or "",
+                                      re.MULTILINE)
+                    if found:
+                        return found.group(1)
+        return ""
+
+    def module(self, given: str, flags: Flags) -> None:
+        """A module's interface and its source: where a library's headers and sources are, or in the app's folder."""
+        library, folders, name = self.belongs(given, "module")
+        lang = self.lang("", library)
+        apps = self.named("app")
+        inside = library in self.named("library")
+        if not inside and not apps:
+            raise AddError("this project has no library and no application to put it in",
+                           fixes=[fix_hint(f"{self.pk} add lib NAME --modules")])
+        library = library if inside else self.name if self.name in apps else apps[0]
+        self.modules_go(lang, inside and not self.compiled(library))
+        if not re.fullmatch(r"[A-Za-z_]\w*", name) or any(not re.fullmatch(r"[A-Za-z_]\w*", each) for each in folders):
+            raise AddError(f"'{given}' can't be the name of a module", "letters, digits and _, a letter first")
+        words = self.names_of(library) if inside else Names(library)
+        words = Names(library, flags.namespace) if flags.namespace else words
+        sources = self.tree.folder("sources" if inside else "apps", library)
+        headers = self.tree.folder("headers", library) if inside and self.tree.has("headers") else sources
+        names = [file.lower() for folder in {headers, sources} for file in self.code_in(folder)]
+        ext = max(pktree.MODULE_EXTS, key=lambda each: sum(file.endswith(f".{each}") for file in names))
+        module = ".".join([words.word, *folders, name])
+        self.create(posixpath.join(headers, *folders, f"{name}.{ext}"),
+                    samples.module_interface(module, words.namespace, f"{library}/export.hpp" if inside else ""))
+        self.create(posixpath.join(sources, *folders, f"{name}.{self.extensions(sources, sources, 'c++')[1]}"),
+                    samples.module_source(module, words.namespace))
+
+    def belongs(self, given: str, what: str) -> Tuple[str, List[str], str]:
+        """The library, the folders in it and the name that ENGINE/math/NAME says; no library in an application."""
+        libraries = self.named("library")
+        *folders, name = [word for word in given.replace("::", "/").split("/") if word]
+        if folders and folders[0] in libraries:
+            return folders[0], folders[1:], name
+        if self.name in libraries or len(libraries) == 1:
+            return self.name if self.name in libraries else libraries[0], folders, name
+        if libraries:
+            raise AddError(f"in which library? {', '.join(libraries)}", fixes=[
+                fix_hint(f"{self.pk} add {what} {each}/{given}") for each in libraries[:3]], code="PK106", status=2)
+        return "", folders, name
+
     def includes(self, library: str) -> str:
-        """The #include of a library's first public header."""
+        """The #include of a library's first public header, or the import of its module."""
+        module = self.module_of(library)
+        if module:
+            return f"import {module};"
         headers = sorted(path for path in treecmd.walk(self.root, self.tree.folder("headers", library))
                          if pktree.is_code(path) and (self.tree.place(path) or (None,))[0] == "headers") \
             if self.tree.has("headers") else []
@@ -398,7 +498,8 @@ class Project:
         """The library as the samples call it, when it has their version()."""
         for lang in samples.LANGS:
             words = self.names_of(library)
-            made = samples.Library(library, words.namespace, words.word, lang, identifier(self.name))
+            made = samples.Library(library, words.namespace, words.word, lang, identifier(self.name),
+                                   self.module_of(library) if lang == "c++" else "")
             text = self.text(posixpath.join(self.tree.folder("headers", library), self.renamed(library)(made.header)))
             if ("version()" if lang == "c++" else f"{words.word}_version(void)") in (text or ""):
                 return made
@@ -406,18 +507,7 @@ class Project:
 
     def file(self, given: str, flags: Flags, is_class: bool) -> None:
         """A header and a source in a library's folders, or in the app's."""
-        libraries = self.named("library")
-        *folders, name = [word for word in given.replace("::", "/").split("/") if word]
-        if folders and folders[0] in libraries:
-            library, folders = folders[0], folders[1:]
-        elif self.name in libraries or len(libraries) == 1:
-            library = self.name if self.name in libraries else libraries[0]
-        elif libraries:
-            raise AddError(f"in which library? {', '.join(libraries)}", fixes=[
-                fix_hint(f"{self.pk} add {'class' if is_class else 'file'} {each}/{given}") for each in libraries[:3]],
-                code="PK106", status=2)
-        else:
-            library = ""
+        library, folders, name = self.belongs(given, "class" if is_class else "file")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*" if is_class else r"[\w.+-]+", name):
             raise AddError(f"'{name}' can't be the name of a {'class' if is_class else 'file'}",
                            "letters, digits and _, a letter first" if is_class else "")
@@ -501,12 +591,15 @@ class Project:
             return frameworks.DEFAULT
         return next((name for name in frameworks.PACKAGES if name in self.packages()), "none")
 
-    def add_package(self, framework: str) -> None:
+    def add_package(self, name: str) -> None:
         import json
 
+        from . import managers
+
         data = json.loads(self.text(self.tree.rel("deps")) or '{"schema": 1}')
-        data.setdefault("packages", {})[framework] = frameworks.PACKAGES[framework]
+        data.setdefault("packages", {})[name] = frameworks.package(name, managers.default_of(data))
         data["packages"] = dict(sorted(data["packages"].items()))
+        managers.fill_known(data)
         self.files[self.tree.rel("deps")] = json.dumps(data, indent=2) + "\n"
 
     def recipe(self, name: str, upper: str) -> None:
@@ -580,7 +673,7 @@ def parse(args: List[str], self_name: str) -> Tuple[List[str], Flags]:
     words: List[str] = []
     values = {"link": None, "namespace": "", "lang": ""}  # type: Dict[str, Optional[str]]
     switches = {"--header-only": False, "--sources": False, "--private": False, "--no-tests": False,
-                "--dry-run": False}
+                "--dry-run": False, "--modules": False}
     for arg in args:
         key, sep, value = arg.partition("=")
         if sep and key[2:] in values and key.startswith("--"):
@@ -602,7 +695,7 @@ def parse(args: List[str], self_name: str) -> Tuple[List[str], Flags]:
     link = None if values["link"] is None else [
         word for word in re.split(r"[,\s]+", str(values["link"])) if word and word != "none"]
     return words, Flags(link, switches["--header-only"], switches["--sources"], switches["--private"], spaces, lang,
-                        not switches["--no-tests"], switches["--dry-run"])
+                        not switches["--no-tests"], switches["--dry-run"], switches["--modules"])
 
 
 def run_add(root: str, self_name: str, args: List[str]) -> int:
@@ -621,6 +714,10 @@ def run_add(root: str, self_name: str, args: List[str]) -> int:
         raise AddError(f"add {kind}: {'one name at a time' if len(words) > 2 else 'what is its name?'}", code="PK106",
                        status=2, fixes=[fix_hint(f"{self_name} {kind} {'NAME' if len(words) < 2 else words[1]}")])
     name = words[1]
+    if flags.modules and kind != "lib":
+        raise AddError(f"add {kind}: --modules is for a library", code="PK102", status=2, fixes=[
+            fix_hint(f"{self_name} module {name}    (a module in a library there is)"),
+            fix_hint(f"{self_name} lib {name} --modules    (a library made of one)")])
     try:
         project = Project(root, pktree.load(root), self_name)
     except TreeError as error:
@@ -633,6 +730,10 @@ def run_add(root: str, self_name: str, args: List[str]) -> int:
         project.test(name)
     elif kind == "fuzz":
         project.fuzz(name)
+    elif kind == "bench":
+        project.bench(name)
+    elif kind == "module":
+        project.module(name, flags)
     else:
         project.file(name, flags, kind == "class")
     project.finish()
@@ -649,7 +750,7 @@ def run_add(root: str, self_name: str, args: List[str]) -> int:
         out("dry run: nothing changed")
         return 0
     project.save()
-    then = {"lib": "build", "app": f"run {name}", "test": "test", "fuzz": "fuzz"}.get(kind, "build")
+    then = {"lib": "build", "app": f"run {name}", "test": "test", "fuzz": "fuzz", "bench": "bench"}.get(kind, "build")
     out(f"next: {project.pk} {then}")
     return 0
 

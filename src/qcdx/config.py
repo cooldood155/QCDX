@@ -135,6 +135,21 @@ def cis(value: str) -> str:
         return f"is any of {', '.join(known.CIS)}, or none"
 
 
+def cross_choice(value: str) -> str:
+    from .new import kit_module
+
+    known = kit_module("crosses")
+    wrong = [word for word in words(value) if word not in ("none", "default") and not known.find(word)]
+    return f"is 'pk cross' targets, like {', '.join(known.STANDARD[:3])}, or none" if wrong else ""
+
+
+def presets_choice(value: str) -> str:
+    from .new import kit_module
+
+    problem = kit_module("presets").problem(value)
+    return f"is a pattern for preset names ({problem})" if problem else ""
+
+
 def kind_choice(value: str) -> str:
     from .new import kit_module
 
@@ -185,6 +200,10 @@ KEYS = (
         "shows", kit_choice),
     Key("new.ide", "IDE files new projects get, comma separated: vscode, vs", ides),
     Key("new.ci", "CI files new projects get, comma separated: github, gitlab, azure, or none", cis),
+    Key("new.modules", "write the sample of new C++ projects as a C++ module (on, off)", switch),
+    Key("new.cross", "the cross targets of new projects, comma separated, or none", cross_choice),
+    Key("new.presets", "what the presets of new projects are called: {target}-{type}, [{target}-]{type}, "
+        "{os}-{arch}-{compiler}-{type}", presets_choice),
 )
 NAMES = [key.name for key in KEYS]
 

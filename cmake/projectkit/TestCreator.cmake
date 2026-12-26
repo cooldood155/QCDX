@@ -120,26 +120,27 @@ function(_pk_test_register target framework label dll_dirs)
   endif()
 endfunction()
 
-# A file named for it (fuzz_parse.cpp, parse_fuzz.cpp) that has libFuzzer's
-# entry point is a fuzz test, a program of its own: takes those out of a list.
-function(_pk_test_split_fuzz LIST_VAR OUT_VAR)
+# Takes the files that are a program of their own out of a list: named for it
+# (fuzz_parse.cpp, parse_fuzz.cpp), with a line in them that makes them one. Any
+# other file of such a name is part of the unit tests.
+function(_pk_test_split LIST_VAR OUT_VAR word line)
   set(tests "")
-  set(fuzz "")
+  set(found "")
   foreach(path IN LISTS ${LIST_VAR})
     get_filename_component(stem "${path}" NAME_WLE)
-    if(stem MATCHES "(^|[._-])fuzz(er)?([._-]|$)")
+    if(stem MATCHES "(^|[._-])${word}([._-]|$)")
       # CMake looks again when it changes, not only when a file comes or goes
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
-      file(STRINGS "${path}" entry REGEX "LLVMFuzzerTestOneInput" LIMIT_COUNT 1)
+      file(STRINGS "${path}" entry REGEX "${line}" LIMIT_COUNT 1)
       if(entry)
-        list(APPEND fuzz "${path}")
+        list(APPEND found "${path}")
         continue()
       endif()
     endif()
     list(APPEND tests "${path}")
   endforeach()
   set(${LIST_VAR} "${tests}" PARENT_SCOPE)
-  set(${OUT_VAR} "${fuzz}" PARENT_SCOPE)
+  set(${OUT_VAR} "${found}" PARENT_SCOPE)
 endfunction()
 
 # The kit's main() for the fuzz test in a file, as objects: compiled once, and
@@ -171,6 +172,7 @@ function(_pk_test_links target library)
   pk_project_prefix(prefix)
   target_compile_features(${target} PRIVATE
     cxx_std_${${prefix}_CXX_STANDARD})
+  _pk_scan_modules(${target})
 
   if(private_includes)
     target_include_directories(${target} PRIVATE ${private_includes})
@@ -258,6 +260,101 @@ function(_pk_test_create_fuzz NAME library dll_dirs)
   endforeach()
 endfunction()
 
+# What measures the benchmark in a file: Google Benchmark, Catch2, or nothing
+# but the time the program takes, when it has a main() of its own. One that
+# doesn't say so has what the project has.
+function(_pk_test_bench_kind OUT_VAR source framework google)
+  file(STRINGS "${source}" lines REGEX "include[ \t]*[<\"](benchmark|catch2)/|(^|[^A-Za-z0-9_])main[ \t]*\\(")
+  if(lines MATCHES "[<\"]benchmark/")
+    set(kind benchmark)
+  elseif(lines MATCHES "[<\"]catch2/")
+    set(kind catch2)
+  elseif(lines)
+    set(kind none)
+  elseif(NOT google AND framework STREQUAL "catch2")
+    set(kind catch2)
+  else()
+    set(kind benchmark)
+  endif()
+
+  file(RELATIVE_PATH shown "${PROJECT_SOURCE_DIR}" "${source}")
+  if(kind STREQUAL "benchmark" AND NOT google)
+    message(FATAL_ERROR
+      "'${shown}' is a benchmark, and the project has nothing to measure it with. "
+      "'pk dep add benchmark' adds Google Benchmark.")
+  elseif(source MATCHES "\\.c$" AND NOT kind STREQUAL "none")
+    message(FATAL_ERROR
+      "'${shown}' is C, and what it is measured with is C++. Call it "
+      ".cpp, or give it a main() of its own.")
+  endif()
+  set(${OUT_VAR} "${kind}" PARENT_SCOPE)
+endfunction()
+
+# A program for each benchmark of NAME, <NAME>_<its file's name>. Only 'pk
+# bench' turns them on (<PREFIX>_BUILD_BENCHMARKS), and runs them.
+function(_pk_test_create_bench NAME library dll_dirs framework)
+  # The package that has Google Benchmark, or the target when the project found it
+  set(google "")
+  foreach(name IN ITEMS benchmark::benchmark_main benchmark::benchmark)
+    pk_get_state(DEPS_TARGET_OWNER_${name} owner)
+    if(TARGET ${name})
+      set(owner "${name}")
+    endif()
+    if(owner AND NOT google)
+      set(google "${owner}")
+    endif()
+  endforeach()
+
+  foreach(source IN LISTS ARGN)
+    _pk_test_bench_kind(kind "${source}" "${framework}" "${google}")
+    set(link "")
+    if(kind STREQUAL "benchmark")
+      if(NOT TARGET benchmark::benchmark)
+        # From source it would build its own tests, and with -Werror
+        set(BENCHMARK_ENABLE_TESTING OFF)
+        set(BENCHMARK_ENABLE_WERROR OFF)
+        set(BENCHMARK_ENABLE_INSTALL OFF)
+        pk_deps_find(${google})
+      endif()
+      set(link benchmark::benchmark)
+      if(TARGET benchmark::benchmark_main)
+        list(PREPEND link benchmark::benchmark_main)
+      endif()
+    elseif(kind STREQUAL "catch2")
+      _pk_test_framework_setup("${NAME}" catch2)
+      set(link ${_pk_test_link})
+    endif()
+
+    cmake_path(GET source STEM LAST_ONLY stem)
+    cmake_path(GET source PARENT_PATH folder)
+    set(target "${NAME}_${stem}")
+    add_executable(${target} "${source}")
+    _pk_test_links(${target} ${library} ${link})
+
+    if(NOT TARGET ${PROJECT_NAME}_benchmarks)
+      add_custom_target(${PROJECT_NAME}_benchmarks)
+    endif()
+    add_dependencies(${PROJECT_NAME}_benchmarks ${target})
+
+    add_test(NAME ${target} COMMAND ${target} WORKING_DIRECTORY "${folder}")
+    set_tests_properties(${target} PROPERTIES
+      LABELS "bench"
+      RUN_SERIAL TRUE
+      ENVIRONMENT "PK_BENCHMARK=${kind}")
+    foreach(dir IN LISTS dll_dirs)
+      set_property(TEST ${target} APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${dir}")
+    endforeach()
+    if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+      set_tests_properties(${target} PROPERTIES DISABLED TRUE)
+    endif()
+
+    message(STATUS
+      "${PROJECT_NAME}: benchmark '${stem}' of '${library}' built with target "
+      "name of '${target}'.")
+  endforeach()
+endfunction()
+
 function(pk_create_test)
   set(options
     NO_DEFAULT_LINKS
@@ -318,13 +415,17 @@ function(pk_create_test)
   pk_collect_components(${ARG_NAME}
     SOURCE_DIR "${ARG_SOURCE_DIR}" ${source_part}
     OUT_SOURCES globbed_sources
-    OUT_PRIVATE_HEADERS globbed_private_headers)
+    OUT_PRIVATE_HEADERS globbed_private_headers
+    OUT_MODULES modules)
+  foreach(module IN LISTS modules)
+    _pk_modules_check("the tests of '${ARG_NAME}'" "${module}")
+  endforeach()
 
   if(ARG_SOURCES AND globbed_sources)
     list(REMOVE_ITEM globbed_sources ${ARG_SOURCES})
   endif()
   list(APPEND ARG_SOURCES ${globbed_sources})
-  _pk_test_split_fuzz(ARG_SOURCES fuzz_sources)
+  _pk_test_split(ARG_SOURCES fuzz_sources "fuzz(er)?" "LLVMFuzzerTestOneInput")
   foreach(source IN LISTS fuzz_sources)  # what one is given can be code too
     cmake_path(GET source STEM LAST_ONLY stem)
     cmake_path(GET source PARENT_PATH folder)
@@ -332,8 +433,10 @@ function(pk_create_test)
     list(FILTER ARG_SOURCES EXCLUDE REGEX "^${corpus}")
     list(FILTER fuzz_sources EXCLUDE REGEX "^${corpus}")
   endforeach()
+  _pk_test_split(ARG_SOURCES bench_sources "bench(mark)?"
+    "BENCHMARK|benchmark::|(^|[^A-Za-z0-9_])main[ \t]*\\(")
 
-  if(NOT ARG_SOURCES AND NOT fuzz_sources)
+  if(NOT ARG_SOURCES AND NOT fuzz_sources AND NOT bench_sources)
     message(FATAL_ERROR
       "pk_create_test (func): no test sources found for '${ARG_NAME}' in "
       "'${ARG_SOURCE_DIR}' and none were given via 'SOURCES'.")
@@ -357,15 +460,18 @@ function(pk_create_test)
 
   pk_toolchain_dll_dirs(dll_dirs)
 
+  list(GET library_variants 0 library)
+  if("${ARG_NAME}_static" IN_LIST library_variants)
+    set(library "${ARG_NAME}_static")
+  endif()
   if(fuzz_sources)
-    list(GET library_variants 0 library)
-    if("${ARG_NAME}_static" IN_LIST library_variants)
-      set(library "${ARG_NAME}_static")
-    endif()
     _pk_test_create_fuzz("${ARG_NAME}" "${library}" "${dll_dirs}" ${fuzz_sources})
-    if(NOT ARG_SOURCES)
-      return()
-    endif()
+  endif()
+  if(bench_sources AND ${prefix}_BUILD_BENCHMARKS)
+    _pk_test_create_bench("${ARG_NAME}" "${library}" "${dll_dirs}" "${ARG_FRAMEWORK}" ${bench_sources})
+  endif()
+  if(NOT ARG_SOURCES)
+    return()
   endif()
 
   _pk_test_framework_setup("${ARG_NAME}" "${ARG_FRAMEWORK}")
@@ -380,10 +486,11 @@ function(pk_create_test)
     endif()
 
     add_executable(${test_target} ${ARG_SOURCES})
+    pk_identifier(file_set "${test_target}")
+    string(TOLOWER "${file_set}" file_set)
+    _pk_add_modules(${test_target} PRIVATE ${file_set}_modules "${ARG_BASE_DIR}" ${modules})
 
     if(globbed_private_headers)
-      pk_identifier(file_set "${test_target}")
-      string(TOLOWER "${file_set}" file_set)
       target_sources(${test_target}
         PRIVATE
           FILE_SET    ${file_set}_headers

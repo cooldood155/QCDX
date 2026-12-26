@@ -207,6 +207,16 @@ school, ask IT.""",
                     "kit:PK.md#limits")),
 
     # tools and the machine
+    "PK217": Entry("no workspace here", """\
+'pk workspace' works on the projects below a folder with a .pk/workspace.conf,
+and there is none here or above. 'pk workspace init' in the folder that has your
+projects makes it one.""", ("kit:PK.md#workspaces",)),
+    "PK218": Entry("workspace can't be used", """\
+What .pk/workspace.conf lists doesn't work out: a folder that isn't there or has
+no project in it, two projects of one name (a package has to be one of them),
+projects that need each other in a ring, or a line pk doesn't know. The message
+names it, 'pk workspace list' shows them all.""", ("kit:PK.md#workspaces",)),
+
     "PK300": Entry("tool missing", """\
 A program the command runs is not on PATH, not named by PK_<TOOL> (PK_CMAKE,
 PK_NINJA, ...) and not where its installers put it. The fix line is the usual
@@ -377,6 +387,13 @@ its hash (the 'actual' one in the message) in deps.json.""",
                    ("kit:PK_DEP.md#package-managers",)),
 
     # build
+    "PK508": Entry("C++ modules need newer tools", """\
+A file that ends in .cppm (or .ixx, .mpp, .ccm, .cxxm) is a C++ module. CMake
+builds them from 3.28 on, with Ninja 1.11 or Visual Studio 2022, in C++20 or
+newer, with GCC 14, Clang 16 (and its clang-scan-deps) or Visual Studio 2022
+17.4. Xcode's Clang can't say what a file imports, so there it takes
+Homebrew's llvm. The message says which of these is missing here.""",
+                   ("kit:CMAKE.md#modules", f"{CMAKE}/manual/cmake-cxxmodules.7.html")),
     "PK600": Entry("compile error", """\
 The compiler stopped on an error in the source. The first error is shown
 with its file and line; fix that one first, later errors often follow from
@@ -446,7 +463,7 @@ the failed ones again. 'pk test -R NAME' runs the tests matching NAME.""",
     "PK701": Entry("nothing to run", """\
 pk did not find the executable to run: no app directories, or the build made
 no executable by that name. The message lists what the build did make. For
-'pk test' and 'pk fuzz': no test matches the filter, or there is none.""",
+'pk test', 'pk fuzz' and 'pk bench': none matches the name, or there is none.""",
                    ("kit:PK.md#commands",)),
     "PK702": Entry("the installed package failed a check", """\
 'pk stage' installs the project into stage/ and uses it the way another project
@@ -468,6 +485,29 @@ tree of its own. A debugger stops where it happens: 'bt' in gdb and lldb.""",
 Fewer than '--min' asks for, or none at all: tests that link nothing of the
 project count nothing. The NOT RUN column names the lines.""",
                    ("kit:PK.md#commands",)),
+    "PK705": Entry("a benchmark got slower, or failed", """\
+'pk bench --compare=FILE --limit=PERCENT': one of the benchmarks takes longer
+than in the saved run, by more than that. The table has every change; one that
+says 'within the spread' is no bigger than what differs from run to run, and a
+file from another computer or compiler compares those too. When it has to take
+longer now, save the results again. Or a benchmark's program ended with an
+error (a REQUIRE() in it that fails): then its output says why.""",
+                   ("kit:PK.md#benchmarks",)),
+    "PK706": Entry("programs of an older version can't use this one", """\
+'pk abi' compared this version's shared libraries with an older one's. A
+function that is gone is missing when a program built with the older version
+starts; a type whose size or members changed is read in the wrong places, and
+nobody says so. Either keep both (add functions instead of changing them,
+keep a class's members out of its header), or let the version say it: another
+major version, below 1.0 another minor one, is what programs are built again
+for. The report has every change.""",
+                   ("kit:PK.md#shared-libraries", "https://semver.org")),
+    "PK707": Entry("no older version to compare with", """\
+'pk abi' takes the older version from git: the newest tag vX.Y.Z unless you
+name one. There is no git here, no such tag (a CI that clones only the last
+commit has none: 'git fetch --tags', or fetch-depth: 0), or that version can't
+be built on this machine.""",
+                   ("kit:PK.md#shared-libraries",)),
     "PK800": Entry("repository not ready for sync", """\
 'pk sync' makes one commit that holds only the kit update, so the repository
 must be in a state where that is possible: at least one commit, no merge in
@@ -533,6 +573,10 @@ own output is above it: a mirror that is down for the moment, a package this
 system calls something else, or a target that needs another system. 'pk ci add'
 keeps a CI file that is there and not the one it would write.""",
                    ("kit:CI.md",)),
+    "PK912": Entry("pk workspace failed", """\
+Either a command failed in one of the projects, and its own error is above; or
+the message says what 'pk workspace' refused: a folder with no project in it, a
+name no project has, a workspace that is there already.""", ("kit:PK.md#workspaces",)),
     "PK999": Entry("a bug in pk", """\
 pk stopped on something it does not handle. It is pk's fault, not your
 project's: please report it, with the log the message names (it says where in
@@ -627,6 +671,8 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK214": "rename the folder, or move the project out of it",
     "PK215": "look at the file the message names, then run it again",
     "PK216": "allow the program in Windows Security    (pk explain PK216 says where)",
+    "PK217": "pk workspace init    (in the folder above your projects)",
+    "PK218": "pk workspace list    (the projects, and what each one uses)",
     "PK300": "{pk} doctor    (every tool, and how to install the missing ones)",
     "PK301": "run it on a system that has it",
     "PK302": "--yes answers yes",
@@ -654,6 +700,7 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK505": "{pk} build    (installs the dependencies again)",
     "PK506": "put the files back, or drop the REQUIRE_ option",
     "PK507": "check the url; a new archive you trust: its sha256 into deps.json",
+    "PK508": "{pk} build --toolchain=NAME    (another compiler; {pk} help build)",
     "PK600": "fix the first error; {pk} build -v shows the compiler's command",
     "PK601": "define it, add its source to the target, or link the library that has it",
     "PK602": "check the #include, deps.json, and the target's include directories",
@@ -669,6 +716,9 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK702": "look at the first FAIL line above, and what is printed over it",
     "PK703": "{pk} run --variant=asan --sanitize=address,undefined    (names the line)",
     "PK704": "test the lines NOT RUN names    ({pk} add test NAME starts a file)",
+    "PK705": "{pk} bench --save=FILE    (when it has to take longer now)",
+    "PK706": "{pk} bump major    (below 1.0: minor)",
+    "PK707": "{pk} abi COMMIT    (a tag, a branch or a commit to compare with)",
     "PK800": "commit or stash, then {pk} sync",
     "PK801": "{pk} sync --from /path/to/QCDX",
     "PK802": "{pk} sync --base COMMIT",
@@ -685,6 +735,7 @@ DEFAULT_FIX: Dict[str, str] = {
     "PK909": "pk eject --help",
     "PK910": "{pk} add help",
     "PK911": "{pk} ci help",
+    "PK912": "pk workspace --help",
     "PK999": f"report it, with the log: {REPO_URL}/issues",
 }
 

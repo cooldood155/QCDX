@@ -4,7 +4,7 @@ QCDX is three things kept in one version (`cmake/projectkit/VERSION`):
 
 | Part | Where | What it is |
 | :-- | :-- | :-- |
-| the global `pk` | `src/qcdx/` | `pk new`, `pk list`, `pk tree`, `pk config`, `pk kit`, `pk adopt`, `pk eject`; inside a project it runs the project's own `pk.py` |
+| the global `pk` | `src/qcdx/` | `pk new`, `pk workspace`, `pk list`, `pk tree`, `pk config`, `pk kit`, `pk adopt`, `pk eject`; inside a project it runs the project's own `pk.py` |
 | the kit | `cmake/projectkit/`, `scripts/*.py` | CMake modules and `pklib/` (Python): what every project vendors and `pk sync` updates |
 | the template | `template/` | what `pk new` copies before renaming it |
 

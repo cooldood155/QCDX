@@ -141,6 +141,7 @@ function(pk_link_targets)
     if(ARG_LINK_INTERFACE)
       target_link_libraries(${t} INTERFACE ${ARG_LINK_INTERFACE})
     endif()
+    _pk_scan_linked(${t} ${ARG_LINK_PUBLIC} ${ARG_LINK_PRIVATE})
   endforeach()
 endfunction()
 
@@ -179,6 +180,45 @@ function(_pk_forget)
   endforeach()
 endfunction()
 
+# The flags of a target while the project itself is built: an installed library
+# asks what uses it for none of its warnings and hardening. A program compiles
+# the modules of a package with what the package says, and Clang refuses one that
+# was compiled with other flags than the program.
+function(_pk_only_here TARGET)
+  foreach(property IN ITEMS INTERFACE_COMPILE_OPTIONS INTERFACE_COMPILE_DEFINITIONS)
+    get_target_property(flags ${TARGET} ${property})
+    if(flags)
+      set_property(TARGET ${TARGET} PROPERTY ${property} "$<BUILD_INTERFACE:${flags}>")
+    endif()
+  endforeach()
+endfunction()
+
+# Visual Studio's and Intel's compilers get a new standard late, CMake learns
+# its flag later still, and Conan has no setting for it at all: it is given the
+# standard before (pk does that). What the project asked for counts when there is
+# a flag for it, and the one before when there is none.
+function(_pk_late_standard LANGUAGE NEW BEFORE)
+  set(variable CMAKE_${LANGUAGE}_STANDARD)
+  if(NOT CMAKE_${LANGUAGE}_COMPILER_ID MATCHES "^(MSVC|IntelLLVM)$"
+      OR NOT ${PK_PREFIX}_${LANGUAGE}_STANDARD STREQUAL "${NEW}"
+      OR NOT "${${variable}}" MATCHES "^(${NEW}|${BEFORE})?$"
+      OR DEFINED CACHE{${variable}})
+    return()
+  endif()
+
+  if(CMAKE_${LANGUAGE}${NEW}_STANDARD_COMPILE_OPTION)
+    set(${variable} "${NEW}" PARENT_SCOPE)
+    return()
+  endif()
+
+  set(${variable} "${BEFORE}" PARENT_SCOPE)
+  string(REPLACE "CXX" "C++" name "${LANGUAGE}")
+  set(compiler "${CMAKE_${LANGUAGE}_COMPILER_ID} ${CMAKE_${LANGUAGE}_COMPILER_VERSION}")
+  set(note "${name}${NEW} is built as ${name}${BEFORE}: CMake ${CMAKE_VERSION} has no flag for it with ${compiler}")
+  message(STATUS "ProjectKit: ${note}")
+  set_property(CACHE PK_STANDARDS_NOTE APPEND PROPERTY VALUE "${note}")
+endfunction()
+
 macro(pk_project_setup)
   set(_pk_one_value_args CXX_STANDARD C_STANDARD LIBRARY_TYPE)
   cmake_parse_arguments(_PK "" "${_pk_one_value_args}" "" ${ARGN})
@@ -208,6 +248,7 @@ macro(pk_project_setup)
     ${PROJECT_IS_TOP_LEVEL})
   option(${PK_PREFIX}_BUILD_TESTS "Build ${PROJECT_NAME} tests"
     ${PROJECT_IS_TOP_LEVEL})
+  option(${PK_PREFIX}_BUILD_BENCHMARKS "Build the benchmarks among ${PROJECT_NAME}'s tests" OFF)
   option(${PK_PREFIX}_INSTALL "Generate ${PROJECT_NAME} install rules"
     ${PROJECT_IS_TOP_LEVEL})
   option(${PK_PREFIX}_WERROR "Treat warnings as errors" OFF)
@@ -246,6 +287,10 @@ macro(pk_project_setup)
   pk_cached_setting(${PK_PREFIX}_C_STANDARD "${_PK_C_STANDARD}" 23
     "C standard the project requires")
   set_property(CACHE ${PK_PREFIX}_C_STANDARD PROPERTY STRINGS 99 11 17 23)
+
+  set(PK_STANDARDS_NOTE "" CACHE INTERNAL "")  # pk shows it
+  _pk_late_standard(CXX 26 23)
+  _pk_late_standard(C 23 17)
 
   if(CMAKE_CXX_STANDARD)
     set(${PK_PREFIX}_CXX_STANDARD ${CMAKE_CXX_STANDARD})
@@ -303,6 +348,8 @@ macro(pk_project_setup)
 
   pk_add_warnings_target()
   pk_add_options_target()
+  _pk_only_here(${PROJECT_NAME}_warnings)
+  _pk_only_here(${PROJECT_NAME}_options)
   pk_setup_static_analysis()
   pk_setup_tooling()
 

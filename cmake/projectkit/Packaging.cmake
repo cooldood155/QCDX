@@ -159,10 +159,20 @@ function(pk_install_package)
     install(TARGETS ${ARG_INTERFACE_TARGETS} EXPORT ${ARG_EXPORT_SET})
   endif()
 
+  # What says how a consumer builds the modules is written next to the targets
+  get_property(modules GLOBAL PROPERTY PK_${PROJECT_NAME}_PACKAGE_MODULES:${ARG_EXPORT_SET})
+  set(modules_dir "")
+  set(PK_PACKAGE_MODULES FALSE)
+  if(modules)
+    set(modules_dir CXX_MODULES_DIRECTORY cxx-modules)
+    set(PK_PACKAGE_MODULES TRUE)
+  endif()
+
   install(EXPORT ${ARG_EXPORT_SET}
     NAMESPACE   "${ARG_NAMESPACE}"
     FILE        "${ARG_EXPORT_SET}.cmake"
-    DESTINATION "${cmake_dir}")
+    DESTINATION "${cmake_dir}"
+    ${modules_dir})
 
   set(PK_PACKAGE_NAME "${ARG_PACKAGE}")
   set(PK_EXPORT_FILE "${ARG_EXPORT_SET}.cmake")
@@ -201,6 +211,13 @@ function(pk_install_package)
         "  include(\"\${CMAKE_CURRENT_LIST_DIR}/${dependencies_file}\")")
     endif()
   endif()
+  if(modules AND NOT config_template_text MATCHES "PK_PACKAGE_MODULES")
+    message(NOTICE
+      "${ARG_CONFIG_TEMPLATE} is from before QCDX 0.8.0: a program that uses a "
+      "package with both the static and the shared library can't import their "
+      "modules through ${ARG_PACKAGE}::NAME. Take the if(@PK_PACKAGE_MODULES@) "
+      "of the kit's templates/PackageConfig.cmake.in over.")
+  endif()
 
   configure_package_config_file(
     "${ARG_CONFIG_TEMPLATE}"
@@ -235,6 +252,22 @@ function(pk_install_package)
       TEMPLATE    "${ARG_PKGCONFIG_TEMPLATE}"
       REQUIRES    ${ARG_PKGCONFIG_REQUIRES})
   endif()
+endfunction()
+
+# A Conan package has the licenses of what is in it in its licenses/ folder.
+# 'pk package' says in PK_INSTALL_LICENSES which command writes them, for a build
+# tree, and an install without that does nothing here
+function(_pk_install_licenses)
+  if(NOT PROJECT_IS_TOP_LEVEL)
+    return()
+  endif()
+  install(CODE "
+  set(write_licenses \"\$ENV{PK_INSTALL_LICENSES}\")
+  if(NOT write_licenses STREQUAL \"\")
+    file(MAKE_DIRECTORY \"${CMAKE_BINARY_DIR}/pk-licenses\")
+    execute_process(COMMAND \${write_licenses} \"${CMAKE_BINARY_DIR}\")
+    file(INSTALL \"${CMAKE_BINARY_DIR}/pk-licenses/\" DESTINATION \"\${CMAKE_INSTALL_PREFIX}/licenses\")
+  endif()")
 endfunction()
 
 function(pk_link_compile_commands)

@@ -1,5 +1,6 @@
 """The workflows in .github: what they need from each other, and what pk-setup makes of .pk/kit.conf."""
 
+import json
 import os
 import re
 import shutil
@@ -36,10 +37,18 @@ def test_ci_gate_waits_for_every_job():
     assert set(jobs["ci-gate"]["needs"]) == set(jobs) - {"ci-gate"}
 
 
+def of_changes(name):
+    """What a step of ci's first job runs."""
+    return next(step["run"] for step in workflow("ci.yml")["jobs"]["changes"]["steps"] if step.get("id") == name)
+
+
 def machines(name):
     """The rows of every job's matrix, and what the job runs on."""
     for job in workflow(name)["jobs"].values():
-        for row in job.get("strategy", {}).get("matrix", {}).get("include", [{"os": job["runs-on"]}]):
+        rows = job.get("strategy", {}).get("matrix", {}).get("include", [{"os": job["runs-on"]}])
+        if isinstance(rows, str):  # smoke's, which the first job writes
+            rows = [json.loads(row) for row in re.findall(r"{[^}]*}", of_changes("smoke"))]
+        for row in rows:
             yield row, job["runs-on"]
 
 
@@ -69,6 +78,60 @@ def test_ci_skips_the_same_files_for_a_push_and_a_pull_request():
     assert others <= set(push)
 
 
+needs_bash = pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="needs bash")
+
+
+def step(run, folder, **env):
+    """Runs a step the way GitHub does: its output, and what it hands on."""
+    handed = folder / "output"
+    handed.write_text("")
+    result = subprocess.run(["bash", "-e", "-c", run], cwd=folder, text=True, capture_output=True,
+                            env=dict(os.environ, GITHUB_OUTPUT=str(handed), **env))
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout, dict(line.split("=", 1) for line in handed.read_text().splitlines())
+
+
+# A release's own run tests the files it publishes. When its pull request passed, it waits for no Mac
+@needs_bash
+@pytest.mark.skipif(not shutil.which("jq"), reason="needs jq")
+@pytest.mark.parametrize("tested, names", [("true", {"smoke linux", "smoke windows"}),
+                                           ("", {"smoke linux", "smoke windows", "macos"})])
+def test_what_smoke_runs_on(tmp_path, tested, names):
+    _, handed = step(of_changes("smoke"), tmp_path, TESTED=tested)
+    rows = json.loads(handed["rows"])
+    assert {row["name"] for row in rows} == names and all(row["os"] for row in rows)
+    jobs = workflow("ci.yml")["jobs"]
+    assert "github.ref_type == 'tag'" in jobs["dist"]["if"]
+    assert "needs.changes.outputs.smoke" in jobs["smoke"]["strategy"]["matrix"]["include"]
+
+
+@needs_bash
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("passed, tested", [("1", True), ("0", False)])
+def test_a_release_goes_by_its_pull_request(tmp_path, merged, passed, tested):
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                              cwd=tmp_path, check=True, text=True, capture_output=True).stdout.strip()
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "Before")
+    before = git("rev-parse", "HEAD")
+    git("commit", "-q", "--allow-empty", "-m", "Release")
+    head = git("rev-parse", "HEAD")
+    if merged:  # main takes nothing but merged pull requests
+        git("reset", "-q", "--hard", before)
+        git("merge", "-q", "--no-ff", "-m", "Merge", head)
+    tool = tmp_path / "bin" / "gh"
+    tool.parent.mkdir()
+    tool.write_text('#!/bin/sh\ncase "$2" in *"head_sha=$HEAD_SHA&"*) echo "$PASSED" ;; *) echo 0 ;; esac\n')
+    tool.chmod(0o755)
+    said, handed = step(of_changes("tested"), tmp_path, REPO="o/r", BEFORE="0" * 40, GITHUB_REF_TYPE="tag",
+                        HEAD_SHA=head, PASSED=passed, PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}")
+    assert (handed.get("tested") == "true") == tested, said
+    assert head in said
+
+
 def shared_kit(folder, conf):
     """pk-setup's step that reads .pk/kit.conf: its exit code, output and what it hands to the others."""
     action = yaml.safe_load((ROOT / ".github" / "actions" / "pk-setup" / "action.yml").read_text(encoding="utf-8"))
@@ -81,9 +144,6 @@ def shared_kit(folder, conf):
     result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=folder, text=True,
                             env=dict(os.environ, GITHUB_OUTPUT=str(found)), capture_output=True)
     return result.returncode, result.stdout, found.read_text()
-
-
-needs_bash = pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None, reason="needs bash")
 
 
 def distributions():

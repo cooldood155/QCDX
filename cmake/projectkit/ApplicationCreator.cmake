@@ -27,6 +27,7 @@ function(pk_create_app)
     SOURCES
     PUBLIC_HEADERS
     PRIVATE_HEADERS
+    MODULES
     LINK_PRIVATE
     LINK_INTERFACE
     DEPS)
@@ -122,6 +123,8 @@ function(pk_create_app)
     "${PK_HEADER_REGEX}" ${ARG_PUBLIC_HEADERS})
   pk_resolve_files(ARG_PRIVATE_HEADERS "'${ARG_NAME}' PRIVATE_HEADERS"
     "${PK_HEADER_REGEX}" ${ARG_PRIVATE_HEADERS})
+  pk_resolve_files(ARG_MODULES "'${ARG_NAME}' MODULES"
+    "${PK_MODULE_REGEX}" ${ARG_MODULES})
 
   foreach(header IN LISTS ARG_PUBLIC_HEADERS)
     if(header IN_LIST ARG_PRIVATE_HEADERS)
@@ -183,7 +186,15 @@ function(pk_create_app)
     INCLUDE_DIR "${ARG_INCLUDE_DIR}"
     OUT_SOURCES globbed_sources
     OUT_PUBLIC_HEADERS globbed_public_headers
-    OUT_PRIVATE_HEADERS globbed_private_headers)
+    OUT_PRIVATE_HEADERS globbed_private_headers
+    OUT_MODULES modules)
+  if(modules AND ARG_MODULES)
+    list(REMOVE_ITEM modules ${ARG_MODULES})
+  endif()
+  list(APPEND ARG_MODULES ${modules})
+  foreach(module IN LISTS ARG_MODULES)
+    _pk_modules_check("'${ARG_NAME}'" "${module}")
+  endforeach()
 
   if(source_dir_given AND NOT globbed_sources AND NOT globbed_private_headers)
     message(FATAL_ERROR
@@ -229,7 +240,7 @@ function(pk_create_app)
   endif()
 
   pk_resolve_language(language source_languages "application '${ARG_NAME}'"
-    "${ARG_LANGUAGE}" ${ARG_SOURCES})
+    "${ARG_LANGUAGE}" ${ARG_SOURCES} ${ARG_MODULES})
 
   set(app_languages ${language} ${source_languages})
   list(REMOVE_DUPLICATES app_languages)
@@ -274,6 +285,10 @@ function(pk_create_app)
           BASE_DIRS   "${private_base_dir}"
           FILES       ${ARG_PRIVATE_HEADERS})
     endif()
+
+    _pk_add_modules(${target} PRIVATE ${file_set}_app_modules
+      "${private_base_dir}" ${ARG_MODULES})
+    _pk_scan_modules(${target})
 
     foreach(app_language IN LISTS app_languages)
       target_compile_features(${target} PRIVATE ${std_${app_language}})

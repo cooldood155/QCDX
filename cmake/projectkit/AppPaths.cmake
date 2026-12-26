@@ -90,22 +90,14 @@ function(pk_add_app_paths)
   get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
   list(LENGTH CMAKE_CONFIGURATION_TYPES config_count)
   string(REPLACE "$<0:>" "" runtime_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
-  if(multi_config AND NOT config_count EQUAL 1)
-    message(WARNING
-      "pk_add_app_paths (func): '${CMAKE_GENERATOR}' with more than one "
-      "configuration builds into bin/<config>/, one level deeper than the "
-      "install tree; app_paths().root for '${ARG_NAME}' is only correct once "
-      "installed. pk's trees hold one configuration each "
-      "(CMAKE_CONFIGURATION_TYPES), where this doesn't happen.")
-
-  elseif(runtime_dir)
+  if(runtime_dir)
     file(RELATIVE_PATH build_bin_to_root
       "${runtime_dir}" "${PROJECT_BINARY_DIR}")
     if(NOT build_bin_to_root STREQUAL PK_APP_BIN_TO_ROOT)
       message(WARNING
         "pk_add_app_paths (func): '${ARG_NAME}' is built in "
         "'${CMAKE_RUNTIME_OUTPUT_DIRECTORY}' but installed in "
-        "'${CMAKE_INSTALL_BINDIR}'; app_paths().root will only be correct once"
+        "'${CMAKE_INSTALL_BINDIR}'; app_paths().root will only be correct once "
         "installed.")
     endif()
   endif()
@@ -165,6 +157,12 @@ function(pk_add_app_paths)
         TYPE        HEADERS
         BASE_DIRS   "${generated_root}"
         FILES       "${header}")
+
+    # bin/Debug/ and bin/Release/ in one build tree; pk's trees have one
+    # configuration each and no such folder
+    if(multi_config AND NOT config_count EQUAL 1)
+      target_compile_definitions(${target} PRIVATE PK_APP_CONFIG="$<CONFIG>")
+    endif()
 
     if(WIN32)
       # SHGetKnownFolderPath (shell32) & CoTaskMemFree (ole32).

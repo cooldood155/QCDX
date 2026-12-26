@@ -68,29 +68,34 @@ without `--install` the function is just printed.
 | `sanitize`  | tests with sanitizers in `build/<preset>-sanitize`              |
 | `coverage`  | tests in `build/<preset>-coverage`, and the lines they ran      |
 | `fuzz`      | looks for inputs that break a [fuzz test](#fuzz-tests), in `build/<preset>-fuzz` |
+| `bench`     | runs the [benchmarks](#benchmarks) in `build/<preset>-bench`, and compares with a saved run |
 | `format`    | clang-format all C/C++ files, `--check` only reports            |
 | `status`    | build trees, their options, Conan output, compile_commands.json |
 | `list`      | build types, apps, cross targets and whether each is ready      |
 | `doctor`    | tools, versions, standards; `--fix` creates Conan's profile     |
 | `fix`       | apply the last error's fix, then run the failed command again   |
 | `explain`   | what an error code means (`why` too); the last error without one|
-| `add`       | one more library, app, test, fuzz test or class ([adding code](#adding-code)) |
+| `add`       | one more library, app, test, fuzz test, benchmark or class ([adding code](#adding-code)) |
 | `sync`      | update the kit from the QCDX template, as one commit            |
 | `tree`      | show, check, draw or change where each part lives (`TREE.md`)   |
 | `verify`    | runs `scripts/verify.py` with the given arguments               |
 | `package`   | runs `scripts/package.py` with the given arguments              |
 | `release`   | runs `scripts/release.py` with the given arguments              |
+| `abi`       | do programs built with an older version run with this one's [shared libraries](#shared-libraries) |
+| `sbom`      | the libraries of others in it: their licenses, and an SBOM ([`RELEASE.md`](RELEASE.md#licenses-and-sbom)) |
 | `rename`    | a new name for the project, or its namespace ([names](#names))  |
 | `bump`      | show or raise the project's version (`pk bump minor`)           |
 | `std`       | show or set the project's C and C++ standards (`pk std 20 17`)  |
 | `generator` | show or set the project's default CMake generator               |
+| `presets`   | what the CMake presets are called ([preset names](#preset-names)) |
+| `cross`     | cross targets: what each needs here, one more, one less ([cross targets](#cross-targets)) |
 | `ide`       | write the files VS Code or Visual Studio need ([IDEs](#ides))   |
 | `ci`        | the files GitHub, GitLab and Azure read, and what their jobs do ([`CI.md`](CI.md)) |
 | `shell-init`| `pk` and its completion for your shell ([shells](#in-your-shell)) |
 
 Shortcuts: `b` build, `r` run, `t` test, `w` watch, `c` configure, `i` install,
-`st` status, `ls` list, `fmt` format, `cov` coverage, `purge` or `distclean` full-clean,
-`upgrade` sync, plus any *unambiguous* prefix.
+`st` status, `ls` list, `fmt` format, `cov` coverage, `benchmark` bench, `licenses`
+sbom, `purge` or `distclean` full-clean, `upgrade` sync, plus any *unambiguous* prefix.
 
 Build types are `debug` (`d`), `release` (`r`), `relwithdebinfo` (`rwd`) and
 `minsizerel` (`msr`), given as a bare word or with `-t`. The default is Debug.
@@ -104,6 +109,7 @@ pk debug -- --port 80            # the app in gdb or lldb, with its arguments
 pk run --with='valgrind -q'      # any program in front of the app
 pk coverage                      # the lines no test runs
 pk fuzz --time=5m                # inputs that break it, looked for by libFuzzer
+pk bench --compare=before.json   # what got slower since that run
 pk bump minor                    # 1.4.2 -> 1.5.0
 ```
 
@@ -190,6 +196,155 @@ CC=afl-clang-fast CXX=afl-clang-fast++ pk build --tests --variant=afl -O FUZZER=
 afl-fuzz -i tests/rocket/corpus/fuzz_parse -o findings -- build/native-debug-afl/bin/rocket_fuzz_parse @@
 ```
 
+## Benchmarks
+
+A benchmark says how long a piece of code takes. It is a file with `bench` in its
+name among a library's tests:
+
+```bash
+pk add bench parse               # tests/<library>/bench_parse.cpp
+pk bench                         # builds them in Release, and runs one after the other
+pk bench parse                   # only those with parse in their name
+pk bench -- --benchmark_filter=short    # what is after -- goes to the benchmarks
+```
+
+```cpp
+#include <benchmark/benchmark.h>
+
+static void parse_short(benchmark::State& state) {
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(rocket::parse("a=1"));
+    }
+}
+BENCHMARK(parse_short);
+```
+
+There is nothing to add in CMake. `bench_parse.cpp` and `parse_bench.cpp` are each a
+program of their own, `<library>_bench_parse`, with the label `bench`. Only
+`pk bench` builds them: no other tree has them, so they are never part of `pk test`,
+`pk verify`, `pk coverage` or `pk sanitize`. (`pk build --tests -O BUILD_BENCHMARKS=ON`
+builds them in another tree too, for an IDE.)
+
+What measures them follows from what the file includes, or else from what the
+project has:
+
+| | When | In the file |
+| :-- | :-- | :-- |
+| Google Benchmark | the project has the package: `pk dep add benchmark` adds it, for every [manager](PK_DEP.md#package-managers) | `BENCHMARK(function);` |
+| Catch2 | it is the tests' framework | `BENCHMARK("name") { ... };` in a `TEST_CASE` |
+| nothing | the file has a `main()` of its own | anything: the whole program is timed |
+
+`pk add bench` starts a file for what is there. In a project with neither it adds
+Google Benchmark; one that takes its packages from the system, or has none, gets it as
+source (`"manager": "fetch"`; `pk dep set benchmark --manager system` takes the
+system's).
+
+**In C.** Google Benchmark and Catch2 are C++, and measure C from a C++ file:
+`bench_parse.cpp` in a C project, which includes the library's header. That needs the
+`extern "C"` pk puts into a C library's headers. `bench_parse.c` works without a package:
+a program with a `main()`, of which pk takes the time. It has to do a fixed amount of
+work, enough for some milliseconds, because starting the program is in that time too.
+`pk add bench` makes this one in a C project that has no Google Benchmark.
+
+**Before and after.** `--save=FILE` writes what was measured, `--compare=FILE` shows
+what changed since:
+
+```text
+$ pk bench --save=before.json
+$ git switch faster-parser
+$ pk bench --compare=before.json
+BENCHMARK                             BEFORE        NOW   CHANGE
+rocket_bench_parse/parse_short       36.3 ns    29.8 ns   -17.9%
+rocket_bench_parse/parse_long        5.52 us    5.61 us    +1.6%   within the spread
+```
+
+With either, each benchmark is measured five times (Google Benchmark, where
+`-- --benchmark_repetitions=N` says otherwise, and a program with its own `main()`) or a
+hundred (Catch2, `-- --benchmark-samples=N`), and the file has the middle one, or
+Catch2's mean, and the standard deviation. A change no bigger than that is "within the
+spread": it says nothing. `--limit=10` fails when one got slower by more than 10
+percent (PK705), for a CI:
+
+```bash
+pk bench --compare=before.json --limit=10 --save=now.json
+```
+
+The file is the same for all three, a line for each benchmark:
+
+```json
+{
+  "schema": 1,
+  "pk": "0.8.0",
+  "date": "2026-12-26T06:31:17Z",
+  "project": "rocket",
+  "version": "1.4.0",
+  "type": "Release",
+  "compiler": "GNU 13.3.0",
+  "cpu": "AMD Ryzen 7 5800X 8-Core Processor",
+  "system": "linux-x86_64",
+  "benchmarks": [
+    {"name": "rocket_bench_parse/parse_short", "ns": 36.305, "spread": 1.545}
+  ]
+}
+```
+
+`ns` is the time of one iteration: the processor's time for Google Benchmark, as it
+counts itself (the clock's for one with `UseRealTime()` or `UseManualTime()`), the
+clock's for the others. Two files compare when they are from the same computer and
+compiler; pk says so when they aren't. A CI's machines differ from run to run, so there
+measure both versions in one job, and leave room in `--limit`.
+
+## Shared libraries
+
+A program that links a shared library runs with a newer one without being built again,
+as long as the newer one still has what the program uses: every function by its name,
+and every type with the size and the members it had. That is the library's ABI, and
+nothing says so when it breaks. The program doesn't start, or reads the wrong memory.
+
+```bash
+pk abi                           # against the newest vX.Y.Z tag that isn't this version
+pk abi v1.2.0                    # against that tag; a branch or a commit works too
+pk abi --report=abi.txt          # every change, into a file
+```
+
+```text
+rocket 1.3.0 compared with v1.2.0
+librocket.so  incompatible
+  - int rocket::half(int)
+
+  'struct rocket::Point at core.hpp:7:1' changed:
+    type size changed from 64 to 96 (in bits)
+    1 data member insertion:
+      'int c', at offset 64 (in bits) at core.hpp:7:1
+error[PK706]: programs built against v1.2.0 can't use this version: librocket.so
+   why  1.2.0 -> 1.3.0 says that they can
+   fix  pk bump major    (2.0.0 says that they have to be built again)
+    or  keep what they use: the function that is gone, the type's size and members
+```
+
+Each library has `nothing changed`, `only additions`, or is `incompatible`. That is an
+error (PK706) when the version doesn't say it: with another major version, and below 1.0
+another minor one, programs have to be built again anyway, and pk only says so. Run it
+before you tag a release; no other command does.
+
+pk builds both versions as shared libraries in RelWithDebInfo with the same compiler and
+flags (`--toolchain=`, `-O`, `-D` count for both), this one in
+`build/<preset>-abi`. The older one comes from git as a worktree in `build/abi/`, is built by
+the pk it has (or by CMake alone when it has none) and removed again, also after
+Ctrl-C. What it installed stays in `build/abi/`, so the next `pk abi` with that version
+only builds yours; `--update` builds it anew. What isn't committed is compared too.
+
+**[abidiff](https://sourceware.org/libabigail/)** compares them where it is installed
+(`pk doctor` names the package). It reads the types in the debug information, and leaves out
+those that no public header has. Without it, and on macOS and Windows, whose libraries it
+can't read, pk compares the names the libraries export (`nm`, `dumpbin`, `llvm-readobj` or
+`objdump`). That sees a function that is gone, or has other parameters in C++, but not a
+type that changed, and pk says that it sees less.
+
+A project that is only headers, or whose libraries are static (`LOCKED_STATIC`), has
+nothing to compare: a program has their code inside. In a CI the tags have to be there:
+`git fetch --tags`, or `fetch-depth: 0` for GitHub's checkout.
+
 ## Adding code
 
 A new file in a library's folder is built with the next `pk build`: CMake
@@ -202,7 +357,9 @@ pk add lib math --header-only     # only headers
 pk add app viewer --link=engine   # an application that links it
 pk add test engine                # tests for a library that has none
 pk add fuzz engine/scene          # a fuzz test of it (above)
+pk add bench engine/scene         # a benchmark of it (above)
 pk add class engine/HttpServer    # http_server.hpp and http_server.cpp
+pk add module engine/scene        # a C++ module: scene.cppm and scene.cpp
 pk add file parser --private      # a header that isn't installed, and a source
 ```
 
@@ -210,6 +367,7 @@ pk add file parser --private      # a header that isn't installed, and a source
 | :-- | :-- | :-- |
 | `--link=LIB,...` | lib, app | libraries of this project to link. An app links the project's own one without it; `--link=none` links none |
 | `--header-only`, `--sources` | lib | only headers, or compiled in a project that is headers so far |
+| `--modules` | lib | a C++ module instead of a header ([what that needs](CMAKE.md#modules)) |
 | `--private` | class, file | the header goes next to the sources and is not installed |
 | `--namespace=a::b` | lib, class | the C++ namespace; without it the library's name |
 | `--lang=c`, `--lang=c++` | lib, app, file | without it the language the project has |
@@ -265,6 +423,78 @@ has, and says what it left alone. A name that is an ordinary word too (`time`,
 `test_tool`) is only replaced in code and settings: `--allow-ambiguous` goes on
 where pk can't tell the two apart.
 
+## Workspaces
+
+Projects that belong together, an application and the libraries it uses for
+example, can stay projects of their own, each with its repository and releases,
+and be worked on as one. The folder above them is the workspace:
+
+```bash
+cd ~/work                        # has core/, libs/my-lib/ and rocket/
+pk workspace init                # .pk/workspace.conf, with the projects it finds
+pk workspace add 'libs/*'        # every project in libs, those that come later too
+pk workspace                     # which there are, and which one uses which
+pk workspace test                # 'pk test' in each of them, what is needed first
+```
+
+```text
+PROJECT  VERSION  KIT    USES          FOLDER
+core     1.0.0    0.8.0  -             core
+my-lib   1.1.0    0.8.0  core          libs/my-lib
+rocket   0.3.0    0.8.0  core, my-lib  rocket
+```
+
+`pk workspace` is a command of the installed pk, because the folder is no project
+itself. Every command of a project works in all of them: `pk workspace build
+release`, `format --check`, `clean`, `status`, with the same flags. Each project
+runs its own pk, so they can have different kit versions. The run stops at the
+first that fails, and a table at the end has the result and the seconds of each.
+`--keep-going` goes on with those that don't need the failed one, and
+`--only=core,rocket` takes only these.
+
+**A project takes what it needs from its neighbours.** `deps.json` says that it
+uses `core`, as for any other package (`pk dep add core` knows what is in the
+workspace). While `core` is in the workspace, `pk build` in the project, or in all
+of them, takes it from that folder and not a released one:
+
+```text
+$ cd rocket && pk build
+rocket  build  Debug  native  tree build/native-debug
+  workspace work: core 1.0.0 is ../core    (--no-workspace: released ones)
+==> core 1.0.0 (../core)
+==> build build/native-debug
+```
+
+So a change in `core` is in the next `pk run` of `rocket`, and no file that git
+has changes for it: a clone of `rocket` alone gets the release, as before.
+[`PK_DEP.md`](PK_DEP.md#packages-of-a-workspace) has what happens for each package
+manager. A few rules:
+
+- The version has to fit. With `core/[>=1 <2]` in `deps.json` and a `core` 2.0.0
+  in the workspace, pk says so and takes the release.
+- `--no-workspace` leaves the neighbours out once, `PK_WORKSPACE=off` (in
+  `pk.conf`, or the environment) always.
+- `pk verify`, `pk package` and `pk release` take released packages: they show
+  what others will get.
+- A project whose kit is older than 0.8 only takes releases. `pk workspace sync`
+  brings every project's kit to the installed pk's version, as a commit of its own
+  in each repository; `-n` shows what would change. What you changed in a kit stays.
+
+`.pk/workspace.conf` can be edited by hand. A folder is written from the
+workspace's own one down, with `/` on every system, and can have spaces:
+
+```bash
+name = work
+member = core
+member = libs/*             # ** is any depth
+exclude = libs/old          # one that a pattern has, left out
+```
+
+Commit it when that folder is a repository itself (one repository with several
+projects). `pk new` and `pk adopt` below it add the project. `pk workspace remove`
+takes one out and leaves its folder alone. Two projects of one name, a member that
+isn't there and projects that need each other in a ring are errors (PK218).
+
 ## What pk decides for you
 
 **Dependencies.** After each install pk writes `build/<Type>/pk-deps.stamp`
@@ -290,8 +520,8 @@ keeps `-Werror` without rebuilding, and so does a tree configured from
 scratch, by `pk rebuild`, another compiler or one of the reasons above
 (`pk-options.json` in the tree has them). `--reset` forgets them, but not the
 compiler, the generator and whether the tests are on. Tests start off; `test`,
-`memcheck`, `sanitize`, `coverage` and `fuzz` turn them on, and they stay on until
-`--no-tests`.
+`memcheck`, `sanitize`, `coverage`, `fuzz` and `bench` turn them on, and they stay on
+until `--no-tests`.
 
 **One pk per tree.** A second pk in the same build tree (an IDE's build task
 while a test runs in a terminal) waits for the first and says so. In another
@@ -306,11 +536,11 @@ pk first builds the host tools natively in the same build type (the
 toolchain is Conan's, also in a project whose packages come from elsewhere or
 that has none; only packages vcpkg, conda, Spack or xrepo built for this machine
 can't go in a cross build (PK301). Binaries cannot be run: `run`, `test`,
-`memcheck`, `sanitize`, `coverage` and `fuzz` refuse `-x`.
+`memcheck`, `sanitize`, `coverage`, `fuzz` and `bench` refuse `-x`.
 
 **Variants.** `--variant=NAME` builds in `build/<preset>-NAME`, a separate tree
-with its own remembered options. `analyze`, `memcheck`, `sanitize`, `coverage` and
-`fuzz` use one automatically so your normal tree keeps compiling quick.
+with its own remembered options. `analyze`, `memcheck`, `sanitize`, `coverage`,
+`fuzz` and `bench` use one automatically so your normal tree keeps compiling quick.
 
 ## What pk writes, and what stays yours
 
@@ -330,8 +560,10 @@ project are yours. These are the files pk writes into:
 | `project(VERSION)` in `CMakeLists.txt` | you, or `pk bump` | stays |
 | `.pk/tree.conf`, `.pk/kit.conf` | you, or `pk tree` and `pk kit` | read again by the next command |
 | `.pk/kit.cmake` | `pk kit`, for a shared kit | written over; it only finds the kit |
+| `.pk/workspace.conf`, above your projects | you, or `pk workspace` and `pk new` | stays ([workspaces](#workspaces)) |
 | `cmake/projectkit/`, `scripts/*.py` | `pk sync` | merged: your changes to the kit are kept, and a conflict is yours to decide |
 | `build/`, `stage/` | every build, `pk stage` | gone with `pk full-clean` |
+| `build/pk-workspace/` | a build in a [workspace](#workspaces) | what the project installs for its neighbours, and the Conan home of its own builds there |
 
 ## Tools
 
@@ -489,8 +721,10 @@ Conan builds the dependencies for that compiler's ABI: the template's native
 profile gives MSVC-style compilers Windows settings of their own (MSVC's
 dynamic runtime, `compiler.runtime_version` from the toolset for clang-cl),
 not the default profile's, which in MSYS2 is gcc's. Conan's `msvc` takes
-C++14 to C++23 and C11 or C17 only, so a project on C23 stops with PK401 and
-the `pk std` that fits (`pk std 23 17`); `pk doctor` says so first. Conan's
+C++14 to C++23 and C11 or C17 only. A C23 (or C++26) project is built with it
+all the same: as C23 when CMake has a flag for that (CMake 4.2 and Visual Studio
+2022 17.9, or newer), as C17 when it hasn't, and pk says which. `pk std 23 17`
+keeps a project to what every Visual Studio has. Conan's
 `intel-cc` has no C standard at all: for icx the native profile leaves
 `profiles/standards` out and pk passes the C++ one itself. Projects made before
 QCDX 0.6.0 need the template's `profiles/native` for these compilers.
@@ -545,6 +779,95 @@ Built and tested: Ninja, Unix Makefiles, Ninja Multi-Config, and (in CI's
 Makefiles with MSVC, and Xcode. MinGW and MSYS Makefiles go through the same
 code as Unix Makefiles, Visual Studio 18 2026 (CMake 4.2 or newer) as 2022.
 `pk verify` uses the project's default generator.
+
+## Cross targets
+
+`pk build -x NAME` builds for another system than this one. A new project has
+nine targets for that, `pk list` shows them and `pk cross` what is missing here
+to build each. A target is three things, and `pk cross` writes and deletes them:
+
+```bash
+pk cross add arm-linux-gnueabihf      # 32-bit Arm: a Raspberry Pi with a 32-bit system
+pk cross remove arm64-apple-ios       # one you never build
+pk cross list --all                   # every name it knows
+```
+
+| File                          | What is in it                                          |
+|-------------------------------|--------------------------------------------------------|
+| `profiles/NAME`               | the system, the processor and the compiler, for Conan  |
+| `cmake/toolchains/NAME.cmake` | the compiler, for CMake                                |
+| `CMakePresets.json`           | a preset for each build type, `NAME-debug`, ...        |
+
+They are the project's: change them as you like. `remove` leaves one you changed
+alone unless git has it (or with `--force`), and takes the target's line out of
+the CI files.
+
+Names are the compiler's own prefix where there is one: any GNU triple that ends
+in `-linux-gnu` or `-linux-musl` (`riscv64-linux-gnu`, `arm-linux-gnueabihf`,
+`i686-linux-musl`), `x86_64-mingw-w64`, `i686-mingw-w64`, the `-mingw-llvm-w64`
+ones for llvm-mingw, `wasm32-emscripten`, Android's (`aarch64-linux-android`,
+`x86_64-linux-android`, ...) and `arm64-apple-ios`, `arm64-apple-ios-simulator`.
+For anything else, `pk cross add my-board --like=arm-linux-gnueabihf` makes one of
+your own: a copy of that target, with a build folder of its own, for you to
+change (the compiler in `profiles/my-board`, say).
+
+A new project gets the ones you name: `pk new rocket --cross=x86_64-mingw-w64`,
+`--cross=none`, or `pk config set new.cross ...` for every new one.
+
+### Running what was cross-built
+
+`pk test -x NAME` and `pk run -x NAME` run the programs where something on this
+machine can. Without that, `pk test -x` stops and says what to install; `pk build
+-x` never needs it.
+
+| Programs for                    | Run with                                          |
+|---------------------------------|---------------------------------------------------|
+| Linux, another processor        | QEMU (`qemu-aarch64`, `qemu-arm`, `qemu-riscv64`, ...: the package `qemu-user`, on Linux) |
+| Linux, this machine's processor | nothing: they start by themselves, 32-bit x86 on `x86_64` too |
+| Windows                         | Wine, on Linux and macOS                          |
+| WebAssembly                     | Node.js                                           |
+| Android, iOS                    | nothing here: `adb push`, or Xcode                |
+
+pk passes it to CMake as `CMAKE_CROSSCOMPILING_EMULATOR`, which CTest and
+`add_custom_command()` start programs of the target with. Another one, or none:
+`PK_EMULATOR="qemu-aarch64 -L /opt/sysroot"` or `PK_EMULATOR=none`, in `pk.conf`
+or the environment. `pk debug -x` isn't there: start the debugger on the machine
+the program is for.
+
+## Preset names
+
+The presets of a new project are `native-debug`, `native-release`, ... and
+`NAME-debug`, ... for a cross target. `pk presets names` calls them something
+else, in `CMakePresets.json` and everywhere pk uses them:
+
+```bash
+pk presets names '[{target}-]{type}'                # debug, release, aarch64-linux-gnu-debug
+pk presets names '{os}-{arch}-{compiler}-{type}'    # linux-x86_64-gcc-debug
+pk presets                                          # what they are called now
+```
+
+| In a pattern   | Becomes                                                               |
+|----------------|-----------------------------------------------------------------------|
+| `{target}`     | `native`, or the cross target's name                                  |
+| `{type}`       | `debug`, `release`, `relwithdebinfo` or `minsizerel`                  |
+| `{os}`         | `linux`, `macos`, `windows`, `android`, ...                           |
+| `{arch}`       | `x86_64`, `arm64`, ...                                                |
+| `{compiler}`   | `gcc`, `clang`, `msvc`, ...; a cross target's is `mingw`, `musl`, `emcc`, ... |
+| `{project}`    | the project's name                                                    |
+| `[...]`        | only for a cross target                                               |
+
+Every pattern needs `{type}`, and `{target}` or both `{os}` and `{arch}`. With
+the system or the compiler in the names there are presets for the common
+machines, each shown only where it can be used (`cmake --list-presets` on Windows
+has no `linux-...`); `pk presets add` writes the ones for this machine when it is
+another one, `pk presets add --toolchain=clang-20` the ones for a compiler.
+
+A build folder has its preset's name (`build/debug`), or `build/cmake-debug` when
+Conan has a folder of that name. So after a rename the next build starts in a new
+one, and `pk clean` or `pk full-clean` deletes the old. Your own presets
+(`CMakeUserPresets.json`, or ones you wrote into `CMakePresets.json`) keep their
+names; an `inherits` in them follows. `pk new --presets='{...}'` starts a project
+with a pattern, `pk config set new.presets '{...}'` every new one.
 
 ## IDEs
 
@@ -887,7 +1210,7 @@ version from `project(VERSION)` as it always does.
 | Flag                                | Meaning                                         |
 |-------------------------------------|-------------------------------------------------|
 | `-t`, `--type=TYPE`                 | build type                                      |
-| `-x`, `--cross=NAME`                | cross target from `profiles/`                   |
+| `-x`, `--cross=NAME`                | [cross target](#cross-targets) from `profiles/` |
 | `--variant=NAME`                    | separate build tree                             |
 | `--tests`, `--no-tests`             | build the test suite                            |
 | `--apps`, `--no-apps`               | build `apps/`                                   |
@@ -899,12 +1222,19 @@ version from `project(VERSION)` as it always does.
 | `-D NAME=VALUE`                     | any CMake cache variable                        |
 | `--reset`                           | reconfigure from scratch                        |
 | `--update`                          | reinstall dependencies                          |
+| `--no-workspace`                    | released packages, not the [workspace](#workspaces)'s |
 | `-j`, `--jobs=N`                    | parallel jobs for build and ctest               |
 | `--target=NAME`                     | build one target, repeatable                    |
 | `-R`, `--filter` / `-L`, `--label`  | ctest selection                                 |
 | `--with=PROGRAM`                    | `run`, `debug`: start PROGRAM with the app      |
 | `--min=PERCENT`                     | `coverage` fails when the tests run less        |
 | `--time=SECONDS`                    | how long `fuzz` looks in each test; `5m`, `2h`  |
+| `--save=FILE`                       | `bench` writes its results into FILE            |
+| `--compare=FILE`                    | `bench` shows what changed since the run in FILE |
+| `--limit=PERCENT`                   | `bench --compare` fails when one got slower by more |
+| `--report=FILE`                     | `abi` writes every change into FILE             |
+| `--output=FILE`, `--licenses=FILE`  | where `sbom` writes the SBOM, and the licenses  |
+| `--shipped=DIR`                     | `sbom` also lists the toolchain's libraries in this installed tree |
 | `--prefix=DIR`                      | install location; a relative one or `~/x` as in the shell |
 | `--no-consumer`                     | `stage` without the consumer project            |
 | `--keep-deps`                       | `full-clean` keeps Conan's output in `build/`   |
@@ -935,6 +1265,8 @@ PK_UPSTREAM_URL=https://github.com/cooldood155/QCDX.git # sync's template
 PK_UPSTREAM_BRANCH=main
 PK_SYNC_PATHS="cmake/projectkit scripts/pk.py scripts/verify.py scripts/package.py scripts/release.py scripts/bootstrap.py .github/actions/pk-setup"
 PK_VERBOSE=1                             # --verbose by default
+PK_WORKSPACE=off                         # --no-workspace by default
+PK_EMULATOR="qemu-aarch64 -L /opt/root"  # runs cross-built programs, or none
 ```
 
 A fork of the template should set `PK_UPSTREAM_URL` to its own repository.
@@ -951,7 +1283,9 @@ config`, in [`RUNNING_PK.md`](https://github.com/cooldood155/QCDX/blob/main/docs
   switching a cross build's type rebuilds it.
 - `compile_commands.json` follows the most recently configured tree, variant
   trees included.
-- `tools.graph:skip_test` is marked experimental by Conan.
+- `tools.graph:skip_test` is marked experimental by Conan, and older than 2.9 it
+  doesn't know it: there the packages only tests need are installed for a build
+  without tests too.
 - CMake can't build in a folder with a `;`, `"`, `<`, `>`, `|` or, off Windows,
   a `\` in its path, nor in a `\\server\share` without a drive letter (PK214).
 - PowerShell cuts an argument like `-DSIZE=1.5` at its dot. pk puts its own

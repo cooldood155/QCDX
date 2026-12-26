@@ -17,7 +17,7 @@ if(NOT CMAKE_C_COMPILER OR NOT CMAKE_CXX_COMPILER)
   elseif(CMAKE_HOST_APPLE)
     set(helpful_hint "on macOS use a container; Homebrew has no ${QCDX_TARGET_TRIPLE} GCC")
   elseif(CMAKE_HOST_UNIX)
-    set(helpful_hint "on Debian/Ubuntu: sudo apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu")
+    set(helpful_hint "on Debian/Ubuntu: sudo apt install g++-aarch64-linux-gnu")
   endif()
 
   message(FATAL_ERROR

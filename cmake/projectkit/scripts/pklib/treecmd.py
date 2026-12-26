@@ -170,7 +170,7 @@ def code_patterns(tree: Tree, key: str, names: Sequence[str]) -> List[str]:
         return [tree.rel(key) + "/*"]
     if not tree.flat(key):
         return [f"{tree.folder(key, name).split('/')[0]}/*" for name in names]
-    return [f"*.{ext}" for ext in (*pktree.SOURCE_EXTS, *pktree.HEADER_EXTS)] + \
+    return [f"*.{ext}" for ext in pktree.CODE_EXTS] + \
         [f"!{folder}/*" for folder in ("build", "stage")]
 
 

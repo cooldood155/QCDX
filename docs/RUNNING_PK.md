@@ -14,11 +14,11 @@ The installed command knows where it runs:
 
 | Where you run it | What `pk` does |
 | --- | --- |
-| Outside any project | `pk new`, `pk adopt`, `pk list`, `pk tree`, `pk config`, `pk kit`, `pk shell-init`, `pk explain`, `pk cmake-dir`, `pk --version` and `pk help` |
+| Outside any project | `pk new`, `pk adopt`, `pk list`, `pk workspace`, `pk tree`, `pk config`, `pk kit`, `pk shell-init`, `pk explain`, `pk cmake-dir`, `pk --version` and `pk help` |
 | Anywhere inside a project | runs that project's own `scripts/pk.py` (wherever its tree puts the scripts) with the same arguments |
 
 Inside a QCDX project, the pk version the project vendors is the version
-used (`pk new`, `config`, `kit`, `adopt`, `eject`, `cmake-dir` and `--version`
+used (`pk new`, `workspace`, `config`, `kit`, `adopt`, `eject`, `cmake-dir` and `--version`
 are the exceptions: they are always the installed QCDX's). Upgrading QCDX does
 not change your existing projects: `pk sync` inside of that project does, when
 asked for.
@@ -257,6 +257,23 @@ A `~/.pk.bash` or `$HOME\.pk.ps1` from an older QCDX's instructions keeps
 working; to switch, delete it and its line in `~/.bashrc` or `$PROFILE`, then
 run the above.
 
+## Several projects at once
+
+`pk workspace` runs a command in all the projects below a folder, what the others
+need first, and lets them use each other without a release in between:
+
+```bash
+cd ~/work                        # the folder above your projects
+pk workspace init                # once: finds the projects in it
+pk workspace build               # any command of a project, in each of them
+pk workspace list                # which uses which, and their kit versions
+pk workspace sync                # their kits to this pk's version
+```
+
+It is always the installed pk's command, and `pk build` in one of the projects
+takes the others from their folders with or without it:
+[Workspaces](../cmake/projectkit/docs/PK.md#workspaces).
+
 ## Per-user defaults
 
 `pk config` keeps defaults for `pk new` in `~/.pk/config` (`PK_HOME` moves
@@ -272,6 +289,7 @@ pk config set new.layout merged        # headers next to their sources
 pk config set new.ide vscode           # VS Code's files in every new project
 pk config set new.ci gitlab            # GitLab's CI file instead of GitHub's
 pk config set new.vcs none             # no git repository
+pk config set new.presets "{os}-{arch}-{compiler}-{type}"   # linux-x86_64-gcc-debug
 pk config                         # every setting, and the file's path
 pk config get new.tree            # one value (exit 1 when unset)
 pk config unset new.tree          # back to pk's own default
@@ -295,6 +313,9 @@ pk config --help                  # every key and the values it takes
 | `new.git` | `on` or `off`; `pk new --git` / `--no-git` |
 | `new.vcs` | `pk new --vcs=`: `git` or `none` |
 | `new.cxx-std` | `pk new --cxx-std=` |
+| `new.modules` | `on` or `off`; `pk new --modules`: the sample library as a C++ module |
+| `new.cross` | `pk new --cross=`: the cross targets (a comma separated list), or `none` |
+| `new.presets` | `pk new --presets=`: what the CMake presets are called, `{os}-{arch}-{compiler}-{type}` for one |
 | `new.c-std` | `pk new --c-std=` |
 | `new.deps` | `pk new --deps=`: `conan`, `vcpkg`, `fetch`, `cpm`, `xrepo`, `system`, `conda`, `spack` or `none` |
 | `new.generator` | `pk new --generator=` |

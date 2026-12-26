@@ -37,7 +37,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from urllib.parse import quote
 
-from . import cihost, targets
+from . import cihost, crosses, presets, sbom, targets
 from . import tree as pktree
 from .problems import Problem
 from .problems import report as report_problem
@@ -120,6 +120,8 @@ DEFAULTS = {
     "PK_RELEASE_FILES": "LICENSE",
     "PK_RELEASE_ASSETS": "",
     "PK_RELEASE_EXTRA": "",
+    "PK_RELEASE_THIRD_PARTY": "licenses sbom",
+    "PK_RELEASE_LICENSE_FILES": "",
     "PK_RELEASE_NOTES": "scripts/helpers/release/NOTES.md",
     "PK_RELEASE_HASH_LINK": "",
     "PK_RELEASE_DRAFT": "ON",
@@ -148,6 +150,24 @@ INSTALLER_TOOLS = {
     "productbuild": (("productbuild",), "it comes with Xcode's command line tools"),
 }
 WINGET_SCHEMA = "1.9.0"
+# The installers whose files land among everybody else's, and need a folder of the project's own for its documents
+SHARED_PREFIX = ("DEB", "RPM", "productbuild")
+# CPack runs it when the installer's files are in place
+INSTALL_LICENSES = """\
+set(folder "${{CPACK_TEMPORARY_INSTALL_DIRECTORY}}")
+foreach(component IN LISTS CPACK_COMPONENTS_ALL)  # an installer made of components has a folder for each
+  if(IS_DIRECTORY "${{folder}}/${{component}}")
+    string(APPEND folder "/${{component}}")
+    break()
+  endif()
+endforeach()
+if(CPACK_SET_DESTDIR)
+  string(APPEND folder "/${{CPACK_INSTALL_PREFIX}}")
+else()
+  string(APPEND folder "/${{CPACK_PACKAGING_INSTALL_PREFIX}}")
+endif()
+file(COPY "{path}" DESTINATION "${{folder}}/{where}")  # not INSTALL: that puts DESTDIR in front
+"""
 
 DEFAULT_NOTES = """\
 {assets}
@@ -379,17 +399,16 @@ class Release:
 
     # targets -----------------------------------------------------------------
 
-    @staticmethod
-    def target_os(name: str) -> str:
+    def target_os(self, name: str) -> str:
+        known = targets.cross(name[len("cross-"):], self.root) if self.is_cross(name) else None
+        if known:
+            return {"Windows": "windows", "iOS": "macos", "Macos": "macos"}.get(known.system, "linux")
         entry_ = targets.record(name)
-        if entry_ and entry_[2] != "any":
-            return entry_[2]
-        return "windows" if "mingw" in name else "macos" if "apple" in name else "linux"
+        return entry_[2] if entry_ else "linux"
 
     @staticmethod
     def is_cross(name: str) -> bool:
-        entry_ = targets.record(name)
-        return bool(entry_ and entry_[1] == "cross")
+        return name.startswith("cross-")
 
     def stage_dir(self, target: str) -> str:
         return os.path.join(self.root, WORK, target, "stage")
@@ -454,7 +473,7 @@ class Release:
         suffix = "" if self.ci == "github" else f"_{self.ci.upper()}"
         problems = []
         for name in names:
-            if targets.record(name) is None:
+            if targets.record(name, self.root) is None:
                 problems.append(f"unknown target '{name}' (known: {' '.join(r[0] for r in targets.RECORDS)})")
             elif name not in runners:
                 problems.append(f"no CI runner for '{name}', add it to PK_RELEASE_RUNNERS{suffix} or leave it out of "
@@ -536,8 +555,11 @@ class Release:
     def build_tree(self, target: str, build_type: str) -> str:
         from .pk import preset_query
 
-        prefix = target[len("cross-"):] if self.is_cross(target) else "native"
-        preset = f"{prefix}-{build_type.lower()}"
+        naming = presets.names(self.root, self.project, crosses.find)
+        if self.is_cross(target):
+            preset = naming.cross(target[len("cross-"):], build_type)
+        else:
+            preset = naming.native(build_type, targets.machine(target) if naming.machines else None)
         binary = next((line[len("binary|"):] for line in
                        preset_query("dirs", preset) if
                        line.startswith("binary|")), "")
@@ -591,6 +613,7 @@ class Release:
             fail(f"nothing was installed into {stage}: check install() rules and PK_RELEASE_EXCLUDE setting")
 
         notes = Portability(self, target, target_os, stage, cross).check()
+        self.third_party(target, build_type, stage, env)
         report = self.report(target, stage, notes)
         with open(os.path.join(self.root, WORK, target, "report.md"), "w", encoding="utf-8", errors="surrogateescape",
                   newline="\n") as file:
@@ -600,6 +623,35 @@ class Release:
         self.summary(report)
         cihost.outputs(stage=os.path.abspath(stage))
         return 0
+
+    def wanted(self) -> List[str]:
+        """What PK_RELEASE_THIRD_PARTY wants made about the libraries of others: licenses, sbom."""
+        words = commas_to_spaces(self.get("PK_RELEASE_THIRD_PARTY").lower())
+        if len(words) == 1 and words[0] in ("off", "none", "on"):
+            return ["licenses", "sbom"] if words[0] == "on" else []
+        wrong = [word for word in words if word not in ("licenses", "sbom")]
+        if wrong:
+            fail(f"PK_RELEASE_THIRD_PARTY: '{wrong[0]}' is not licenses, sbom or OFF")
+        return words
+
+    def sbom_file(self, target: str) -> str:
+        return os.path.join(self.root, WORK, target, "sbom.cdx.json")
+
+    def third_party(self, target: str, build_type: str, stage: str, env: Dict[str, str]) -> None:
+        """The licenses of the libraries that are linked or shipped, in the installed tree, and the SBOM for beside the
+        archive. A project that has a THIRD_PARTY_LICENSES.txt of its own keeps that."""
+        wanted, licenses = self.wanted(), os.path.join(stage, sbom.LICENSES)
+        remove(self.sbom_file(target))
+        files = []
+        if "sbom" in wanted:
+            files.append(f"--output={self.sbom_file(target)}")
+        if "licenses" in wanted and not os.path.exists(licenses) and sbom.LICENSES not in [
+                os.path.basename(path) for path in commas_to_spaces(self.get("PK_RELEASE_FILES"))]:
+            files.append(f"--licenses={licenses}")
+        if files:
+            out(f"\n{C.bold}third-party licenses{C.reset} {target}")
+            cross = ["-x", target[len("cross-"):]] if self.is_cross(target) else []
+            self.pk("sbom", build_type, *cross, f"--shipped={stage}", *files, env=env)
 
     def exclude(self, stage: str) -> None:
         patterns = commas_to_spaces(self.get("PK_RELEASE_EXCLUDE"))
@@ -644,6 +696,13 @@ class Release:
 
     # pack --------------------------------------------------------------------
 
+    def name(self, target: str) -> str:
+        """What a target's archive is called, without its extension."""
+        name = self.get("PK_RELEASE_NAME")
+        for key, value in (("project", self.project), ("version", self.version), ("target", target)):
+            name = name.replace("{" + key + "}", value)
+        return name
+
     def cmd_pack(self, args: List[str]) -> int:
         plain = "--plain" in args
         names = [a for a in args if a != "--plain"]
@@ -661,10 +720,7 @@ class Release:
         made: List[str] = []
 
         if is_on(self.get("PK_RELEASE_ARCHIVE")):
-            name = self.get("PK_RELEASE_NAME")
-            for key, value in (("project", self.project), ("version", self.version), ("target", target)):
-                name = name.replace("{" + key + "}", value)
-
+            name = self.name(target)
             extras = []
             for relative in commas_to_spaces(self.get("PK_RELEASE_FILES")):
                 path = os.path.join(self.root, relative)
@@ -696,6 +752,12 @@ class Release:
 
         if not made:
             fail("nothing to pack: PK_RELEASE_ARCHIVE is OFF and PK_RELEASE_ASSETS is empty")
+        licenses = os.path.join(stage, sbom.LICENSES)
+        if not is_on(self.get("PK_RELEASE_ARCHIVE")) and os.path.isfile(licenses):  # an asset has no room for them
+            stem, ext = os.path.splitext(sbom.LICENSES)
+            made.append(shutil.copy2(licenses, os.path.join(dist, sbom.LICENSES if plain else f"{stem}-{target}{ext}")))
+        if os.path.isfile(self.sbom_file(target)) and "sbom" in self.wanted():
+            made.append(shutil.copy2(self.sbom_file(target), os.path.join(dist, self.name(target) + ".cdx.json")))
         for path in made:
             out(f"{format_disk_size(os.path.getsize(path)):>10}  {os.path.relpath(path, self.root)}")
         return 0
@@ -716,9 +778,7 @@ class Release:
         config = os.path.join(tree, "CPackConfig.cmake")
         if not os.path.isfile(config):
             fail(f"{os.path.relpath(tree, self.root)} has no CPackConfig.cmake: CMakeLists.txt needs pk_enable_cpack()")
-        name = self.get("PK_RELEASE_NAME")
-        for key, value in (("project", self.project), ("version", self.version), ("target", target)):
-            name = name.replace("{" + key + "}", value)
+        name = self.name(target)
         work = os.path.join(self.root, WORK, target, "installers")
         made: List[str] = []
         for generator in chosen:
@@ -731,7 +791,8 @@ class Release:
             remove(folder)
             os.makedirs(folder, exist_ok=True)
             tries = 3 if generator == "DragNDrop" else 1  # hdiutil: 'Resource busy' while macOS scans the files
-            while run(["cpack", "-G", generator, "-C", build_type, "--config", config, "-B", folder], cwd=tree) != 0:
+            while run(["cpack", "-G", generator, "-C", build_type, "--config", config,
+                       *self.with_licenses(target, generator, config), "-B", folder], cwd=tree) != 0:
                 tries -= 1
                 if not tries:
                     fail(f"cpack -G {generator} failed for {target}")
@@ -744,6 +805,18 @@ class Release:
                 shutil.copy2(os.path.join(folder, output), asset)
                 made.append(asset)
         return made
+
+    def with_licenses(self, target: str, generator: str, config: str) -> List[str]:
+        """The flags that have CPack put THIRD_PARTY_LICENSES.txt in an installer: at its top, or in share/doc."""
+        path = os.path.join(self.stage_dir(target), sbom.LICENSES)
+        if not os.path.isfile(path):
+            return []
+        script = os.path.join(self.root, WORK, target, f"licenses-{generator}.cmake").replace(os.sep, "/")
+        write_text(script, INSTALL_LICENSES.format(path=path.replace(os.sep, "/"), where=f"share/doc/{self.project}"
+                                                   if generator in SHARED_PREFIX else "."))
+        with open(config, encoding="utf-8", errors="surrogateescape") as file:
+            own = re.search(r'^set\(CPACK_PRE_BUILD_SCRIPTS "([^"]*)"\)', file.read(), re.MULTILINE)
+        return ["-D", f"CPACK_PRE_BUILD_SCRIPTS={own.group(1) + ';' if own and own.group(1) else ''}{script}"]
 
     # manifests ---------------------------------------------------------------
 
@@ -896,7 +969,7 @@ class Release:
             out(f"{format_disk_size(os.path.getsize(path)):>10}  {name}")
             gitlab("PUT", url, path=path)
             links.append({"name": name, "url": url, "direct_asset_path": f"/{name}",
-                          "link_type": "other" if name == "SHA256SUMS" else "package"})
+                          "link_type": "other" if name.endswith(("SHA256SUMS", ".cdx.json")) else "package"})
         gitlab("POST", f"{api}/releases", {"tag_name": tag, "name": self.title(tag), "description": description,
                                            "assets": {"links": links}})
         out(f"{C.green}released{C.reset} {os.environ.get('CI_PROJECT_URL', '')}/-/releases/{tag}")
@@ -913,7 +986,7 @@ class Release:
         wide = max(18, *(len(runner) for runner in runners.values()))
         out(f"  {'TARGET':<30} {'CI RUNNER':<{wide}} {'HERE':<5} NOTE")
 
-        for name, *_rest in targets.RECORDS:
+        for name, *_rest in targets.here(self.root):
             ok, reason = targets.availability(name, self.root, "strict") or (False, "")
             mark = "*" if name in chosen else " "
             out(f"{mark} {name:<30} {(runners[name] or 'any') if name in runners else '-':<{wide}} "

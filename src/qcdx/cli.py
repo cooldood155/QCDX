@@ -11,7 +11,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 # Only what every run needs; the commands import their modules when they run.
 from . import errors, registry, resources, system
@@ -28,6 +28,8 @@ usage:
   pk tree [NAME|FILE]           the trees and layouts 'pk new --tree=' and
                                 '--layout=' take, or one of them drawn (to copy
                                 and edit: pk tree minimal > my.tree)
+  pk workspace [COMMAND]        projects side by side, worked on as one: init, add, list,
+                                build, test, ... ('pk workspace --help')
   pk config [get|set|unset] ... per-user defaults for 'pk new' ('pk config --help')
   pk kit [COMMAND]              kits installed once and shared by projects: list,
                                 install, share, pull, save, ... ('pk kit --help')
@@ -100,9 +102,8 @@ def tool_path(env: dict) -> None:
         env["PATH"] = os.pathsep.join([*paths, folder])
 
 
-def delegate(project: Path, argv: List[str]) -> int:
-    if argv[:1] != ["__words"]:
-        registry.remember(project)
+def project_env(project: Path) -> Dict[str, str]:
+    """What the project's own pk.py runs with; its shared kit is there afterwards."""
     if (project / ".pk" / "kit.conf").is_file():
         # A project on this QCDX's own shared kit gets it installed the first time.
         kits = resources.kits()
@@ -121,18 +122,28 @@ def delegate(project: Path, argv: List[str]) -> int:
     if os.path.isdir(kit):
         env["PK_QCDX_KIT"] = kit  # what 'pk sync' takes the kit from without git
     tool_path(env)
+    return env
+
+
+def exit_code(status: int) -> int:
+    if status < 0:
+        return 128 - status  # stopped by a signal, as a shell says it
+    return status - (1 << 32) if status >= 1 << 31 else status  # one of Windows' exception codes
+
+
+def delegate(project: Path, argv: List[str]) -> int:
+    if argv[:1] != ["__words"]:
+        registry.remember(project)
+    env = project_env(project)
     script = str(project_script(project))
     if os.environ.get("PK_SUBPROCESS") != "1" and "pklib" not in sys.modules:
         return run_here(script, argv, env)
     import subprocess
 
     try:
-        status = subprocess.call([sys.executable, script, *argv], env=env)
+        return exit_code(subprocess.call([sys.executable, script, *argv], env=env))
     except KeyboardInterrupt:
         return 130
-    if status < 0:
-        return 128 - status  # stopped by a signal, as a shell says it
-    return status - (1 << 32) if status >= 1 << 31 else status  # one of Windows' exception codes
 
 
 def run_here(script: str, argv: List[str], env: dict) -> int:
@@ -234,9 +245,14 @@ def own_words(command: str, word: str) -> List[str]:
         from . import kit
 
         return sorted(kit.COMMANDS)
+    if command == "workspace":
+        from . import workspace
+
+        return workspace.words()
     if command in ("adopt", "eject"):
         return ["--dry-run", "--yes", "--help"]
-    return ["new", "list", "config", "kit", "adopt", "eject", "cmake-dir", "--version"] if not command else []
+    return ["new", "list", "workspace", "config", "kit", "adopt", "eject", "cmake-dir", "--version"] \
+        if not command else []
 
 
 def tree_outside(argv: List[str]) -> int:
@@ -304,7 +320,7 @@ def run(argv: List[str]) -> int:
                       "it was deleted, or replaced by another one of the same name, while this shell was in it",
                       ["cd ~    (or any folder that exists)", "cd \"$PWD\"    (when it was made again)"])
         return 2
-    if command in ("new", "adopt", "eject", "kit"):
+    if command in ("new", "adopt", "eject", "kit", "workspace"):
         system.finish_unread()
     if project is not None and command in ("eject", "kit"):
         errors.begin(project, argv)
@@ -324,10 +340,14 @@ def run(argv: List[str]) -> int:
     if command == "cmake-dir":
         print(resources.cmake_dir())
         return 0
-    if command == "help" and len(argv) > 1 and argv[1] in ("new", "config", "kit", "adopt", "eject"):
+    if command == "help" and len(argv) > 1 and argv[1] in ("new", "workspace", "config", "kit", "adopt", "eject"):
         return run([argv[1], "--help"])  # the project's own pk doesn't know these
     if command == "explain" and project is None:
         return errors.explain(argv[1:])
+    if command == "workspace":
+        from . import workspace
+
+        return workspace.main(argv[1:])
     if command == "kit":
         from . import kit
 
@@ -355,8 +375,8 @@ def run(argv: List[str]) -> int:
     if command in ("", "help", "-h", "--help"):
         print(HELP.format(version=resources.version(), where="\n\n(no project here)"))
         return 0
-    right = errors.closest(command, ("new", "list", "tree", "config", "kit", "adopt", "shell-init", "cmake-dir",
-                                     "explain", "help", "--version"))
+    right = errors.closest(command, ("new", "list", "tree", "workspace", "config", "kit", "adopt", "shell-init",
+                                     "cmake-dir", "explain", "help", "--version"))
     fixes = [f"pk {right}    ({right}, not {command}, works here)"] if right else []
     errors.report("PK200", f"'pk {command}' needs a project, and there is none in {here} or above",
                   fixes=[*fixes, "cd into a project, or 'pk new NAME' to create one"])

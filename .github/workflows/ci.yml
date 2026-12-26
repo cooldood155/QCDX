@@ -12,8 +12,13 @@ name: ci
 # whose files are exactly the ones its pull request already passed with skips
 # every job too, and so does a release, which moves main to its pull request's
 # own commit (see 'changes'). docs.yml checks the docs, the issue forms and
-# the other workflows instead. A run from release.yml (workflow_call) or by
-# hand (workflow_dispatch) always runs everything.
+# the other workflows instead. A run by hand (workflow_dispatch) always runs
+# everything.
+#
+# A run from release.yml (workflow_call, for the tag) builds the files that get
+# published, on the tag's commit. When that commit passed in its pull request it
+# only tests those files, on Linux and Windows, which takes five minutes and no
+# Mac. Otherwise it runs everything too.
 #
 # One job of a run needs a Mac, smoke's 'macos', because GitHub is short of
 # them: an Intel one, which it nearly always has. When it finds no machine for a
@@ -48,8 +53,8 @@ concurrency:
 
 jobs:
   # Whether a pull request changed anything the jobs test (the same files a
-  # push's paths-ignore leaves out), and whether what is pushed to main was
-  # already tested. Every other run runs everything.
+  # push's paths-ignore leaves out), and whether what is pushed to main, or gets
+  # a release's tag, was already tested. Every other run runs everything.
   #
   # A merge is already tested when its tree is the tree of the pull request's
   # head (main had nothing the branch didn't) and ci passed on that head; so is
@@ -68,6 +73,7 @@ jobs:
       pull-requests: read
     outputs:
       code: ${{ (github.event_name == 'pull_request' && steps.filter.outputs.code == 'true') || (github.event_name != 'pull_request' && steps.tested.outputs.tested != 'true') }}
+      smoke: ${{ steps.smoke.outputs.rows }}
     steps:
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
@@ -91,14 +97,14 @@ jobs:
               - '!.pre-commit-config.yaml'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
         with:
           fetch-depth: 2
           persist-credentials: false
 
       - name: Already tested in its pull request
         id: tested
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -109,16 +115,18 @@ jobs:
             echo "the merge has changes its pull request never had: testing"
             exit 0
           fi
-          if ! git fetch -q --depth=1 origin "$BEFORE"; then
-            echo "what main was before isn't there any more: testing"
-            exit 0
-          fi
-          keys="$(git diff --name-only "$BEFORE" HEAD | grep -E '^(conanfile\.py|deps\.json|conan\.lock)$|^profiles/' || true)"
-          keys+="$(git diff "$BEFORE" HEAD -- .github/actions .github/workflows/ci.yml | grep -E '^[-+][[:space:]]*(key|restore-keys|PREFIX):' || true)"
-          keys+="$(git diff "$BEFORE" HEAD -- .github/workflows/ci.yml | grep -E '^[-+].*hashFiles\(' | grep -v 'grep -E' || true)"
-          if [ -n "$keys" ]; then
-            printf 'changes what the caches are keyed on, so main saves them: testing\n%s\n' "$keys"
-            exit 0
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            if ! git fetch -q --depth=1 origin "$BEFORE"; then
+              echo "what main was before isn't there any more: testing"
+              exit 0
+            fi
+            keys="$(git diff --name-only "$BEFORE" HEAD | grep -E '^(conanfile\.py|deps\.json|conan\.lock)$|^profiles/' || true)"
+            keys+="$(git diff "$BEFORE" HEAD -- .github/actions .github/workflows/ci.yml | grep -E '^[-+][[:space:]]*(key|restore-keys|PREFIX):' || true)"
+            keys+="$(git diff "$BEFORE" HEAD -- .github/workflows/ci.yml | grep -E '^[-+].*hashFiles\(' | grep -v 'grep -E' || true)"
+            if [ -n "$keys" ]; then
+              printf 'changes what the caches are keyed on, so main saves them: testing\n%s\n' "$keys"
+              exit 0
+            fi
           fi
           passed="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$head&event=pull_request&status=success" -q .total_count || echo 0)"
           if [ "${passed:-0}" -gt 0 ]; then
@@ -127,6 +135,17 @@ jobs:
           else
             echo "no passed pull request run for $head: testing"
           fi
+
+      - name: What smoke runs on
+        id: smoke
+        env:
+          TESTED: ${{ steps.tested.outputs.tested }}
+        run: |
+          rows='{"name": "smoke linux", "target": "linux-x86_64", "os": "ubuntu-24.04"},
+            {"name": "smoke windows", "target": "windows-ucrt64", "os": "windows-2022", "msystem": "UCRT64"}'
+          mac='{"name": "macos", "os": "macos-15-intel", "again": "macos-15"}'
+          [ "$TESTED" = true ] || rows="$mac, $rows"
+          echo "rows=$(jq -c . <<< "[$rows]")" >> "$GITHUB_OUTPUT"
 
   pytest:
     needs: changes
@@ -346,7 +365,7 @@ jobs:
 
   dist:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' || github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -403,7 +422,7 @@ jobs:
   # the DMG installer. A step runs even when one before it failed, so one Mac
   # shows all there is to fix.
   smoke:
-    needs: dist
+    needs: [changes, dist]
     name: ${{ matrix.name }}
     # Every second try (8 is enough) asks for the other kind of Mac
     runs-on: ${{ contains('2468', github.run_attempt) && matrix.again || matrix.os }}
@@ -411,10 +430,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: smoke linux,   target: linux-x86_64,   os: ubuntu-24.04 }
-          - { name: macos,         os: macos-15-intel,     again: macos-15 }
-          - { name: smoke windows, target: windows-ucrt64, os: windows-2022, msystem: UCRT64 }
+        include: ${{ fromJSON(needs.changes.outputs.smoke) }}
     defaults:
       run:
         shell: ${{ matrix.msystem && 'msys2 {0}' || 'bash' }}

@@ -27,7 +27,7 @@ able to build this project:
 Static analysis (`clang-tidy`, `cppcheck`) is available for every row of the table
 above, coverage (`pk coverage`) for the GCC and Clang ones. Fuzz tests run in all
 of them on the inputs that are there; libFuzzer finds new ones where the table has
-it (`pk fuzz`).
+it (`pk fuzz`). Benchmarks (`pk bench`) run in every native one.
 
 **32-bit targets** are unsupported.
 
@@ -35,9 +35,9 @@ it (`pk fuzz`).
 `--toolchain=clang-cl`, with Ninja, NMake Makefiles or the Visual Studio
 generator; pk loads Visual Studio's environment itself
 ([`PK.md`](../cmake/projectkit/docs/PK.md#compilers-on-windows)). CI builds
-and tests both on `x86_64`. Conan's `msvc` has no C23, so their projects are
-C17 (`pk std 23 17`), and no release target in `targets.py` uses them yet
-([`PLATFORMS.md`](PLATFORMS.md#unsupported)).
+and tests both on `x86_64`. Conan's `msvc` has no C23: the kit builds a C23
+project as C23 where CMake has a flag for it, and as C17 where it hasn't
+([`PK.md`](../cmake/projectkit/docs/PK.md#compilers-on-windows)).
 
 **IntelLLVM** is *not listed*; it builds the project on Linux and Windows
 x86_64, but adds nothing not covered by GCC and Clang.
@@ -86,11 +86,14 @@ Supported cross **targets**:
 | Windows `x86_64` | `x86_64-w64-mingw32` | `x86_64-w64-windows-gnu` | UCRT | libstdc++ |
 | Windows `aarch64` | `aarch64-w64-mingw32` | `aarch64-w64-windows-gnu` | UCRT | libstdc++ |
 
-The musl, WebAssembly, Android and iOS targets are in
-[`PLATFORMS.md`](PLATFORMS.md#the-newer-targets).
+The 32-bit, RISC-V, musl, WebAssembly, Android and iOS targets are in
+[`PLATFORMS.md`](PLATFORMS.md#the-newer-targets). `pk cross add NAME` gives a
+project one it doesn't have
+([`PK.md`](../cmake/projectkit/docs/PK.md#cross-targets)).
 
-Cross builds cannot run their own tests, so **ctest**, **Valgrind** and
-**fuzzing** are disabled automatically when `CMAKE_CROSSCOMPILING` is set.
+A cross build's tests run where this machine has something to run them with: QEMU
+for Linux on another processor, Wine for Windows, Node.js for WebAssembly.
+**Valgrind**, looking for new **fuzzing** inputs and **benchmarks** stay native.
 
 Code generation tools are built for the build system first.
 
@@ -174,9 +177,9 @@ cmake --build build/x86_64-mingw-w64-release
 
 Cross dependencies land in `build/<os>-<arch>-<type>/` instead of
 `build/<Type>/`, and the cross presets point at that directory. The cross
-profiles turn the tests off (`tools.build:skip_test=True`); built anyway with
-`--tests`, they are registered with ctest but disabled, since they cannot run
-on this machine.
+profiles turn the tests off (`tools.build:skip_test=True`), and `pk test -x NAME`
+turns them on where this machine can run them. Built without that (`pk build -x
+NAME --tests`), they are registered with ctest but disabled.
 
 ## Toolchain Internals
 

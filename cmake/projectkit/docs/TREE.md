@@ -75,7 +75,8 @@ after that folder: `include/core.hpp` is `<core.hpp>`.
 **Parts can share a folder.** pk and CMake then tell whose a file is by its name:
 
 - `core_test.cpp`, `test_core.cpp`, `tests_core.cpp`, `CoreTest.cpp`,
-  `fuzz_core.cpp` and `core_fuzz.cpp` are tests (when the tests share the folder)
+  `fuzz_core.cpp`, `core_fuzz.cpp`, `bench_core.cpp` and `core_bench.cpp` are tests
+  (when the tests share the folder)
 - `main.cpp` and `rocket_main.cpp` are the app's (when the apps do)
 - everything else is the library's
 

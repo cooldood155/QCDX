@@ -78,6 +78,7 @@ is `<package>::<name>`, and with both ways `<package>::<name>_static` and
 | **`NAME`** | its name, target and folder |
 | `LANGUAGE` | `CXX` or `C`, what its public headers are. `C` allows only `.h` ones there and makes `export.h`; the sources can be C++ all the same. Without it: C++ when one source is |
 | `SOURCES`, `PUBLIC_HEADERS`, `PRIVATE_HEADERS` | files besides those in its folders |
+| `MODULES`, `PRIVATE_MODULES` | C++ [modules](#modules) besides those in its folders |
 | `SOURCE_DIR`, `INCLUDE_DIR` | other folders than the tree's |
 | `REQUIRE_SOURCES`, `REQUIRE_PUBLIC_HEADERS`, `REQUIRE_PRIVATE_HEADERS` | stops when there are none, for a library that can't be without them |
 | `KIND` | `COMPILED`, `HEADER_ONLY` or `INTERFACE`. Without it: what the files it finds make it |
@@ -111,6 +112,7 @@ pk_create_app(
 | `SOURCE_DIR`, `INCLUDE_DIR` | other folders |
 | `SOURCES`, `PUBLIC_HEADERS`, `PRIVATE_HEADERS` | files besides those |
 | `REQUIRE_SOURCES`, `REQUIRE_PUBLIC_HEADERS`, `REQUIRE_PRIVATE_HEADERS` | stops when there are none |
+| `MODULES` | C++ [modules](#modules) of its own besides those in its folder |
 | `TARGET_NAME` | the target, `<name>_app` when not given. More than one makes a program for each, from the same sources |
 | `OUTPUT_NAME` | the file's name for each of them, `<name>` when not given |
 | `NAMESPACE` | the C++ namespace of `app_paths.hpp`, `a::b` too, when it isn't the name's |
@@ -130,7 +132,8 @@ pk_create_app(
 The tests of a library: everything in its folder in the tree (`tests/<name>/`) is
 one program for each way the library is built, and each of its
 [fuzz tests](PK.md#fuzz-tests) one more. The targets are `<name>_tests` (`_static`,
-`_shared`) and `<name>_fuzz_...`.
+`_shared`) and `<name>_fuzz_...`. With `<PREFIX>_BUILD_BENCHMARKS`, which `pk bench` turns
+on, its [benchmarks](PK.md#benchmarks) are programs too, `<name>_bench_...`.
 
 ```cmake
 pk_create_test(NAME rocket FRAMEWORK gtest PRIVATE_INCLUDES src/rocket)
@@ -240,7 +243,8 @@ Finds packages of `deps.json` and links them into targets of your own.
 ## pk_enable_static_analysis
 
 `pk_enable_static_analysis(TARGET)` runs clang-tidy and cppcheck on a target of your
-own too, when they are on (`pk analyze`).
+own too, when they are on (`pk analyze`). What clang-tidy does with modules is
+[below](#modules).
 
 ## pk_install_package
 
@@ -299,6 +303,55 @@ stay.
 
 `pk_link_compile_commands()` puts a link to the build tree's
 `compile_commands.json` into the project's folder, where clangd looks for it.
+
+## Modules
+
+A file that ends in `.cppm` (or `.ixx`, `.mpp`, `.ccm`, `.cxxm`, `.c++m`) is the
+interface of a C++ module, and is found like every other file: beside a library's
+public headers or its sources it is a public module, in a folder called `private/`
+only the library itself can import it. Nothing has to be switched on.
+
+```cpp
+export module rocket;                   // include/rocket/core.cppm
+
+export namespace rocket { int stages(); }
+```
+
+```cpp
+module rocket;                          // src/rocket/core.cpp
+
+namespace rocket { int stages() { return 3; } }
+```
+
+`import rocket;` works in the library's tests, in what links `rocket::rocket`, and
+in a program that found the installed package. `pk add module NAME` writes the two
+files, `pk add lib NAME --modules` a library of one, and `pk new --modules` starts
+a project with one. Headers and modules can live side by side in one library.
+
+Building modules takes more than the rest of a project does (PK508 names what is
+missing):
+
+| | |
+| :-- | :-- |
+| CMake | 3.28 |
+| Generator | Ninja 1.11, or Visual Studio 2022. Not make, not Xcode |
+| Standard | C++20 |
+| Compiler | GCC 14, Clang 16 with its `clang-scan-deps`, or Visual Studio 2022 17.4. Xcode's Clang can't, Homebrew's `llvm` can |
+
+A package installs its modules as source, and each program that uses it compiles
+them once more for itself. So the same goes for whoever uses the package, also
+without the kit. With Clang a plain CMake project needs one line more, because Clang
+takes a module only from a compile with the same language flags:
+
+```cmake
+set(CMAKE_CXX_EXTENSIONS OFF)
+find_package(rocket CONFIG REQUIRED)
+target_link_libraries(game PRIVATE rocket::rocket)    # directly: CMake looks no further
+```
+
+`import std;` is still an experiment in CMake, and the kit doesn't turn it on.
+clang-tidy reads files with modules when it is the version of the Clang that
+compiles them, and skips them otherwise.
 
 ## Before and after project()
 

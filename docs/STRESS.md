@@ -32,7 +32,7 @@ profile is yours wherever `HOME` points.
 | `paths` | project folders with spaces, accents, brackets, quotes, `&`, `%`, `$` ... in their path, very long ones, symlinks |
 | `names` | projects called like a library, header, command, tool or word of a language: `string`, `cmake`, `windows`, `class`, and names with signs and digits: `my-lib`, `Notepad++`, `2048` |
 | `layouts` | the code in every layout and in a dozen folders without a name for it: built, moved to the classic one, and back again to the same files |
-| `code` | what `pk add` makes, in C and C++ and in every kind of project; `pk watch`, `pk coverage`, `pk fuzz`; two projects in one CMake build |
+| `code` | what `pk add` makes, in C and C++ and in every kind of project, C++ modules too; `pk watch`, `pk coverage`, `pk fuzz`, `pk bench`, `pk abi`, `pk sbom`, `pk workspace`; the tests of a cross build; two projects in one CMake build |
 | `env` | variables that change what Python, CMake, Ninja or the compiler do, a missing `TMPDIR`, a bare `PATH`, a proxy that is off |
 | `locale` | `C`, Turkish, Japanese and Latin-1 locales, a compiler that speaks German |
 | `home` | no `HOME`, a user with no passwd entry (`docker run --user`), a home that can't be written |

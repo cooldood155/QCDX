@@ -7,7 +7,7 @@
 #
 # Conan has no libc setting, so a package built for glibc and one for musl
 # would get the same package ID, and ConanCenter's (glibc) binaries would be
-# taken. user.qcdx:libc=musl is made part of the package ID instead
+# taken. user.pk:libc=musl is made part of the package ID instead
 # (tools.info.package_id:confs), so every package is built for musl, once,
 # and shared with the native musl profile (Alpine) that says the same.
 #
@@ -17,7 +17,7 @@
 
 {% set compiler, version, compiler_exe = detect_api.detect_gcc_compiler("aarch64-linux-musl-gcc") %}
 {% set prefix = "aarch64-linux-musl-" %}
-{% if not compiler and platform.machine() in ['aarch64', 'arm64'] and detect_api.detect_libc()[0] == "musl" %}
+{% if not compiler and platform.machine() in ["aarch64", "arm64"] and detect_api.detect_libc()[0] == "musl" %}
 {%   set compiler, version, compiler_exe = detect_api.detect_gcc_compiler("gcc") %}
 {%   set prefix = "" %}
 {% endif %}
@@ -41,6 +41,6 @@ tools.cmake.cmaketoolchain:generator=Ninja
 tools.cmake.cmaketoolchain:user_toolchain=["{{ os.path.join(profile_dir, "..", "cmake", "toolchains", "aarch64-linux-musl.cmake") | replace("\\", "/") }}"]
 tools.cmake.cmake_layout:build_folder_vars=["settings.os", "settings.arch", "const.musl", "settings.build_type"]
 tools.build:compiler_executables={"c": "{{ prefix }}gcc", "cpp": "{{ prefix }}g++"}
-user.qcdx:libc=musl
-tools.info.package_id:confs=["user.qcdx:libc"]
+user.pk:libc=musl
+tools.info.package_id:confs=["user.pk:libc"]
 tools.build:skip_test=True

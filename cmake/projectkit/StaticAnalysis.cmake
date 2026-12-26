@@ -169,6 +169,7 @@ function(pk_setup_static_analysis)
       "(${${prefix}_CPPCHECK_PATH})")
   endif()
 
+  pk_set_state(PYTHON "${Python3_EXECUTABLE}")
   pk_set_state(CLANG_TIDY_COMMAND "${clang_tidy_command}")
   pk_set_state(CPPCHECK_COMMAND "${cppcheck_command}")
 
@@ -182,7 +183,11 @@ endfunction()
 function(pk_enable_static_analysis target)
   pk_get_state(CLANG_TIDY_COMMAND clang_tidy_command)
   pk_get_state(CPPCHECK_COMMAND cppcheck_command)
+  pk_get_state(MODULES modules)
 
+  if(clang_tidy_command AND modules)
+    _pk_modules_tidy(clang_tidy_command)
+  endif()
   if(clang_tidy_command)
     set_target_properties(${target} PROPERTIES
       C_CLANG_TIDY "${clang_tidy_command}"

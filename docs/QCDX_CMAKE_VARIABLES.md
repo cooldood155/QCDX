@@ -114,7 +114,7 @@ project()                         loads the toolchain file(s): Conan's, then for
 include(ProjectKit)               Constants.cmake -> PK_TREE_DEFAULTS, PK_DEPS_KINDS, ...;
   |                                 PK_MODULE_DIR (cache INTERNAL); GNUInstallDirs -> CMAKE_INSTALL_*DIR
   v
-pk_project_setup() (macro)        <PREFIX>_BUILD_APPS/_BUILD_TESTS/_INSTALL/_WERROR/_LIBRARY_TYPE,
+pk_project_setup() (macro)        <PREFIX>_BUILD_APPS/_BUILD_TESTS/_BUILD_BENCHMARKS/_INSTALL/_WERROR/_LIBRARY_TYPE,
   |                                 <PREFIX>_CXX_STANDARD/_C_STANDARD, CMAKE_*_STANDARD*, output dirs, RPATH
   |-- pk_add_warnings_target      target <project>_warnings
   |-- pk_add_options_target       <PREFIX>_SANITIZE/_HARDENING/_COVERAGE/_REPRODUCIBLE/_LTO/_CCACHE/
@@ -196,8 +196,11 @@ tree's `CMakeCache.txt` and reconfigures only when one differs.
 | `pk memcheck`                   | `<PREFIX>_VALGRIND=ON` in tree `build/<preset>-memcheck` |
 | `pk sanitize`                   | `<PREFIX>_SANITIZE=address,undefined` (unless given; `address` with Visual Studio's compiler, which has no other) in `build/<preset>-sanitize` |
 | `pk coverage`                   | `<PREFIX>_COVERAGE=ON` in tree `build/<preset>-coverage` |
+| `pk abi`                        | `<PREFIX>_LIBRARY_TYPE=SHARED`, `<PREFIX>_BUILD_APPS=OFF`, `CMAKE_EXPORT_COMPILE_COMMANDS=OFF` in tree `build/<preset>-abi`, a RelWithDebInfo one |
+| `pk bench`                      | `<PREFIX>_BUILD_BENCHMARKS=ON` in tree `build/<preset>-bench`, a Release one unless told otherwise |
 | `pk fuzz`                       | `<PREFIX>_FUZZER=libfuzzer`, `<PREFIX>_FUZZ_SECONDS=<--time>` and the sanitizers, in tree `build/<preset>-fuzz` |
 | `--toolchain=NAME`              | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, and `PK_TOOLCHAIN=NAME`, which only makes the tree remember it |
+| `pk package create`, `export-pkg` | `PK_INSTALL_LICENSES` in the environment of `cmake --install`: the command that writes the package's `licenses/` folder |
 | host tools for a cross build    | `cmake --preset host-tools -DCMAKE_BUILD_TYPE=<type> -DCMAKE_TOOLCHAIN_FILE=<native Conan toolchain>` |
 
 `pk status` shows these: `BUILD_TESTS`, `BUILD_APPS`, `LIBRARY_TYPE`, `WERROR`,
@@ -243,6 +246,21 @@ pk_project_setup(CXX_STANDARD 23 C_STANDARD 23 LIBRARY_TYPE STATIC)
   and `add_subdirectory(tests)`); pk reads it back from the cache for its
   banner (`(tests ON)`) and to decide whether to install Catch2. `verify.py`
   fails its workflow stage when Conan reports it OFF.
+
+### `<PREFIX>_BUILD_BENCHMARKS`
+
+- **Kind:** cache BOOL. **Default:** OFF.
+- **Why:** benchmarks take a package more to build, time to run, and say
+  nothing in any build but a Release one.
+- **Set by:** `pk bench`, in its own tree; `-O BUILD_BENCHMARKS=ON` in another.
+- **Read by:** `pk_create_test`, for the
+  [benchmarks](../cmake/projectkit/docs/PK.md#benchmarks) in the tests' folder:
+  each is a program `<name>_<its file's name>` and a ctest test with the label
+  `bench` (one at a time: `RUN_SERIAL`), whose `ENVIRONMENT` says what measures
+  it (`PK_BENCHMARK=benchmark`, `catch2` or `none`). `<project>_benchmarks`
+  builds all of them. Google Benchmark from source gets
+  `BENCHMARK_ENABLE_TESTING`, `_WERROR` and `_INSTALL` OFF. When it is OFF, the
+  files are left out of the tests all the same.
 
 ### `<PREFIX>_INSTALL`
 
@@ -336,6 +354,7 @@ and tool target as `C_/CXX_CLANG_TIDY` and `C_/CXX_CPPCHECK`. Generated files
 | `<PREFIX>_SA_OUTPUT_DIR`       | cache PATH | `${PROJECT_BINARY_DIR}/analysis` | Report folder for `files` (`clang-tidy/` and `cppcheck/` below it). |
 | `<PREFIX>_SA_MESSAGE_FORMAT`   | cache STRING | `default` | cppcheck `--template=`: `default`, `gcc`, `vs`. |
 | `<PREFIX>_SA_LAUNCHER`         | cache STRING | `<python>;<kit>/scripts/analyser_launcher.py` | The wrapper used in `files` mode. A list, not a path. |
+| `<PREFIX>_CLANG_TIDY_FOR_MODULES` | cache FILEPATH (`find_program`) | found | `clang-tidy-N` of the Clang that compiles, for targets with C++ modules: another version can't read them. |
 | `<PREFIX>_CLANG_TIDY_PATH`     | cache FILEPATH (`find_program`) | found | `clang-tidy`, `clang-tidy-22` ... `-18`. Preset it to pick a version. |
 | `<PREFIX>_CPPCHECK_PATH`       | cache FILEPATH | found | `cppcheck`. |
 | `<PREFIX>_SH_PATH`             | cache FILEPATH | found | `sh`, only looked up for clang-tidy in `files` mode. |
@@ -487,7 +506,7 @@ Set these the usual way; the kit reads them.
 | Variable | Read by | Effect |
 |----------|---------|--------|
 | `BUILD_SHARED_LIBS` | `pk_project_setup`, `pk_check_shared_intent`, the template's `<project>Config.cmake.in` | Decides `<PREFIX>_LIBRARY_TYPE` when that is empty; must match Conan's `shared` (checked); picks `<project>::shared` vs `::static` for consumers. |
-| `CMAKE_CXX_STANDARD`, `CMAKE_C_STANDARD` | `pk_project_setup` | Override `<PREFIX>_CXX_STANDARD`/`_C_STANDARD` when set before it (Conan does). |
+| `CMAKE_CXX_STANDARD`, `CMAKE_C_STANDARD` | `pk_project_setup` | Override `<PREFIX>_CXX_STANDARD`/`_C_STANDARD` when set before it (Conan does). Except for MSVC and icx: Conan has no C23 or C++26 for them and says C17 or C++23, so there the project's own counts when CMake has a flag for it (`PK_STANDARDS_NOTE`, which pk shows, says when it hasn't). |
 | `CMAKE_BUILD_TYPE` | `pk_require_conan_build_dir`, the deps report | Required, see above. |
 | `CMAKE_TOOLCHAIN_FILE` | `pk_require_conan_build_dir`, `pk_check_shared_intent` | Locates Conan's output and the intent file. |
 | `CMAKE_INSTALL_PREFIX` | `pk_add_app_paths` (as an anchor only), `pk_write_pkgconfig` | Relative layout and `.pc` paths. |
@@ -498,7 +517,7 @@ Set these the usual way; the kit reads them.
 | `CMAKE_CROSSCOMPILING` | `pk_project_setup` (RPATH), `pk_require_host_tools`, `pk_setup_tooling`, `pk_create_test`, template | Cross-build behaviour. Set by the toolchain. |
 | `CMAKE_CXX_COMPILER_ID`, `CMAKE_CXX_COMPILER_FRONTEND_VARIANT`, `CMAKE_CXX_COMPILER`, `CMAKE_C_COMPILER` | `pk_project_setup`, `pk_add_options_target`, `pk_setup_tooling`, `pk_toolchain_dll_dirs` | Compiler family (GNU-like or MSVC), AFL wrapper check, MinGW DLL folder for test discovery. |
 | `CMAKE_RUNTIME_OUTPUT_DIRECTORY` | `pk_add_app_paths` | Checked against the install layout. The kit sets it (Part 2). |
-| `CMAKE_CXX_COMPILER_LOADED` | `pk_add_app_paths` | The generated code is C++; stops with a clear error when CXX isn't enabled. |
+| `CMAKE_CXX_COMPILER_LOADED` | `pk_add_app_paths` | Whether the generated code is C++. In a project with C only it is C. |
 | `Python3_EXECUTABLE` | `pk_setup_static_analysis` (after `find_package(Python3 3.8)`) | First item of `<PREFIX>_SA_LAUNCHER`. Python 3.8+ is required to configure. |
 | `CMAKE_GENERATOR` | `pk_add_app_paths` (warning text) | Multi-config generators get a warning. |
 | `CMAKE_SYSTEM_NAME`, `CMAKE_SYSTEM_PROCESSOR` | `pk_enable_cpack` | Default package file name. |
@@ -582,7 +601,7 @@ kit's other parts assume these values.
 | `CMAKE_CXX_STANDARD`, `CMAKE_C_STANDARD` | `<PREFIX>_CXX_STANDARD`/`_C_STANDARD`, if not already set | `pk_project_setup` | One standard for the whole project. |
 | `CMAKE_CXX_STANDARD_REQUIRED`, `CMAKE_C_STANDARD_REQUIRED` | ON | `pk_project_setup` | No silent fallback to an older standard. |
 | `CMAKE_CXX_EXTENSIONS`, `CMAKE_C_EXTENSIONS` | OFF | `pk_project_setup` | `-std=c++23`, not `gnu++23`. |
-| `CMAKE_CXX_SCAN_FOR_MODULES` | OFF | `pk_project_setup` | No C++20 module scanning step. |
+| `CMAKE_CXX_SCAN_FOR_MODULES` | OFF | `pk_project_setup` | No module scanning step in a project without modules. Targets that have or import one get `CXX_SCAN_FOR_MODULES` from the kit. |
 | `CMAKE_RUNTIME_OUTPUT_DIRECTORY` | `${PROJECT_BINARY_DIR}/bin` | `pk_project_setup` | Executables and DLLs in one folder, mirroring the install `bin/` (what `app_paths` relies on). |
 | `CMAKE_LIBRARY_OUTPUT_DIRECTORY`, `CMAKE_ARCHIVE_OUTPUT_DIRECTORY` | `${PROJECT_BINARY_DIR}/lib` | `pk_project_setup` | Mirrors the install `lib/`. Also why your exe's import library lands in `lib/`. |
 | `CMAKE_INSTALL_RPATH` | `$ORIGIN/../<libdir>` (`@loader_path/...` on macOS) | `pk_project_setup` | Installed programs find their shared libraries relative to themselves. |
@@ -692,8 +711,8 @@ any function in any directory can reach it. `pk_set_state(KEY ...)` writes
 | `PK_TREE_OMIT:<root>` | `_pk_tree_load` | `pk_tree_has` | parts the tree leaves out |
 | `PK_TREE_OWNER:<folder>:<part>` | `_pk_tree_claim` | the creators | whose files a folder without `{name}` in its path has, so that a second library there is an error and not both |
 
-`CMAKE_CONFIGURE_DEPENDS` gets `.pk/tree.conf`, `deps.json` and the fuzz tests'
-files, so editing one runs CMake again.
+`CMAKE_CONFIGURE_DEPENDS` gets `.pk/tree.conf`, `deps.json` and the files of fuzz
+tests and benchmarks, so editing one runs CMake again.
 
 ## presets.cmake (the pk query script)
 
@@ -747,16 +766,16 @@ using them.
 | Layout.cmake | `pk_tree_dir` | `ARG_*`, `ARG_ROOT`, `path` |
 | Layout.cmake | `pk_tree_has` | `ARG_*`, `ARG_ROOT`, `omit` |
 | Layout.cmake | `pk_tree_base_dir` | `ARG_*`, `pattern`, `item_dir`, `part_dir` |
-| Layout.cmake | `_pk_tree_own_files` | `files`, `fuzz`, `tests`, `main`, `pattern`, `depth`, `root`, `beside`, `other`, `here`, `other_pattern`, `other_depth`, `folder` |
+| Layout.cmake | `_pk_tree_own_files` | `files`, `fuzz`, `bench`, `tests`, `main`, `pattern`, `depth`, `root`, `beside`, `other`, `here`, `other_pattern`, `other_depth`, `folder` |
 | Layout.cmake | `_pk_tree_depth` | `depth`, `slashes` |
 | Layout.cmake | `_pk_tree_claim` | `pattern`, `property`, `owner`, `shown` |
 | FileCollection.cmake | `pk_glob_path` | `escaped` |
 | FileCollection.cmake | `_pk_glob_code` | `in`, `patterns`, `extension`, `found` |
-| FileCollection.cmake | `pk_collect_components` | `ARG_*`, `options`, `one_value_args`, `sources`, `private_headers`, `public_headers`, `folder` |
+| FileCollection.cmake | `pk_collect_components` | `ARG_*`, `options`, `one_value_args`, `sources`, `private_headers`, `public_headers`, `modules`, `public_modules`, `folder` |
 | FileCollection.cmake | `pk_resolve_files` | `resolved`, `path`, `path_lower` |
 | FileCollection.cmake | `pk_resolve_language` | `source_languages`, `path`, `language` |
 | ConanBuildDir.cmake | `pk_deps_manager` | `manifest`, `manager`, `json`, `value`, `err` |
-| ConanBuildDir.cmake | `pk_require_conan_build_dir` | `ARG_*`, `one_value_args`, `given_type`, `given_type_lower`, `known_types`, `build_type`, `candidate`, `candidate_lower`, `build_type_lower`, `manager`, `toolchain`, `conan_dir`, `generators_dir`, `generators_glob`, `dependency_data`, `matching`, `data_file` |
+| ConanBuildDir.cmake | `pk_require_conan_build_dir` | `ARG_*`, `one_value_args`, `manager`, `multi_config`, `given_type`, `given_type_lower`, `known_types`, `build_type`, `candidate`, `candidate_lower`, `build_type_lower`, `toolchain`, `conan_dir`, `generators_dir`, `generators_glob`, `dependency_data`, `matching`, `data_file` |
 | ProjectSetup.cmake | `pk_identifier` | `word` |
 | ProjectSetup.cmake | `pk_namespace` | `word`, `lines`, `words`, `stem` |
 | ProjectSetup.cmake | `pk_library_targets` | `libraries`, `found`, `library` |
@@ -770,6 +789,8 @@ using them.
 | ProjectSetup.cmake | `pk_link_targets` | `ARG_*`, `options`, `multi_value_args`, `default_links`, `t`, `target_type`, `pub`, `priv` |
 | ProjectSetup.cmake | `pk_cached_setting` | `before`, `given`, `help` |
 | ProjectSetup.cmake | `_pk_forget` | `names`, `name` |
+| ProjectSetup.cmake | `_pk_only_here` | `property`, `flags` |
+| ProjectSetup.cmake | `_pk_late_standard` | `variable`, `name`, `compiler`, `note` |
 | ProjectSetup.cmake | `pk_check_shared_intent` | `prefix`, `intent`, `cached_shared` |
 | CompilerWarnings.cmake | `pk_add_warnings_target` | `prefix`, `target`, `gnu_c_ids`, `msvc_c_ids`, `gnu_cxx_ids`, `msvc_cxx_ids`, `gnu_common`, `gnu_c`, `gnu_cxx`, `msvc_c`, `msvc_cxx`, `gnu_noisy`, `gnu_noisy_cxx` |
 | ProjectOptions.cmake | `pk_try_compile_option` | `language`, `probe`, `variant`, `CMAKE_REQUIRED_FLAGS` |
@@ -777,7 +798,7 @@ using them.
 | ProjectOptions.cmake | `pk_compiler_cache_works` | `lang`, `compiler`, `real`, `key`, `dir`, `source`, `unique`, `variant`, `args`, `status`, `said`, `works` |
 | StaticAnalysis.cmake | `pk_analyser_version` | `version_banner` |
 | StaticAnalysis.cmake | `pk_setup_static_analysis` | `prefix`, `clang_tidy_command`, `cppcheck_command`, `tidy_help`, `launcher_command`, `launcher_script`, `launcher_length`, `tidy_version`, `cppcheck_version` |
-| StaticAnalysis.cmake | `pk_enable_static_analysis` | `clang_tidy_command`, `cppcheck_command` |
+| StaticAnalysis.cmake | `pk_enable_static_analysis` | `clang_tidy_command`, `cppcheck_command`, `modules` |
 | Tooling.cmake | `pk_add_valgrind_test` | `valgrind_command` |
 | HostTools.cmake | `pk_require_host_tools` | `ARG_*`, `one_value_args`, `ARG_PACKAGE` |
 | HostTools.cmake | `pk_add_generated_source` | `ARG_*`, `one_value_args`, `multi_value_args`, `ARG_TOOL`, `out`, `target`, `target_type` |
@@ -788,39 +809,46 @@ using them.
 | Dependencies.cmake | `_pk_deps_load` | `loaded`, `manifest`, `json`, `schema`, `err`, `manager`, `managers`, `count`, `names`, `all_targets`, `last`, `i`, `name`, `ref`, `at`, `kind`, `kinds`, `pkg_manager`, `cmake_type`, `pkg`, `version`, `components`, `targets`, `extra_targets`, `t`, `flag`, `transitive_headers`, `fetch_git`, `fetch_tag`, `fetch_url`, `fetch_sha256`, `fetch_module_path`, `cpm_fields`, `field`, `cpm_<field>`, `cpm_options`, `upper`, `xrepo_package`, `xrepo_version`, `xrepo_configs`, `skip`, `xrepo_spec` |
 | Dependencies.cmake | `_pk_deps_require` | `names`, `have`, `manifest`, `known` |
 | Dependencies.cmake | `_pk_fetch_cache` | `root` |
-| Dependencies.cmake | `_pk_deps_fetch` | `git`, `tag`, `url`, `sha256`, `module_path`, `content`, `source`, `cache_root`, `pin`, `key`, `cache`, `content_upper`, `FETCHCONTENT_SOURCE_DIR_<content_upper>`, `CMAKE_MODULE_PATH` |
+| Dependencies.cmake | `_pk_deps_fetch` | `git`, `tag`, `url`, `sha256`, `module_path`, `content`, `source`, `cache_root`, `content_upper`, `pin`, `key`, `cache`, `FETCHCONTENT_SOURCE_DIR_<content_upper>`, `CMAKE_MODULE_PATH` |
 | Dependencies.cmake | `_pk_git_cached` | `cache_root`, `folder`, `step`, `failed`, `said` |
 | Dependencies.cmake | `_pk_file_override` | `file` |
 | Dependencies.cmake | `_pk_cpm_include` | `file`, `folder`, `EXTRACTED_CPM_VERSION`, `cache_root` |
-| Dependencies.cmake | `_pk_deps_cpm` | `field`, `args`, `CMAKE_MODULE_PATH` |
+| Dependencies.cmake | `_pk_deps_cpm` | `field`, `args`, `CPM_<pkg>_SOURCE`, `VERSION`, `CMAKE_MODULE_PATH` |
 | Dependencies.cmake | `_pk_xrepo_include` | `file`, `short`, `folder`, `cmd`, `toolchain` |
 | Dependencies.cmake | `_pk_deps_xrepo` | `spec`, `configs`, `args` |
 | Dependencies.cmake | `_pk_deps_vcpkg_check` | `kind` |
 | Dependencies.cmake | `_pk_deps_prefix` | `manifest`, `root`, `prefix`, `dirs` |
+| Dependencies.cmake | `_pk_deps_found` | `word`, `folder` |
 | Dependencies.cmake | `pk_deps_find` | `name`, `kind`, `pkg`, `version`, `components`, `targets`, `missing`, `t`, `manager`, `prefix_dirs`, `CMAKE_PREFIX_PATH`, `find_args`, `pkg_upper`, `pkg_lower`, `pkg_re`, `pkg_upper_re`, `pkg_lower_re`, `vars_after`, `var`, `seen` |
 | Dependencies.cmake | `pk_deps_link` | `ARG_*`, `all`, `name`, `kind`, `where`, `t`, `type`, `scope`, `dep_targets`, `keyword`, `th` |
 | Dependencies.cmake | `_pk_deps_clean_items` | `out`, `item` |
 | Dependencies.cmake | `_pk_deps_project_target` | `result`, `aliased`, `imported` |
 | Dependencies.cmake | `_pk_deps_link_items` | `items`, `type`, `raw` |
 | Dependencies.cmake | `pk_deps_export_find_calls` | `queue`, `seen`, `packages`, `items`, `item`, `owner`, `project_target`, `lines`, `name`, `kind`, `pkg`, `version`, `components`, `line`, `joined` |
-| Dependencies.cmake | `_pk_deps_write_report` | `PROJECT_NAME`, `names`, `manifest`, `json`, `q`, `name`, `pkg_json`, `field`, `value`, `key`, `used`, `role`, `role_targets`, `root`, `type`, `t_json`, `private_items`, `interface_items`, `raw_interface`, `raw`, `cleaned`, `direct_seen`, `unmanaged`, `item`, `owner`, `vis`, `project_target`, `index`, `queue`, `chains`, `visited`, `a`, `b`, `existing`, `err`, `via`, `kind` |
+| Dependencies.cmake | `_pk_deps_shipped_targets` | `shipped`, `applications`, `tests`, `tools`, `tests_dir`, `queue`, `targets`, `target`, `type`, `folders`, `folder`, `root` |
+| Dependencies.cmake | `_pk_deps_shipped` | `queue`, `visited`, `packages`, `sources`, `folders`, `folder`, `root`, `project`, `version`, `property`, `found`, `files`, `file`, `private_items`, `interface_items`, `item`, `owner`, `target`, `list` |
+| Dependencies.cmake | `_pk_json_strings` | `items`, `item` |
+| Dependencies.cmake | `_pk_deps_write_report` | `PROJECT_NAME`, `names`, `manifest`, `json`, `q`, `name`, `pkg_json`, `field`, `value`, `key`, `used`, `role`, `role_targets`, `root`, `type`, `t_json`, `private_items`, `interface_items`, `raw_interface`, `raw`, `cleaned`, `direct_seen`, `unmanaged`, `item`, `owner`, `vis`, `project_target`, `index`, `queue`, `chains`, `visited`, `a`, `b`, `existing`, `err`, `via`, `packages`, `sources`, `folders`, `list`, `items`, `kind` |
 | LibraryCreator.cmake | `pk_add_library_targets` | `ARG_*`, `one_value_args`, `multi_value_args`, `word`, `local_library_targets`, `local_export_target`, `export_prefix` |
 | LibraryCreator.cmake | `pk_configure_libraries` | `ARG_*`, `one_value_args`, `multi_value_args`, `prefix`, `std_C`, `std_CXX`, `ARG_LANGUAGE`, `ARG_PUBLIC_BASE_DIR`, `ARG_PRIVATE_BASE_DIR`, `BASE_NAME`, `word`, `BASE_NAME_UPPER`, `file_set`, `target`, `target_type`, `pub`, `source_language` |
-| LibraryCreator.cmake | `pk_create_library` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `prefix`, `ARG_EXPORT_SET`, `ARG_KIND`, `flags_selected`, `linkage`, `asked`, `lock`, `require_sources`, `require_public_headers`, `require_private_headers`, `ARG_SOURCES`, `ARG_PUBLIC_HEADERS`, `ARG_PRIVATE_HEADERS`, `header`, `source_dir_given`, `include_dir_given`, `source_part`, `include_part`, `has_sources`, `has_headers`, `ARG_SOURCE_DIR`, `ARG_INCLUDE_DIR`, `explicit_files`, `globbed`, `language`, `source_languages`, `word`, `file_set`, `ARG_NAME_UPPER`, `target_list_var`, `export_target_var`, `generated_headers`, `header_ext`, `generated_dir`, `PK_VERSION_PREFIX`, `field`, `PK_VERSION_<field>`, `public_base_dir`, `private_base_dir`, `default_links`, `install_file_sets` |
+| LibraryCreator.cmake | `pk_create_library` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `prefix`, `ARG_EXPORT_SET`, `ARG_KIND`, `flags_selected`, `linkage`, `asked`, `lock`, `require_sources`, `require_public_headers`, `require_private_headers`, `ARG_SOURCES`, `ARG_PUBLIC_HEADERS`, `ARG_PRIVATE_HEADERS`, `ARG_MODULES`, `ARG_PRIVATE_MODULES`, `header`, `source_dir_given`, `include_dir_given`, `source_part`, `include_part`, `has_sources`, `has_headers`, `ARG_SOURCE_DIR`, `ARG_INCLUDE_DIR`, `explicit_files`, `globbed`, `module`, `folder`, `shown`, `language`, `source_languages`, `word`, `file_set`, `ARG_NAME_UPPER`, `target_list_var`, `export_target_var`, `generated_headers`, `header_ext`, `generated_dir`, `PK_VERSION_PREFIX`, `field`, `PK_VERSION_<field>`, `public_base_dir`, `private_base_dir`, `default_links`, `public_modules`, `source_modules`, `install_file_sets` |
 | AppPaths.cmake | `pk_add_app_paths` | `ARG_*`, `one_value_args`, `multi_value_args`, `ARG_LANGUAGE`, `header_ext`, `source_ext`, `PK_APP_NAMESPACE`, `PK_APP_NAME`, `PK_APP_VERSION`, `PK_APP_C_PREFIX`, `PK_APP_C_MACRO_PREFIX`, `file_set`, `PK_APP_BIN_TO_ROOT`, `multi_config`, `config_count`, `runtime_dir`, `build_bin_to_root`, `PK_APP_DATADIR`, `template_dir`, `generated_root`, `out_dir`, `header`, `source`, `target`, `target_type` |
-| ApplicationCreator.cmake | `pk_create_app` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `prefix`, `ARG_TARGET_NAME`, `target_count`, `ARG_OUTPUT_NAME`, `output_count`, `unique_targets`, `unique_outputs`, `unique_target_count`, `unique_output_count`, `enabled_languages`, `stub_compiler`, `no_manifest_dir`, `ARG_SOURCES`, `ARG_PUBLIC_HEADERS`, `ARG_PRIVATE_HEADERS`, `header`, `source_dir_given`, `include_dir_given`, `source_part`, `ARG_SOURCE_DIR`, `ARG_INCLUDE_DIR`, `source_where`, `include_where`, `explicit_files`, `globbed`, `language`, `source_languages`, `app_languages`, `std_C`, `std_CXX`, `public_base_dir`, `private_base_dir`, `file_set`, `target`, `app_language`, `default_links`, `target_list` |
+| ApplicationCreator.cmake | `pk_create_app` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `prefix`, `ARG_TARGET_NAME`, `target_count`, `ARG_OUTPUT_NAME`, `output_count`, `unique_targets`, `unique_outputs`, `unique_target_count`, `unique_output_count`, `enabled_languages`, `stub_compiler`, `no_manifest_dir`, `ARG_SOURCES`, `ARG_PUBLIC_HEADERS`, `ARG_PRIVATE_HEADERS`, `ARG_MODULES`, `header`, `source_dir_given`, `include_dir_given`, `source_part`, `ARG_SOURCE_DIR`, `ARG_INCLUDE_DIR`, `source_where`, `include_where`, `modules`, `module`, `explicit_files`, `globbed`, `language`, `source_languages`, `app_languages`, `std_C`, `std_CXX`, `public_base_dir`, `private_base_dir`, `file_set`, `target`, `app_language`, `default_links`, `target_list` |
 | TestCreator.cmake | `pk_toolchain_dll_dirs` | `dirs`, `compiler`, `compiler_dir` |
 | TestCreator.cmake | `_pk_test_private_includes` | `dirs`, `item`, `found`, `candidates`, `candidate` |
 | TestCreator.cmake | `_pk_test_register` | `path_fix`, `dir`, `dl_paths` |
-| TestCreator.cmake | `_pk_test_split_fuzz` | `tests`, `fuzz`, `path`, `stem`, `entry` |
+| TestCreator.cmake | `_pk_test_split` | `tests`, `found`, `path`, `stem`, `entry` |
 | TestCreator.cmake | `_pk_test_fuzz_main` | `target`, `initialize`, `main`, `languages` |
 | TestCreator.cmake | `_pk_test_links` | `prefix` |
 | TestCreator.cmake | `_pk_test_create_fuzz` | `prefix`, `source`, `target`, `out_dir`, `corpus`, `inputs`, `command`, `timeout`, `main`, `lines`, `dir` |
-| TestCreator.cmake | `pk_create_test` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `prefix`, `project_framework`, `ARG_FRAMEWORK`, `ARG_LABEL`, `source_part`, `ARG_SOURCE_DIR`, `ARG_BASE_DIR`, `ARG_SOURCES`, `globbed_sources`, `fuzz_sources`, `source`, `corpus`, `library_variants`, `private_includes`, `default_links`, `dll_dirs`, `library`, `test_target`, `file_set` |
+| TestCreator.cmake | `_pk_test_bench_kind` | `lines`, `kind`, `shown` |
+| TestCreator.cmake | `_pk_test_create_bench` | `google`, `name`, `owner`, `source`, `kind`, `link`, `BENCHMARK_ENABLE_TESTING`, `BENCHMARK_ENABLE_WERROR`, `BENCHMARK_ENABLE_INSTALL`, `target`, `dir` |
+| TestCreator.cmake | `pk_create_test` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `prefix`, `project_framework`, `ARG_FRAMEWORK`, `ARG_LABEL`, `source_part`, `ARG_SOURCE_DIR`, `ARG_BASE_DIR`, `ARG_SOURCES`, `module`, `globbed_sources`, `fuzz_sources`, `source`, `corpus`, `bench_sources`, `library_variants`, `private_includes`, `default_links`, `dll_dirs`, `library`, `test_target`, `file_set` |
 | ToolCreator.cmake | `pk_create_tool` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `ARG_NAME_SEPARATORS`, `escaped_separators`, `separator`, `escaped`, `separator_regex`, `name_pieces`, `rest`, `length`, `start`, `after`, `ARG_SOURCES`, `source_files`, `globbed`, `export_name_piece`, `pieces_length`, `namespace_length`, `namespace_pieces`, `ARG_ALIAS`, `ARG_ROUT_DIR`, `ARG_EXPORT_NAME`, `namespace_string`, `ARG_EXPORT_NAMESPACE`, `file_prefix`, `ARG_EXPORT_FILE` |
 | Packaging.cmake | `pk_pkgconfig_target` | `libraries`, `chosen`, `library`, `library_type` |
 | Packaging.cmake | `pk_write_pkgconfig` | `ARG_*`, `one_value_args`, `multi_value_args`, `ARG_PACKAGE`, `ARG_DESCRIPTION`, `cmake_dir`, `ARG_TEMPLATE`, `ARG_TARGET`, `package_upper`, `PK_PC_LIBRARY_NAME`, `target_type`, `PK_PC_LIBS`, `PK_PC_CFLAGS`, `PK_PC_NAME`, `PK_PC_DESCRIPTION`, `PK_PC_VERSION`, `PK_PC_REQUIRES`, `PK_PC_EXEC_PREFIX`, `PK_PC_PREFIX`, `PK_PC_LIBDIR`, `PK_PC_INCLUDEDIR` |
-| Packaging.cmake | `pk_install_package` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `ARG_PACKAGE`, `ARG_NAMESPACE`, `ARG_EXPORT_SET`, `ARG_COMPATIBILITY`, `ARG_DESCRIPTION`, `cmake_dir`, `ARG_CONFIG_TEMPLATE`, `PK_PACKAGE_NAME`, `PK_EXPORT_FILE`, `PK_PACKAGE_LIBRARIES`, `exported_targets`, `find_calls`, `dependency`, `dependencies_file`, `dependencies_text`, `call`, `config_template_text`, `includes_dependencies`, `call_count`, `any_architecture`, `libraries`, `library`, `library_type` |
+| Packaging.cmake | `pk_install_package` | `ARG_*`, `options`, `one_value_args`, `multi_value_args`, `ARG_PACKAGE`, `ARG_NAMESPACE`, `ARG_EXPORT_SET`, `ARG_COMPATIBILITY`, `ARG_DESCRIPTION`, `cmake_dir`, `ARG_CONFIG_TEMPLATE`, `modules`, `modules_dir`, `PK_PACKAGE_MODULES`, `PK_PACKAGE_NAME`, `PK_EXPORT_FILE`, `PK_PACKAGE_LIBRARIES`, `exported_targets`, `find_calls`, `dependency`, `dependencies_file`, `dependencies_text`, `call`, `config_template_text`, `includes_dependencies`, `call_count`, `any_architecture`, `libraries`, `library`, `library_type` |
+| Packaging.cmake | `_pk_install_licenses` | `write_licenses` |
 | Packaging.cmake | `pk_link_compile_commands` | `link_result` |
 | presets.cmake | `pk_length` | `length`, `error` |
 | presets.cmake | `pk_find` | `length`, `last`, `index`, `candidate` |
@@ -862,6 +890,8 @@ lists, and `cmake_parse_arguments` reads from it.
 | ProjectSetup.cmake | `pk_get_state` | `KEY`, `OUT_VAR` |
 | ProjectSetup.cmake | `pk_compiler_ids` | `lang`, `GNU_OUT`, `MSVC_OUT` |
 | ProjectSetup.cmake | `pk_cached_setting` | `NAME`, `DEFAULT`, `EARLIER`, `HELP` |
+| ProjectSetup.cmake | `_pk_only_here` | `TARGET` |
+| ProjectSetup.cmake | `_pk_late_standard` | `LANGUAGE`, `NEW`, `BEFORE` |
 | ProjectOptions.cmake | `pk_try_compile_option` | `target`, `condition`, `flag` |
 | ProjectOptions.cmake | `pk_try_link_option` | `target`, `condition`, `flag` |
 | ProjectOptions.cmake | `pk_compiler_cache_works` | `PROGRAM`, `OUT_VAR` |
@@ -875,26 +905,33 @@ lists, and `cmake_parse_arguments` reads from it.
 | Dependencies.cmake | `_pk_deps_require` | `name` |
 | Dependencies.cmake | `_pk_fetch_cache` | `OUT_VAR` |
 | Dependencies.cmake | `_pk_deps_fetch` | `name`, `pkg` |
+| Dependencies.cmake | `_pk_deps_export` | `pkg` |
 | Dependencies.cmake | `_pk_git_cached` | `OUT_VAR`, `key`, `url`, `ref` |
 | Dependencies.cmake | `_pk_file_override` | `OUT_VAR`, `variable` |
 | Dependencies.cmake | `_pk_deps_cpm` | `name`, `pkg` |
 | Dependencies.cmake | `_pk_deps_xrepo` | `name` |
 | Dependencies.cmake | `_pk_deps_vcpkg_check` | `name` |
 | Dependencies.cmake | `_pk_deps_prefix` | `name`, `manager`, `OUT_VAR` |
+| Dependencies.cmake | `_pk_deps_found` | `name`, `pkg`, `pkg_upper` |
 | Dependencies.cmake | `_pk_deps_clean_items` | `OUT_VAR` (and `ARGN`) |
 | Dependencies.cmake | `_pk_deps_project_target` | `OUT_VAR`, `item` |
 | Dependencies.cmake | `_pk_deps_link_items` | `OUT_VAR`, `target`, `property` |
 | Dependencies.cmake | `pk_deps_export_find_calls` | `OUT_VAR` (and `ARGN`) |
+| Dependencies.cmake | `_pk_deps_shipped_targets` | `OUT_VAR` |
+| Dependencies.cmake | `_pk_deps_shipped` | `PACKAGES_VAR`, `SOURCES_VAR`, `FOLDERS_VAR` |
+| Dependencies.cmake | `_pk_json_strings` | `OUT_VAR` (and `ARGN`) |
 | Dependencies.cmake | `_pk_deps_write_report` | `project` |
 | LibraryCreator.cmake | `pk_add_library_targets` | `NAME` (and `ARGN`) |
 | TestCreator.cmake | `pk_toolchain_dll_dirs` | `out_var` |
 | TestCreator.cmake | `_pk_test_framework_setup` | `name`, `framework` |
 | TestCreator.cmake | `_pk_test_private_includes` | `OUT_VAR`, `name` (and `ARGN`) |
 | TestCreator.cmake | `_pk_test_register` | `target`, `framework`, `label`, `dll_dirs` |
-| TestCreator.cmake | `_pk_test_split_fuzz` | `LIST_VAR`, `OUT_VAR` |
+| TestCreator.cmake | `_pk_test_split` | `LIST_VAR`, `OUT_VAR`, `word`, `line` |
 | TestCreator.cmake | `_pk_test_fuzz_main` | `OUT_VAR`, `source` |
 | TestCreator.cmake | `_pk_test_links` | `target`, `library` (and `ARGN`) |
 | TestCreator.cmake | `_pk_test_create_fuzz` | `NAME`, `library`, `dll_dirs` (and `ARGN`) |
+| TestCreator.cmake | `_pk_test_bench_kind` | `OUT_VAR`, `source`, `framework`, `google` |
+| TestCreator.cmake | `_pk_test_create_bench` | `NAME`, `library`, `dll_dirs`, `framework` (and `ARGN`) |
 | Packaging.cmake | `pk_pkgconfig_target` | `OUT_VAR`, `PACKAGE` |
 | presets.cmake | `pk_status` | `text` |
 | presets.cmake | `pk_length` | `out` (and `ARGN`) |

@@ -25,7 +25,7 @@ import tempfile
 import zlib
 from typing import Callable, List, Optional, Tuple, Union
 
-from . import generators, systems, targets, tools
+from . import crosses, emulators, generators, presets, systems, targets, tools
 from . import tree as pktree
 from .common import (C, Config, capture, detect_project, err, exe_suffix, have, load_conf, native_path, out,
                      remove, run, tee, child_env, walk_files)
@@ -109,6 +109,7 @@ class Verify:
         self.exe_suffix = conf.get("PK_EXE_SUFFIX") if conf.is_set("PK_EXE_SUFFIX") else exe_suffix()
 
         self.keep = False
+        self.emulator: List[str] = []
         # What 'pk stage' gives the consumer of its own tree: the generator, the compiler ...
         self.generator = ""
         self.consumer_args: List[str] = []
@@ -171,10 +172,25 @@ class Verify:
             return self.fail(f"target {name} not available: {result[1]}")
 
         self.platform_check = check
+        known = targets.cross(name[len("cross-"):], self.root) if cross and name.startswith("cross-") else None
+        if known and self.has_tests:
+            runs = emulators.find(known, os.environ.get("PK_EMULATOR", ""),
+                                  os.path.join(self.root, "build", "pk-emulators"))
+            self.emulator = runs.cmake if runs.works else []
         return True
 
+    def configure_command(self, *defs: str) -> List[str]:
+        """Configures the stage's preset. The tests of a cross target run in what runs its programs here."""
+        runs = [f"-DCMAKE_CROSSCOMPILING_EMULATOR={';'.join(self.emulator)}"] if self.emulator else []
+        return ["cmake", "--preset", self.preset, *defs, *runs]
+
     def preset_for(self, build_type: str) -> str:
-        return f"{self.preset_prefix}-{build_type.lower()}"
+        if self.conf.get("PK_PRESET_PREFIX"):
+            return f"{self.preset_prefix}-{build_type.lower()}"
+        naming = presets.names(self.root, self.project, crosses.find)
+        if self.host_profile:
+            return naming.cross(self.preset_prefix, build_type)
+        return naming.native(build_type, targets.machine(self.target_name) if naming.machines else None)
 
     def clean_paths(self) -> List[str]:
         return [os.path.join(self.root, "build"), os.path.join(self.root, "stage"),
@@ -244,6 +260,8 @@ class Verify:
     def conan_install(self, build_type: str) -> List[str]:
         if self.host_profile:
             profiles = ["-pr:b", self.build_profile, "-pr:h", self.host_profile]
+            if self.emulator:  # the profile leaves the tests out, which can run here
+                profiles += ["-c:h", "tools.build:skip_test=False"]
         else:
             profiles = ["-pr:a", self.build_profile]
         return ["conan", "install", *self.recipe, *profiles, "-s", f"build_type={build_type}",
@@ -275,8 +293,11 @@ class Verify:
     def consumer_generator(self) -> str:
         """The build tree's generator or else the project's, single-config (the
         consumer is one small build)."""
-        return generators.conan_generator(self.generator or generators.preset_generator(self.root, "native-debug")
-                                          or "Ninja")
+        return generators.conan_generator(self.generator or self.default_generator())
+
+    def default_generator(self) -> str:
+        naming = presets.names(self.root, self.project, crosses.find)
+        return generators.preset_generator(self.root, presets.native_base(naming, "Debug")) or "Ninja"
 
     def toolchain(self, build_type: str) -> str:
         return native_path(os.path.join(self.root, "build", build_type, "generators",
@@ -291,10 +312,14 @@ class Verify:
                 f"-DCMAKE_TOOLCHAIN_FILE={self.toolchain(self.build_type)}"]
 
     def multi_config(self) -> bool:
-        return generators.is_multi(generators.preset_generator(self.root, "native-debug"))
+        return generators.is_multi(self.default_generator())
 
     def build_command(self, preset: str) -> List[str]:
-        return ["cmake", "--build", f"build/{preset}", "--config", self.build_type]
+        return ["cmake", "--build", self.tree(preset), "--config", self.build_type]
+
+    def tree(self, preset: str) -> str:
+        """Where a preset builds. Every stage runs in the project's folder."""
+        return presets.tree(self.root, preset)
 
     def stage_environment(self) -> bool:
         self.stage("Environment")
@@ -357,20 +382,21 @@ class Verify:
         if not self.attempt(f"conan install ({self.build_type}, native)",
                             self.conan_install_native(self.build_type)):
             return False
-        remove(os.path.join(self.root, "build", self.host_tools_preset))
+        remove(self.tree(self.host_tools_preset))
         if not self.attempt(f"configure {self.host_tools_preset} ({self.build_type})",
                             self.configure_host_tools()):
             return False
         return self.attempt(f"build {self.host_tools_preset} ({self.build_type})",
                             self.build_command(self.host_tools_preset))
 
-    # Cross targets have no test preset and cannot run what they produce, so
-    # they only configure and build.
+    # Cross targets have no test preset, and often nothing here runs what they
+    # produce: they configure and build, and the library matrix runs the tests
+    # where something does.
     def stage_cross_build(self) -> bool:
         self.stage("Cross configure and build")
         if not self.attempt(f"conan install ({self.build_type})", self.conan_install(self.build_type)):
             return False
-        if not self.attempt(f"configure {self.preset}", ["cmake", "--preset", self.preset]):
+        if not self.attempt(f"configure {self.preset}", self.configure_command()):
             return False
         return self.attempt(f"build {self.preset}", self.build_command(self.preset))
 
@@ -384,16 +410,16 @@ class Verify:
         self.matrix_ran = True
         for library_type in self.library_types:
             out(f"  -- {library_type} --")
-            remove(os.path.join(self.root, "build", self.preset))
-            if not self.attempt(f"configure {library_type}", [
-                    "cmake", "--preset", self.preset, f"-D{self.prefix}_LIBRARY_TYPE={library_type}"]):
+            remove(self.tree(self.preset))
+            if not self.attempt(f"configure {library_type}",
+                                self.configure_command(f"-D{self.prefix}_LIBRARY_TYPE={library_type}")):
                 continue
             if not self.attempt(f"build {library_type}", self.build_command(self.preset)):
                 continue
-            if self.host_profile:
+            if self.host_profile and not self.emulator:
                 self.skip(f"ctest {library_type} (cross target, binaries not runnable here)")
                 continue
-            self.attempt(f"ctest {library_type}", ["ctest", "--test-dir", f"build/{self.preset}", "-C", self.build_type,
+            self.attempt(f"ctest {library_type}", ["ctest", "--test-dir", self.tree(self.preset), "-C", self.build_type,
                                                    "--output-on-failure"])
         return True
 
@@ -425,7 +451,7 @@ class Verify:
         self.stage("Install and package metadata")
         stage = os.path.join(self.root, "stage")
         if self.matrix_ran:
-            remove(os.path.join(self.root, "build", self.preset))
+            remove(self.tree(self.preset))
             self.matrix_ran = False
         remove(stage)
 
@@ -434,7 +460,7 @@ class Verify:
         if not self.attempt(f"build {self.preset}", self.build_command(self.preset)):
             return False
         if not self.attempt(f"install {self.preset}", [
-                "cmake", "--install", f"build/{self.preset}", "--config", self.build_type, "--prefix",
+                "cmake", "--install", self.tree(self.preset), "--config", self.build_type, "--prefix",
                 native_path(stage)]):
             return False
 
@@ -492,9 +518,12 @@ class Verify:
         if not linkable(config):  # from the build folder, CMake names the library without the folders above it
             shutil.copytree(stage, os.path.join(build, "stage"), symlinks=True)
             config = os.path.join(build, os.path.relpath(config, self.root))
+        # Clang only takes a module that was compiled for the same dialect of C++
+        modules = "set(CMAKE_CXX_EXTENSIONS OFF)\nset(CMAKE_CXX_SCAN_FOR_MODULES ON)\n" \
+            if os.path.isdir(os.path.join(os.path.dirname(config), "cxx-modules")) else ""
         with open(os.path.join(consumer, "CMakeLists.txt"), "w", newline="\n") as file:
-            file.write("cmake_minimum_required(VERSION 3.25)\n"
-                       "project(consumer LANGUAGES CXX)\n"
+            file.write(f"cmake_minimum_required(VERSION {'3.28' if modules else '3.25'})\n"
+                       f"project(consumer LANGUAGES CXX)\n{modules}"
                        # CONFIG: 'threads' is CMake's own FindThreads where a disk ignores case
                        f"find_package({self.package} CONFIG REQUIRED)\n"
                        "add_executable(consumer main.cpp)\n"
@@ -536,7 +565,7 @@ class Verify:
 
     def stage_cpack(self) -> bool:
         self.stage("CPack")
-        build_dir = os.path.join(self.root, "build", self.preset)
+        build_dir = os.path.join(self.root, *self.tree(self.preset).split("/"))
         if not os.path.isdir(build_dir):
             self.skip(f"no build tree for {self.preset}")
             return True
@@ -552,7 +581,7 @@ class Verify:
     # Makes sure <PREFIX>_LIBRARY_TYPE=NONE is properly guarded in the project.
     def stage_host_tools(self) -> bool:
         self.stage("Host tools only")
-        remove(os.path.join(self.root, "build", self.host_tools_preset))
+        remove(self.tree(self.host_tools_preset))
         if not self.attempt(f"configure {self.host_tools_preset} ({self.build_type})",
                             self.configure_host_tools()):
             return False

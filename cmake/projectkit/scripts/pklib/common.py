@@ -325,6 +325,14 @@ def capture(argv: List[str], cwd: Optional[str] = None, merge: bool = False,
     return answer
 
 
+def graph_tests(expanded: bool, conan: str = "conan") -> List[str]:
+    """Whether Conan's graph has what only tests need, whatever the user's own
+    configuration says. Conan has the setting since 2.9 and refuses it before."""
+    found = re.search(r"(\d+)\.(\d+)", capture([conan, "--version"])[1])
+    known = not found or (int(found.group(1)), int(found.group(2))) >= (2, 9)
+    return ["-c", f"tools.graph:skip_test={not expanded}"] if known else []
+
+
 def prefetch_versions(asks: List[Tuple[List[str], bool]]) -> None:
     """Asks the tools for their versions all at once (threads), for the
     capture(argv, merge=...) calls that follow: 'pk doctor' waits for the
@@ -352,13 +360,13 @@ def lines(argv: List[str], cwd: Optional[str] = None) -> List[str]:
     return [line for line in text.splitlines() if line] if code == 0 else []
 
 
-def tee(argv: List[str], cwd: Optional[str] = None) -> Tuple[int, str]:
+def tee(argv: List[str], cwd: Optional[str] = None, env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """Executes a command and streams the output to the terminal in real time,
     also tracking and returning the full captured text and exit code."""
     flush()
     try:
-        process = subprocess.Popen(_resolve(argv), cwd=cwd, env=child_env(), stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT)
+        process = subprocess.Popen(_resolve(argv), cwd=cwd, env=child_env() if env is None else env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     except OSError as error:
         err(f"{argv[0]}: {error.strerror or error}")
         return 127, ""

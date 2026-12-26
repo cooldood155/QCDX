@@ -90,8 +90,13 @@ def apply(root: str, samples, library, kind: str, framework: str) -> None:
         # nothing to install a library's package from, and nothing to build against it
         os.remove(path("cmake", f"{name}Config.cmake.in"))
         shutil.rmtree(path("scripts", "helpers", "verify"))
+        if library.module:
+            write(path("apps", name, library.header), samples.alone(library))
     else:
         write(path("include", name, library.header), samples.header(library, only=kind == "header-only"))
+        if library.module:  # which is no header
+            cmake = read(path("src", "CMakeLists.txt"))
+            write(path("src", "CMakeLists.txt"), cmake.replace("\n  REQUIRE_PUBLIC_HEADERS)", ")", 1))
         write(path("tests", name, samples.test_file(library, framework)), samples.test(library, framework))
         write(path("scripts", "helpers", "verify", "consumer.cpp"), samples.consumer(library))
     write(path("apps", name, f"main.{samples.EXTS[library.lang][1]}"), samples.app(library, name, alone=kind == "app"))

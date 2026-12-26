@@ -95,7 +95,7 @@ GROUPS: Dict[str, str] = {
     "paths": "project folders with spaces, accents, brackets, quotes ... in their path",
     "names": "project names: libraries', commands', headers' and tools' own names",
     "layouts": "sources, headers, apps and tests in every arrangement, moved to another one and back",
-    "code": "pk add, watch, coverage and fuzz, and two projects in one build",
+    "code": "pk add, watch, coverage, fuzz, bench, abi, sbom and workspace, and two projects in one build",
     "env": "environment variables that change what Python, CMake or the compiler do",
     "locale": "languages and encodings",
     "home": "home folders that are missing, read-only or shared",
@@ -595,7 +595,7 @@ def grown_case(*flags: str, app: bool = True, library: bool = True) -> Callable[
         in_c = "--lang=c" in flags
         for line in ("lib engine", "lib math --header-only", "app viewer --link=engine,math", "class engine/HttpServer",
                      "class Camera --private", "file engine/util/text", "file parser", "fuzz engine/text",
-                     "fuzz math/x"):
+                     "fuzz math/x", "bench engine/text", "bench math/x"):
             if in_c and line.startswith("class") or "--kind=header-only" in flags and "--private" in line:
                 continue
             if "--kind=app" in flags:  # which has no library of its own
@@ -672,6 +672,40 @@ if not WINDOWS:
     add("code", "two projects in one build, with make", two_case("shared", "Unix Makefiles", "make|gmake"))
 
 
+@case("code", "pk workspace")
+@new_on(MACOS or WINDOWS)
+def workspaces(box: Box) -> None:
+    """Three projects in a folder with a space, on two kinds of kit: one links the others, one of those the third."""
+    folder = box.dir / "my work"
+    folder.mkdir()
+    box.pk("workspace", "init", "acme", cwd=folder)
+    box.new("core", "--version=1.0.0", cwd=folder)
+    box.new("my-lib", "--version=1.1.0", "--kit=shared", "--tree=minimal", at="libs/my-lib", cwd=folder)
+    rocket = box.new("rocket", "--version=1.2.0", cwd=folder)
+    for project, others in ((folder / "libs" / "my-lib", ("core",)), (rocket, ("core", "my-lib"))):
+        for other in others:
+            box.pk("dep", "add", other, cwd=project)
+        lists = project / "src" / "CMakeLists.txt"
+        write(lists, read(lists).replace("REQUIRE_PUBLIC_HEADERS",
+                                         f"REQUIRE_PUBLIC_HEADERS\n  DEPS_PRIVATE {' '.join(others)}"))
+        source = next((project / "src").glob("*/core.cpp"))
+        calls = " && ".join(f"{other.replace('-', '_')}::version()" for other in others)
+        write(source, "".join(f"#include <{other}/core.hpp>\n" for other in others)
+              + re.sub(r"return (\w+_VERSION_STRING);", rf'return {calls} ? \1 : "";', read(source)))
+    if not box.pk("run", cwd=rocket).has("rocket 1.2.0", "core 1.0.0 is ../core", "my-lib 1.1.0 is ../libs/my-lib"):
+        raise Fail("pk run did not take the workspace's packages")
+    done = box.pk("workspace", "test", cwd=folder)
+    if [line.split()[0] for line in done.out.splitlines()[-3:]] != ["core", "my-lib", "rocket"]:
+        raise Fail(f"the wrong order: {last_line(done.out)}")
+    box.pk("stage", cwd=rocket)
+    write(folder / "core" / "src" / "core" / "core.cpp", "int broken( {\n")
+    if "my-lib   not run: core failed" not in box.pk("workspace", "build", "--keep-going", cwd=folder,
+                                                     error="PK912").out:
+        raise Fail("what needs a project that failed was built")
+    shutil.rmtree(str(folder / "core"), onerror=lambda function, path, _info: unlock(function, path))
+    box.pk("workspace", "build", cwd=folder, error="PK218")
+
+
 def no_runtime(done: Done) -> None:
     """A compiler without the libraries for coverage, sanitizers or fuzzing can't be asked for them."""
     if "error[PK300]" in done.out or "error[PK501]" in done.out and "Windows SDK" in done.out:
@@ -688,6 +722,27 @@ def covered(box: Box) -> None:
     if done.code or not re.search(r"^src/rocket/core\.cpp +\d+ +100\.0%", done.out, re.MULTILINE):
         raise Fail(f"pk coverage: {first_error(done.out)}")
     box.pk("coverage", "--min=100", cwd=project, error="PK704")
+
+
+@case("code", "pk sbom")
+@new_on(not UBUNTU_24)
+def licensed(box: Box) -> None:
+    """A copied library with a license of its own is in the list, the project's own folders aren't."""
+    project = box.copy()
+    copied = project / "third_party" / "tiny"
+    copied.mkdir(parents=True)
+    (copied / "LICENSE").write_bytes(b"\xef\xbb\xbfTiny's license, \xc3\xa9\r\n")
+    (copied / "tiny.hpp").write_text("#pragma once\n", encoding="utf-8")
+    with open(project / "apps" / "CMakeLists.txt", "a", encoding="utf-8") as file:
+        file.write('target_include_directories(rocket_app PRIVATE "${PROJECT_SOURCE_DIR}/third_party/tiny")\n')
+    for folder in (project, project / "src"):
+        box.pk("sbom", "release", cwd=folder)
+        found = json.loads(next((project / "build").glob("rocket-*.cdx.json")).read_text(encoding="utf-8"))
+        if [each["name"] for each in found["components"]] != ["tiny"]:
+            raise Fail(f"pk sbom lists {[each['name'] for each in found['components']]}, not tiny")
+    text = (project / "build" / "THIRD_PARTY_LICENSES.txt").read_text(encoding="utf-8")
+    if "Tiny's license, \u00e9\n" not in text or str(project) in text:
+        raise Fail("THIRD_PARTY_LICENSES.txt lacks the text, or has a path of this machine")
 
 
 @case("code", "pk fuzz")
@@ -710,6 +765,125 @@ def fuzzed(box: Box) -> None:
     if "found an input that breaks it" not in found.out:
         raise Fail(f"pk fuzz: {first_error(found.out)}")
     box.pk("test", cwd=project, error="PK700")
+
+
+@case("code", "C++ modules")
+@new_on(not UBUNTU_24)
+def modules(box: Box) -> None:
+    project = box.new("rocket", "--modules", "--omit=tools", "--deps=none")
+    with_it: List[str] = []
+    for name in ("", "gcc-15", "gcc-14", "clang-18"):  # Ubuntu 24's own GCC is too old for them
+        if name and not shutil.which(name):
+            continue
+        with_it = [f"--toolchain={name}"] if name else []
+        first = box.pk("test", *with_it, cwd=project, ok=None)
+        if "error[PK508]" not in first.out:
+            break
+    else:
+        raise Skip(f"no modules here: {first_error(first.out)}")
+    if first.code:
+        raise Fail(f"pk test: {first_error(first.out)}")
+    box.pk("add", "module", "orbit", cwd=project)
+    box.pk("add", "lib", "engine", "--modules", cwd=project)
+    box.pk("stage", *with_it, cwd=project)
+    box.pk("test", "--lib=shared", *with_it, cwd=project)
+    if "rocket 0.0.0" not in box.pk("run", *with_it, cwd=project).out:
+        raise Fail("pk run doesn't say 'rocket 0.0.0'")
+
+
+@case("code", "tests of a cross build")
+@new_on(not UBUNTU_24)
+def cross_tests(box: Box) -> None:
+    ran = False
+    project = box.new("rocket", "--omit=tools", "--deps=none", "--presets={os}-{arch}-{compiler}-{type}")
+    for target in ("aarch64-linux-gnu", "x86_64-mingw-w64", "wasm32-emscripten"):
+        done = box.pk("test", "-x", target, cwd=project, ok=None)
+        if done.code and re.search(r"error\[PK(30\d|501|505)\]", done.out):
+            continue  # no compiler for it here, or nothing that runs its programs
+        if done.code or "100% tests passed" not in done.out:
+            raise Fail(f"pk test -x {target}: {first_error(done.out)}")
+        ran = True
+    if not ran:
+        raise Skip("no cross compiler here, or nothing that runs what it makes")
+
+
+WORKS = """\
+#include <rocket/core.hpp>
+int main() {
+    volatile unsigned long sum = 0;
+    for (unsigned long i = 0; i < 20000000; i++) sum = sum + i;
+    return rocket::version() == nullptr;
+}
+"""
+
+
+@case("code", "pk bench")
+@new_on(not UBUNTU_24)
+def measured(box: Box) -> None:
+    project = box.new("rocket", "--omit=tools", "--tests=none", "--deps=none")
+    box.pk("bench", cwd=project, error="PK701")
+    write(project / "tests" / "rocket" / "bench_own.cpp", WORKS)
+    said = box.pk("bench", "--save=before.json", cwd=project).out
+    if "for the whole program" not in said or "saved 1 benchmark" not in said:
+        raise Fail(f"pk bench: {first_error(said) or last_line(said)}")
+    before = json.loads(read(project / "before.json"))
+    if not (before["cpu"] and before["compiler"] and before["benchmarks"][0]["ns"] > 1000):
+        raise Fail(f"pk bench --save wrote {before}")
+    box.pk("bench", "own", "--compare=before.json", "--limit=100000", cwd=project)
+    before["benchmarks"][0]["ns"] /= 100
+    write(project / "before.json", json.dumps(before))
+    box.pk("bench", "--compare=before.json", "--limit=50", cwd=project, error="PK705")
+    if "bench_own" in box.pk("test", cwd=project).out:
+        raise Fail("pk test ran a benchmark")
+
+
+@case("code", "pk bench with Google Benchmark")
+@new_on(not UBUNTU_24)
+def measured_by_google(box: Box) -> None:
+    needs("git")
+    project = box.new("rocket", "--omit=tools", "--tests=none", "--deps=none")
+    box.pk("add", "bench", "text", cwd=project)
+    done = box.pk("bench", "--save=before.json", cwd=project, ok=None)
+    if done.code and re.search(r"Failed to clone|Could not resolve|unable to access|Failed to connect", done.out):
+        raise Skip("no network")
+    if done.code or "saved 1 benchmark" not in done.out:
+        raise Fail(f"pk bench: {first_error(done.out)}")
+    box.pk("bench", "text", "--compare=before.json", "--", "--benchmark_min_time=0.05s", cwd=project)
+
+
+@case("code", "pk abi")
+@new_on(not UBUNTU_24)
+def compared(box: Box) -> None:
+    needs("git")
+    project = box.new("rocket", "--omit=tools", "--tests=none", "--deps=none")
+    header, source = project / "include/rocket/core.hpp", project / "src/rocket/core.cpp"
+    code = read(source)
+
+    def exported(functions: str) -> None:
+        write(header, before + "".join(f"\nnamespace rocket {{ ROCKET_EXPORT int {name}(int a); }}\n"
+                                       for name in functions.split()))
+        write(source, code + "".join(f"\nint rocket::{name}(int a) {{ return a + 1; }}\n"
+                                     for name in functions.split()))
+
+    before = read(header)
+    exported("half")
+    if not (project / ".git").exists():
+        box.run(["git", "init", "-q"], cwd=project)
+    for argv in (["add", "-A"], ["commit", "-q", "-m", "one"]):
+        box.run(["git", *argv], cwd=project)
+    box.pk("abi", cwd=project, error="PK707")
+    box.run(["git", "tag", "v0.0.0"], cwd=project)
+    exported("half third")
+    if "only additions" not in box.pk("abi", cwd=project).out:
+        raise Fail("pk abi doesn't see that a function is new")
+    exported("third")
+    if "half" not in box.pk("abi", cwd=project, error="PK706").out:
+        raise Fail("pk abi doesn't name the function that is gone")
+    box.pk("bump", "minor", cwd=project)
+    if "says so" not in box.pk("abi", cwd=project).out:
+        raise Fail("pk abi doesn't see that the version says it")
+    if len(box.run(["git", "worktree", "list"], cwd=project).out.split("\n")) > 2:
+        raise Fail("pk abi left its worktree")
 
 
 @case("code", "pk watch")
@@ -2641,14 +2815,20 @@ COMMANDS = (
     "add class nope/X -n", "add file util/text -n", "add test rocket -n", "add test nope", "add fuzz text -n",
     "add fuzz nope/text -n", "add lib engine --lang=d", "bump", "bump -n", "bump minor -n", "bump mayor", "bump x.y",
     "bump 9999999.0.0 -n", "ci", "ci help", "ci nothing", "ci add", "ci add nope", "ci run nope", "ci release nope",
-    "ci remove azure", "coverage -n", "coverage --min=x", "coverage --min=101", "debug -n", "debug nothing -n",
+    "ci remove azure", "sbom -n", "sbom --output=", "sbom nothing",
+    "coverage -n", "coverage --min=x", "coverage --min=101", "debug -n", "debug nothing -n",
     "debug --with=nope -n", "fuzz -n", "fuzz nothing -n", "fuzz --time=0", "fuzz --time=soon", "run --with=nope -n",
+    "bench -n", "bench nothing -n", "bench --limit=5", "bench --limit=x --compare=x", "bench --compare=deps.json",
+    "bench --compare=nope.json", "bench --save=", "add bench text -n", "add bench nope/text -n",
+    "abi nope", "abi a b", "abi HEAD -n", "abi --report=", "abi -x nope",
     "watch help", "watch nope", "dep search", "tree layout", "tree layout nope", "tree layout flat -n",
     "tree layout tiny --yes", "tree move", "tree move tests", "tree move nope x", "tree move tests test --yes",
     "rename my-lib -n", "rename Notepad++ --yes", "rename rocket --namespace=9x", "rename --namespace=acme::x --yes",
     "tree apply classic --yes", "new Notepad++", "new shared", "new rocket2 --kind=nope", "new rocket2 --kind=app",
     "new rocket2 --layout=nope", "new rocket3 --place=nope=x", "new rocket3 --place=tests=../x", "new r4 --ext=x",
     "new r4 --ci=nope", "new r4 --namespace=class", "build",
+    "workspace", "workspace --help", "workspace list", "workspace add", "workspace add nope", "workspace build -n",
+    "workspace nothing", "workspace sync -n", "__words :workspace :",
     "__words", "__words :build :--", "__words :run :",
 )
 BARE = ("format", "config get", "fix", "explain", "ide remove", "kit", "sync", "verify", "package", "release", "doctor")

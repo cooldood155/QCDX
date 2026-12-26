@@ -15,9 +15,12 @@
 # toolchainFile, which points at
 # build/android-armv8-release/generators/conan_toolchain.cmake.
 
-{% set ndk = os.getenv("ANDROID_NDK_HOME") or os.getenv("ANDROID_NDK_ROOT") or os.getenv("ANDROID_NDK_LATEST_HOME") or "" %}
-{% set host = {"Linux": "linux-x86_64", "Darwin": "darwin-x86_64", "Windows": "windows-x86_64"}.get(platform.system(), "linux-x86_64") %}
-{% set compiler, version, compiler_exe = detect_api.detect_clang_compiler(ndk + "/toolchains/llvm/prebuilt/" + host + "/bin/clang") %}
+{% set ndk = os.getenv("ANDROID_NDK_HOME") or os.getenv("ANDROID_NDK_ROOT")
+             or os.getenv("ANDROID_NDK_LATEST_HOME") or "" %}
+{% set host = {"Linux": "linux-x86_64", "Darwin": "darwin-x86_64",
+               "Windows": "windows-x86_64"}.get(platform.system(), "linux-x86_64") %}
+{% set compiler, version, compiler_exe = detect_api.detect_clang_compiler(
+         ndk + "/toolchains/llvm/prebuilt/" + host + "/bin/clang") %}
 
 include(standards)
 

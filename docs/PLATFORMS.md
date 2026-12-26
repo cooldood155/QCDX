@@ -6,7 +6,7 @@ and run on.*
 Platforms are only listed if the project ships a target for it:
 
 - record in `cmake/projectkit/scripts/pklib/targets.py`
-- Conan profile(s) for cross targets.
+- Conan profile(s) for cross targets (a new project's, or `pk cross add`'s).
 
 Tools needed on the **development machine** are listed within the
 [`REQUIREMENTS.md`](REQUIREMENTS.md) document.
@@ -21,12 +21,17 @@ Tools needed on the **development machine** are listed within the
 | macOS         | `x86_64`  | `macos-x86_64`                        | -                              | no                           |
 | Windows       | `x86_64`  | `windows-ucrt64`, `windows-clang64`   | `cross-x86_64-mingw-w64`       | yes (`windows-ucrt64`)       |
 | Windows       | `arm64`   | `windows-clangarm64`                  | `cross-aarch64-mingw-llvm-w64` | yes (`windows-clangarm64`)   |
+| Linux (glibc) | `armv7` (hard float), `x86` | a native build there (`pk build`) | `cross-arm-linux-gnueabihf`, `cross-i686-linux-gnu` (`pk cross add`) | no |
+| Linux (glibc) | `riscv64`, `ppc64le`, `s390x`, `loongarch64` | a native build there | `cross-riscv64-linux-gnu`, `cross-powerpc64le-linux-gnu`, ... (`pk cross add`) | no |
+| Windows       | `x86`     | -                                     | `cross-i686-mingw-w64` (`pk cross add`) | no                  |
 | Linux (musl)  | `x86_64`  | `linux-x86_64` on Alpine              | `cross-x86_64-linux-musl`      | no                           |
 | Linux (musl)  | `aarch64` | `linux-armv8` on Alpine               | `cross-aarch64-linux-musl`     | no                           |
 | FreeBSD       | `x86_64`, `aarch64` | a native build on FreeBSD (`pk build`) | -                   | no                           |
 | WebAssembly   | `wasm32`  | -                                     | `cross-wasm32-emscripten`      | no                           |
 | Android       | `arm64-v8a` | -                                   | `cross-aarch64-linux-android`  | no                           |
+| Android       | `x86_64`, `armeabi-v7a`, `x86` | -                | `cross-x86_64-linux-android`, ... (`pk cross add`) | no       |
 | iOS           | `arm64`   | -                                     | `cross-arm64-apple-ios` (macOS) | no                          |
+| iOS simulator | `arm64`   | -                                     | `cross-arm64-apple-ios-simulator` (macOS, `pk cross add`) | no |
 
 "Released by default" corresponds to the variable `PK_RELEASE_TARGETS` in
 `scripts/helpers/release/release.conf`
@@ -52,7 +57,7 @@ run the tests on those binaries.
   musl (`x86_64-linux-musl-gcc` from musl-cross-make or musl.cc), or Alpine's
   own gcc, which the profiles and toolchain files take on a musl machine.
   Conan has no libc setting, so the profiles (and `profiles/native` on a musl
-  system) put `user.qcdx:libc=musl` into every package ID: ConanCenter's
+  system) put `user.pk:libc=musl` into every package ID: ConanCenter's
   glibc binaries are never taken, every package builds once for musl.
 - **FreeBSD**: a native build, as on Linux (`pkg install cmake ninja git
   databases/py-sqlite3`, then pip's Conan: Python's sqlite3, which Conan needs,
@@ -69,9 +74,17 @@ run the tests on those binaries.
   `ANDROID_NDK_HOME` (or `ANDROID_NDK_ROOT`, `ANDROID_NDK_LATEST_HOME`), API
   level 24 and newer, `c++_shared` (change `os.api_level` in the profile).
 - **iOS** (`cross-arm64-apple-ios`): Xcode's clang and the `iphoneos` SDK,
-  iOS 15 and newer, macOS only; `os.sdk=iphonesimulator` builds for the
-  simulator. Each app is a bundle, `bin/<app>.app` (CMake makes every iOS
+  iOS 15 and newer, macOS only; `cross-arm64-apple-ios-simulator` is the
+  simulator's. Each app is a bundle, `bin/<app>.app` (CMake makes every iOS
   program one), and installs as one. Signing it for a device is Xcode's job.
+- **32-bit and other processors**: any GNU triple that ends in `-linux-gnu` (or
+  `-linux-gnueabihf` for 32-bit ARM) or `-linux-musl`, with the distribution's
+  cross compiler (`g++-arm-linux-gnueabihf`, `g++-riscv64-linux-gnu`, ...), and
+  `i686-mingw-w64` for 32-bit Windows. `pk cross add NAME` writes one
+  ([`PK.md`](../cmake/projectkit/docs/PK.md#cross-targets)). Tested in QEMU:
+  ARM, 64-bit ARM and RISC-V; `x86` Linux runs on `x86_64` itself. The `ppc64le`,
+  `s390x`, `loongarch64` and 32-bit Windows ones are built the same way and
+  tested by nobody yet.
 
 ## Checks per Native Target
 
@@ -214,14 +227,13 @@ When you don't need macOS checked on every push, take the line out.
 
 | Platform or toolchain             | Reasoning                                                                                          |
 | :--                               | :--                                                                                                |
-| 32-bit anything                   | no target, profile or toolchain file                                                               |
 | MSVC as a release target          | builds with `--toolchain=msvc` (PK.md, "Compilers on Windows"), but no target in `targets.py` releases with it yet |
 | MSYS2 MINGW64                     | links `msvcrt.dll`, with weak C99 conformance                                                      |
 | MSYS2 MSYS                        | builds against `msys-2.0.dll`, not native Windows programs                                         |
 | macOS universal binaries          | each architecture is a separate target                                                             |
 | Windows 8.1 and older             | UCRT is not part of the OS, and nothing is tested there                                            |
 | BSDs other than FreeBSD           | nothing tests them                                                                                 |
-| Running cross builds              | WebAssembly, Android and iOS programs are built, not run: `node build/wasm32-emscripten-release/bin/<app>.js`, `adb push`, or Xcode run them |
+| Running Android and iOS builds    | `adb push`, or Xcode run them; [the others run here](../cmake/projectkit/docs/PK.md#running-what-was-cross-built) |
 
 Dependencies could narrow this further. A GUI library such as wxWidgets, for
 example, needs the system's GUI libraries on Linux at run time.

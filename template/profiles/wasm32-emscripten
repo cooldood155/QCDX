@@ -4,10 +4,10 @@
 #   conan install . -pr:b native -pr:h profiles/wasm32-emscripten --build=missing
 #   cmake --workflow --preset wasm32-emscripten-release
 #
-# Programs come out as <name>.js next to <name>.wasm; run one with
-# 'node build/wasm32-emscripten-release/bin/<name>.js'. emcc comes from the Emscripten
-# SDK (emsdk): activate it ('source emsdk_env.sh') before building, or put
-# its emscripten folder on PATH.
+# Programs come out as <name>.js next to <name>.wasm; run one with 'pk run
+# -x wasm32-emscripten' or node. emcc comes from the Emscripten SDK (emsdk):
+# activate it ('source emsdk_env.sh') before building, or put its emscripten
+# folder on PATH.
 #
 # Change build_folder_vars here and it breaks the matching preset's
 # toolchainFile, which points at

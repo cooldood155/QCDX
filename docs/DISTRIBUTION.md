@@ -81,6 +81,9 @@ default follows it:
 | minor | additions only | ABI only extended (new functions, new types) | rebuild to use what's new; old binaries keep working |
 | major | anything | ABI may break | rebuild, and maybe change code |
 
+`pk abi` compares the shared libraries with the last version's, and says when the
+bump is too small ([`PK.md`](../cmake/projectkit/docs/PK.md#shared-libraries)).
+
 What the kit does with the version:
 
 - **SOVERSION** is the major version. A shared library `libmyproject.so.1.4.2`

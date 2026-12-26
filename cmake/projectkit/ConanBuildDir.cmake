@@ -39,8 +39,15 @@ function(pk_require_conan_build_dir)
     return()
   endif()
 
+  pk_deps_manager(manager)
+  get_property(multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(NOT CMAKE_BUILD_TYPE AND multi_config AND NOT manager STREQUAL "conan")
+    return()  # Visual Studio, Xcode: every build type is in this one tree
+  endif()
   if(NOT CMAKE_BUILD_TYPE)
-    message(FATAL_ERROR "A build type must be specified, not set by default.")
+    message(FATAL_ERROR
+      "A build type must be specified: with a preset (cmake --list-presets "
+      "shows them) or -DCMAKE_BUILD_TYPE=Debug")
   endif()
 
   string(STRIP "${CMAKE_BUILD_TYPE}" given_type)
@@ -64,7 +71,6 @@ function(pk_require_conan_build_dir)
 
   string(TOLOWER "${build_type}" build_type_lower)
 
-  pk_deps_manager(manager)
   if(NOT manager STREQUAL "conan")
     message(STATUS "ProjectKit: '${build_type}', dependencies from '${manager}' (deps.json)")
     if(ARG_OUT_BUILD_TYPE)

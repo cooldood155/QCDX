@@ -28,11 +28,14 @@ import sys
 
 # pklib is in the kit's scripts folder, two levels up.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from pklib import frameworks as pkframeworks  # noqa: E402
 from pklib import managers as pkmanagers  # noqa: E402
 from pklib import problems as pkproblems  # noqa: E402
 from pklib import standards  # noqa: E402
 from pklib import tree as pktree  # noqa: E402
-from pklib.common import conan_default_profile, finish_unread, setup_output, tee  # noqa: E402
+from pklib import workspace as pkworkspace  # noqa: E402
+from pklib.common import (capture, conan_default_profile, finish_unread, graph_tests, setup_output,  # noqa: E402
+                          tee)
 
 SCHEMA = 1
 KINDS = ("requires", "test", "tool")
@@ -181,6 +184,7 @@ class Repo:
         self.native = os.environ.get("PK_NATIVE_PROFILE", "native")
         self.profiles = profiles or [self.native]
         self.scratch = os.path.join(root, "build", ".pk-dep")
+        self.workspace_folder = pkworkspace.FOLDER + "/dep"
 
     #-{ manifest }-------------------------------------------------------------
 
@@ -279,6 +283,61 @@ class Repo:
                     refs.append((section, ref.split("%", 1)[0]))
         return refs
 
+    #-{ workspace }------------------------------------------------------------
+
+    def workspace(self):
+        """What the project takes from the others of its workspace, as deps.json
+        is now; None when there is nothing."""
+        if os.environ.get("PK_WORKSPACE", "").lower() in ("0", "off", "no", "false"):
+            return None
+        try:
+            local = pkworkspace.of(self.root)
+        except pkworkspace.WorkspaceError as exc:
+            raise PkDepError(exc.message, exc.code, *exc.fixes)
+        return local if local and local.taken else None
+
+    def member(self, name):
+        """The project of this workspace that makes a package, or None."""
+        folder = pkworkspace.above(os.path.dirname(self.root))
+        try:
+            found = pkworkspace.Workspace(folder) if folder else None
+        except pkworkspace.WorkspaceError as exc:
+            raise PkDepError(exc.message, exc.code, *exc.fixes)
+        here = found.at(self.root) if found else None
+        member = found.named.get(name.lower()) if here else None
+        return member if member is not here else None
+
+    def workspace_env(self, local):
+        """The environment in which Conan finds the workspace's packages."""
+        try:
+            return dict(os.environ, CONAN_HOME=local.conan_home(pkworkspace.Native(), self.workspace_folder, ""))
+        except pkworkspace.WorkspaceError as exc:
+            raise PkDepError("{}\n{}".format(exc.message, exc.why), exc.code, *exc.fixes)
+
+    def solve(self, args):
+        """Runs a Conan command that needs every package: the released ones, and
+        when one of the workspace's isn't released yet, those of the workspace."""
+        local = None if self.dry_run else self.workspace()
+        if not local or not local.conan:
+            return self.run(args)
+        proc = self.capture(args, check=False)
+        if proc.returncode == 0:
+            print((proc.stdout + proc.stderr).rstrip())
+            return
+        info("again with this workspace's packages, {}: not everything is released".format(", ".join(local.conan)))
+        env = self.workspace_env(local)
+        if "--update" in args:  # asks every remote, also one that can't be reached now
+            proc = self.capture(args, check=False, env=env)
+        if proc.returncode:
+            proc = self._exec([arg for arg in args if arg != "--update"], False, True, False, env)
+        else:
+            print((proc.stdout + proc.stderr).rstrip())
+        lock = self.load_lock() or {}
+        for section, refs in lock.items():  # nobody else has what only this workspace does
+            if isinstance(refs, list):
+                lock[section] = [ref for ref in refs if "#" in ref or ref.split("/", 1)[0] not in local.conan]
+        write_atomic(self.lock_path, json.dumps(lock, indent=4) + "\n")
+
     #-{ conan }----------------------------------------------------------------
 
     def profile_args(self, profile):
@@ -292,7 +351,7 @@ class Repo:
             return ["-pr:a", resolve(profile)]
         return ["-pr:b", resolve(self.native), "-pr:h", resolve(profile)]
 
-    def _exec(self, args, capture, check, quiet):
+    def _exec(self, args, capture, check, quiet, env=None):
         cmd = [self.conan] + args
         if conan_default_profile(self.conan):
             info("made Conan's default profile, as 'conan profile detect' does")
@@ -302,11 +361,11 @@ class Repo:
         if capture:
             try:
                 proc = subprocess.run(cmd, cwd=self.root, universal_newlines=True, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE)
+                                      stderr=subprocess.PIPE, env=env)
             except OSError as exc:
                 raise PkDepError("could not run {}: {}".format(self.conan, exc))
         else:
-            proc = subprocess.CompletedProcess(cmd, *tee(cmd, self.root), stderr="")
+            proc = subprocess.CompletedProcess(cmd, *tee(cmd, self.root, env), stderr="")
 
         if check and proc.returncode != 0:
             detail = "\n" + "\n".join(proc.stderr.strip().splitlines()[-15:]) if proc.stderr else ""
@@ -326,9 +385,9 @@ class Repo:
             return
         self._exec(args, False, check, quiet)
 
-    def capture(self, args, check=True, quiet=False):
+    def capture(self, args, check=True, quiet=False, env=None):
         """Conan command run for its output, even under --dry-run."""
-        return self._exec(args, True, check, quiet)
+        return self._exec(args, True, check, quiet, env)
 
     def all_profiles(self):
         """native first, then every other profile under profiles/ and any
@@ -352,7 +411,7 @@ class Repo:
         One lock covers all profiles via their graph."""
         for index, profile in enumerate(self.profiles):
             args = ["lock", "create", self.recipe_dir] + self.profile_args(profile)
-            args += ["-c", "tools.graph:skip_test=False"]
+            args += graph_tests(True, self.conan)
             if index > 0 or os.path.isfile(self.lock_path):
                 args += ["--lockfile=" + self.lock, "--lockfile-partial"]
             else:
@@ -361,7 +420,7 @@ class Repo:
             args += ["--lockfile-out=" + self.lock]
             if update:
                 args.append("--update")
-            self.run(args)
+            self.solve(args)
 
     def lock_prune(self):
         """Drop the conan.lock entries no profile uses. Every profile counts
@@ -373,12 +432,13 @@ class Repo:
             return
 
         used = set()
+        local = self.workspace()
+        env = self.workspace_env(local) if local and local.conan else None
         for profile in self.all_profiles():
             args = ["graph", "info", self.recipe_dir] + self.profile_args(profile)
-            args += ["-c", "tools.graph:skip_test=False", "--lockfile=" + self.lock,
-                     "--lockfile-partial", "--format=json"]
+            args += graph_tests(True, self.conan) + ["--lockfile=" + self.lock, "--lockfile-partial", "--format=json"]
             info("reading the Conan graph ({})".format(profile))
-            proc = self.capture(args, check=False, quiet=True)
+            proc = self.capture(args, check=False, quiet=True, env=env)
             if proc.returncode != 0:
                 errors = [line for line in (proc.stderr or "").splitlines() if "ERROR" in line]
                 warn("can't read the Conan graph for profile '{}'{}; nothing is pruned "
@@ -430,17 +490,24 @@ class Repo:
                     digest.update(handle.read())
 
         digest.update(profile.encode())
+        local = self.workspace()
+        if local and local.conan:
+            digest.update(local.key(pkworkspace.Native(), "").encode("utf-8", "replace"))
         cache = os.path.join(self.scratch, "graph-{}.json".format(digest.hexdigest()[:16]))
         if os.path.isfile(cache):
             with open(cache, encoding="utf-8", errors="surrogateescape") as handle:
                 return json.load(handle)
 
         args = ["graph", "info", self.recipe_dir] + self.profile_args(profile)
-        if os.path.dirname(self.lock) != os.path.dirname(self.recipe) and os.path.isfile(self.lock_path):
+        env = None
+        if local and local.conan:
+            args += ["--lockfile=" + local.lockfile(self.workspace_folder), "--lockfile-partial"]
+            env = self.workspace_env(local)
+        elif os.path.dirname(self.lock) != os.path.dirname(self.recipe) and os.path.isfile(self.lock_path):
             args.append("--lockfile=" + self.lock)  # Conan only looks next to the recipe
-        args += ["-c", "tools.graph:skip_test=False", "--format=json"]
+        args += graph_tests(True, self.conan) + ["--format=json"]
         info("reading the Conan graph ({})".format(profile))
-        proc = self.capture(args, quiet=True)
+        proc = self.capture(args, quiet=True, env=env)
         data = json.loads(proc.stdout)
         os.makedirs(self.scratch, exist_ok=True)
 
@@ -687,6 +754,9 @@ def discover_cmake(repo, name, entry):
     """Installs one package the way the project would and reads back the
     generated CMakeDeps names, then confirms the files exist."""
     versions = repo.locked_versions().get(name)
+    local = None if versions else repo.workspace()
+    if local and name in local.conan:
+        versions = [local.conan[name].member.version]
     if not versions:
         raise PkDepError("'{}' is not in conan.lock, cannot discover it".format(name))
 
@@ -706,7 +776,7 @@ def discover_cmake(repo, name, entry):
         args += ["-o", "{}/*:{}={}".format(name, option, value)]
 
     step("discover CMake names for {} (builds the binary if it is missing)".format(ref))
-    proc = repo.capture(args)
+    proc = repo.capture(args, env=repo.workspace_env(local) if local else None)
     graph = json.loads(proc.stdout)
     node = None
     for candidate in graph["graph"]["nodes"].values():
@@ -1028,6 +1098,9 @@ def cmd_ls(repo, args):
 
     plan = pkmanagers.Plan(manifest)
     mixed = len(plan.managers) > 1 or plan.default != "conan"
+    local = repo.workspace()
+    here = {name: "{} in {}".format(taken.member.version, local.relative(taken.member)).strip()
+            for name, taken in local.taken.items()} if local else {}
     rows = []
     for name, entry in sorted(packages.items()):
         kind = entry.get("kind", "requires")
@@ -1049,6 +1122,8 @@ def cmd_ls(repo, args):
             used = ", ".join(parts) if parts else "nothing"
         if name not in plan.of:
             pin, used = "-", "(not used: tools come from Conan)"
+        elif name in here:
+            pin = here[name]
         elif manager == "conan":
             pin = ", ".join(locked.get(name, [])) or "NOT LOCKED"
         else:
@@ -1078,7 +1153,7 @@ def cmd_ls(repo, args):
     if on_conan and not os.path.isfile(repo.lock_path):
         warn("no conan.lock: versions are not pinned. Run 'pk dep lock'.")
     elif on_conan:
-        missing = [n for n in on_conan if n not in locked]
+        missing = [n for n in on_conan if n not in locked and n not in here]
         if missing:
             warn("not in conan.lock: {}. Run 'pk dep lock'.".format(", ".join(missing)))
 
@@ -1257,6 +1332,8 @@ def _link_hint(name, kind):
     if kind == "requires":
         info("link it:  pk_create_library(... DEPS_PRIVATE {})  or  pk_create_app(... DEPS {})".format(name, name))
         info("then:     pk build")
+    elif name == pkframeworks.BENCHMARK:
+        info("use it:   pk add bench NAME, then pk bench")
     elif kind == "test":
         info("link it:  pk_create_test(... DEPS {})".format(name))
 
@@ -1367,11 +1444,33 @@ def _apply_managers(repo, manifest):
             "{}'s toolchain".format(after) if after else "no toolchain"))
 
 
+def _of_member(entry, member, manager):
+    """What deps.json has to say of a package that a project of this workspace
+    makes: its CMake names, and where a released one's source would be."""
+    if entry["kind"] != "tool" and "cmake" not in entry:
+        entry["cmake"] = {"package": member.name, "targets": ["{0}::{0}".format(member.name)]}
+    if manager in pkmanagers.NEEDS_ENTRY and manager not in entry:
+        code, url = capture(["git", "remote", "get-url", "origin"], cwd=member.path)
+        if code == 0 and url.strip():
+            entry[manager] = {"git": url.strip(), "tag": "v{}".format(member.version or "0.0.0")}
+            info("a release of it: {} at tag {}".format(entry[manager]["git"], entry[manager]["tag"]))
+
+
 def cmd_add(repo, args):
     manifest = repo.load_manifest(required=False)
-    if re.match(r"^[a-z0-9_][a-z0-9_+.-]+$", args.ref) and args.ref not in manifest["packages"] and \
-            (args.manager or pkmanagers.default_of(manifest)) == "conan":
-        args.ref = _newest_ref(repo, args.ref)
+    known = {}
+    if args.ref.split("/", 1)[0] == pkframeworks.BENCHMARK and pkframeworks.BENCHMARK not in manifest["packages"]:
+        known = pkframeworks.package(pkframeworks.BENCHMARK, args.manager or pkmanagers.default_of(manifest))
+        args.ref = args.ref if "/" in args.ref else known["ref"]
+        args.kind = args.kind or known["kind"]
+        args.manager = args.manager or known.get("manager")
+    member = repo.member(args.ref.split("/", 1)[0])
+    if re.match(r"^[a-z0-9_][a-z0-9_+.-]+$", args.ref) and args.ref not in manifest["packages"]:
+        if member:
+            args.ref = "{}/{}".format(args.ref, _range(member.version or "0.0.0"))
+            info("{} is {} in this workspace: {}".format(member.said, member.place, args.ref))
+        elif (args.manager or pkmanagers.default_of(manifest)) == "conan":
+            args.ref = _newest_ref(repo, args.ref)
     name = args.ref if args.ref in manifest["packages"] else _check_new_ref(args.ref)
     if name in manifest["packages"]:
         raise PkDepError("'{}' is already in deps.json; change it with 'pk dep set {}'".format(
@@ -1386,6 +1485,8 @@ def cmd_add(repo, args):
     _apply_section(entry, args, manager)
     kind = entry["kind"]
     explicit = _explicit_cmake(entry, args)
+    if explicit is None and kind != "tool":
+        explicit = known.get("cmake")
     if kind == "tool" and (explicit or args.no_cmake):
         raise PkDepError("tool packages have no CMake names")
     if kind == "tool" and manager != "conan":
@@ -1396,6 +1497,8 @@ def cmd_add(repo, args):
         entry["cmake"] = False
     elif explicit is not None:
         entry["cmake"] = explicit
+    elif member and manager != "conan":
+        _of_member(entry, member, manager)
     elif kind != "tool" and (args.no_discover or manager != "conan"):
         if manager != "conan":
             raise PkDepError("'{}' is on {}: its CMake names are only discovered from Conan's package, so "
@@ -1751,8 +1854,14 @@ def cmd_check(repo, args):
         problems.append("no conan.lock; run 'pk dep lock' and commit it")
     elif on_conan:
         locked = repo.locked_versions()
+        local = repo.workspace()
+        here = local.conan if local else {}
+        env = repo.workspace_env(local) if here else None
         for name in sorted(plan.names("conan")):
-            if name not in locked:
+            if name not in locked and name in here:
+                notes.append("'{}' is this workspace's ({}) and not in conan.lock: 'pk dep lock' pins it once it is "
+                             "released".format(name, local.relative(here[name].member)))
+            elif name not in locked:
                 problems.append("'{}' is in deps.json but not in conan.lock; run "
                                 "'pk dep lock'".format(name))
 
@@ -1763,9 +1872,10 @@ def cmd_check(repo, args):
 
         for profile in repo.profiles:
             probe = ["graph", "info", repo.recipe_dir] + repo.profile_args(profile)
-            probe += ["-c", "tools.graph:skip_test=False", "--lockfile=" + repo.lock,
-                      "--format=json"]
-            proc = repo.capture(probe, check=False)
+            probe += graph_tests(True, repo.conan) + ["--format=json"]
+            probe += ["--lockfile=" + local.lockfile(repo.workspace_folder), "--lockfile-partial"] if here else \
+                ["--lockfile=" + repo.lock]
+            proc = repo.capture(probe, check=False, env=env)
 
             if proc.returncode != 0:
                 errors = [line for line in (proc.stderr or "").splitlines() if "ERROR" in line]

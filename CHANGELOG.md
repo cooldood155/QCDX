@@ -33,6 +33,90 @@ and/or fixes that directly impact users and is not logged in this document.
 
 ## [Unreleased]
 
+### Added
+
+- **Cross targets of your choice.** `pk cross` shows what a project can be built for
+  and what is missing here to do it, `pk cross add NAME` writes one more (32-bit
+  ARM, x86 and Windows, RISC-V, POWER, s390x, LoongArch, more Android and musl
+  ones, the iOS simulator), `pk cross add my-board --like=NAME` one of your own, and
+  `pk cross remove NAME` takes one out, its CI jobs too. `pk new --cross=NAME,...` or
+  `--cross=none` starts a project with the ones you want
+  ([`PK.md`](cmake/projectkit/docs/PK.md#cross-targets)).
+- **`pk test -x` and `pk run -x`** run what was cross-built: Linux programs for
+  another processor in QEMU, Windows programs in Wine, WebAssembly in Node.js.
+  `PK_EMULATOR` names another program. `pk verify` runs the tests of a cross
+  target too, where it can.
+- **Preset names of your own**: `pk presets names '[{target}-]{type}'` calls
+  `native-debug` `debug`, and `'{os}-{arch}-{compiler}-{type}'` makes
+  `linux-x86_64-gcc-debug` of it, with presets for each system and compiler. pk,
+  the IDE files and the README follow; `pk new --presets=` starts with them
+  ([`PK.md`](cmake/projectkit/docs/PK.md#preset-names)).
+- **C++ modules.** A `.cppm` file (or `.ixx`, `.mpp`, ...) in a library's, an app's or
+  a test's folder is built as one, and a package installs the public ones.
+  `pk new --modules` starts a project with one, `pk add module NAME` and `pk add lib
+  NAME --modules` add more. They need CMake 3.28, Ninja and GCC 14, Clang 16 or
+  Visual Studio 2022 17.4, and PK508 says what is missing
+  ([`CMAKE.md`](cmake/projectkit/docs/CMAKE.md#modules)).
+- **`pk bench`.** A file `bench_NAME.cpp` in a library's tests is a program of its own
+  that only `pk bench` builds, in Release and in a tree of its own, and runs. It is
+  written with Google Benchmark, with Catch2's `BENCHMARK` when the tests use
+  Catch2, or has a `main()` of its own, in C too, and is timed as a whole.
+  `pk add bench NAME` starts one. `--save=FILE` keeps the results, `--compare=FILE`
+  shows what changed since, and `--limit=PERCENT` fails (PK705) when something got
+  slower by more ([`PK.md`](cmake/projectkit/docs/PK.md#benchmarks)).
+- **`pk abi [TAG]`** builds the shared libraries of this checkout and of an older
+  version and says for each: nothing changed, only additions, or incompatible,
+  with the functions that are gone and the types that changed. Incompatible is an
+  error (PK706) unless the version number says so. abidiff (libabigail) compares
+  them where it is installed, otherwise the exported names are compared
+  ([`PK.md`](cmake/projectkit/docs/PK.md#shared-libraries)).
+- **Licenses and an SBOM.** `pk sbom` lists every library of others in what a project
+  builds, with its version, its license and where it is from: as
+  `THIRD_PARTY_LICENSES.txt`, with the whole text of each license, and as an SBOM
+  (CycloneDX 1.6). `pk release` puts the first into every archive and installer and
+  the second beside each archive; `PK_RELEASE_THIRD_PARTY="OFF"` in `release.conf`
+  leaves them out. The Conan package gets a `licenses/` folder
+  ([`RELEASE.md`](cmake/projectkit/docs/RELEASE.md)).
+- **`pk workspace`**: projects side by side, worked on as one. `pk workspace init` in
+  the folder above them writes `.pk/workspace.conf`, and `pk workspace build`,
+  `test`, `format`, `status` or any other command of a project runs in each of
+  them, what is needed first, with a table of the results at the end. A project
+  takes what its neighbours make from their folders instead of a released package,
+  with a plain `pk build` too and without a change to any file git has (Conan,
+  fetch, cpm and the system's packages). `pk workspace sync` brings every kit to the
+  installed pk's version, and `pk new` in a workspace joins it
+  ([`PK.md`](cmake/projectkit/docs/PK.md#workspaces)).
+- `pk status` shows the kit's version, and a newer one when there is one.
+- `new.cross`, `new.presets` and `new.modules` in `pk config`.
+
+### Changed
+
+- A file with `bench` or `benchmark` in its name (`bench_parse.cpp`, `parse_bench.cpp`)
+  and a `BENCHMARK` or a `main()` in it is no longer built into the unit tests.
+- A release has one more file for each target, the SBOM.
+- A C23 or C++26 project builds with Visual Studio instead of stopping with PK401:
+  as C23 when CMake has a flag for it (CMake 4.2, Visual Studio 2022 17.9), and
+  otherwise as the newest standard there is, which pk says.
+- Without Conan, a build tree can hold several configurations (`cmake -G "Ninja
+  Multi-Config"`, a Visual Studio or Xcode project): it no longer needs a
+  `CMAKE_BUILD_TYPE`.
+- The conf that keeps musl packages apart is `user.pk:libc`: the `user.<project>:libc`
+  of before made every project build its own.
+
+### Fixed
+
+- `pk build` and `pk dep` work with Conan 2.4 to 2.8 again, which stopped at a setting
+  that only 2.9 has.
+- A library that links a package from fetch or cpm no longer stops the configure with
+  "requires target ... that is not in any export set", when the package has a
+  `<NAME>_INSTALL` option (fmt, spdlog, every project of pk).
+- `-D FETCHCONTENT_SOURCE_DIR_<NAME>=FOLDER` was ignored once the package was in the
+  fetch cache.
+- `app_paths()` finds the right `root` in a build tree with several
+  configurations (`bin/Debug/`), where it was one folder off until installed.
+- The `x86_64-linux-gnu` profile looked for an ARM machine when it had to fall back
+  to the system's own GCC.
+
 ## [0.7.0] - 2026-12-26
 
 In short:

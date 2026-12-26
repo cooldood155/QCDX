@@ -18,8 +18,15 @@ import os
 import re
 from typing import Dict, List, Optional, Tuple, Union
 
+from . import crosses, presets, toolchains
 from . import tree as pktree
 from .common import capture, have, host_arch, host_platform, tool_env
+
+
+def _cross(cross: "crosses.Cross") -> Tuple[str, ...]:
+    system = {"musl": "linux", "ios": "macos"}.get(cross.family, "any")
+    return f"cross-{cross.name}", "cross", system, "any", "-", cross.compiler, f"Cross to {cross.about}"
+
 
 RECORDS = (
     ("linux-x86_64", "native", "linux", "x86_64", "-", "-", "Linux x86_64, native toolchain"),
@@ -32,29 +39,9 @@ RECORDS = (
      "Windows x86_64, MSYS2 CLANG64 (Clang, libc++)"),
     ("windows-clangarm64", "native", "windows", "armv8", "CLANGARM64", "clang",
      "Windows armv8, MSYS2 CLANGARM64 (Clang, libc++)"),
-    ("cross-x86_64-linux-gnu", "cross", "any", "any", "-", "x86_64-linux-gnu-gcc",
-     "Cross to Linux x86_64 via x86_64-linux-gnu"),
-    ("cross-aarch64-linux-gnu", "cross", "any", "any", "-", "aarch64-linux-gnu-gcc",
-     "Cross to Linux armv8 via aarch64-linux-gnu"),
-    ("cross-x86_64-mingw-w64", "cross", "any", "any", "-", "x86_64-w64-mingw32-gcc",
-     "Cross to Windows x86_64 via MinGW-w64 GCC"),
-    ("cross-aarch64-mingw-llvm-w64", "cross", "any", "any", "-", "aarch64-w64-mingw32-clang",
-     "Cross to Windows armv8 via llvm-mingw"),
-    ("cross-x86_64-linux-musl", "cross", "linux", "any", "-", "x86_64-linux-musl-gcc",
-     "Cross to Linux x86_64 with musl via x86_64-linux-musl-gcc"),
-    ("cross-aarch64-linux-musl", "cross", "linux", "any", "-", "aarch64-linux-musl-gcc",
-     "Cross to Linux armv8 with musl via aarch64-linux-musl-gcc"),
-    ("cross-wasm32-emscripten", "cross", "any", "any", "-", "emcc",
-     "Cross to WebAssembly via Emscripten (emcc)"),
-    ("cross-aarch64-linux-android", "cross", "any", "any", "-", "-",
-     "Cross to Android arm64-v8a (API 24+) via the Android NDK"),
-    ("cross-arm64-apple-ios", "cross", "macos", "any", "-", "xcrun",
-     "Cross to iOS arm64 (iOS 15+) via Xcode's iphoneos SDK"),
+    *(_cross(crosses.find(name)) for name in crosses.STANDARD),
 )
 
-# Alpine's own compilers build for musl, under their own names
-ALPINE = {"x86_64-linux-musl-gcc": "x86_64-alpine-linux-musl-gcc",
-          "aarch64-linux-musl-gcc": "aarch64-alpine-linux-musl-gcc"}
 # Where profiles/aarch64-linux-android looks for the NDK
 NDK = ("ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK_LATEST_HOME")
 
@@ -62,16 +49,56 @@ DEFAULT_TYPE_STAGES = ["workflow", "library_matrix", "auto_discovery", "install"
                        "cpack", "host_tools"]
 
 
-def record(name: str) -> Optional[Tuple[str, ...]]:
+def profiles(root: str) -> List[str]:
+    """The names of the project's cross profiles."""
+    folder = pktree.load_or_exit(root).path(root, "profiles")
+    others = ("native", "standards", "default", os.environ.get("PK_NATIVE_PROFILE") or "native")
+    return [name for name in (sorted(os.listdir(folder)) if os.path.isdir(folder) else ())
+            if name not in others and not name.startswith(("ci-", ".")) and os.path.isfile(os.path.join(folder, name))]
+
+
+def cross(name: str, root: str) -> "Optional[crosses.Cross]":
+    """One of 'pk cross', or what the project's own profile of that name says."""
+    known = crosses.find(name)
+    if known is None and root and name in profiles(root):
+        with open(pktree.profile(root, name), encoding="utf-8", errors="replace") as file:
+            known = crosses.described(name, file.read())
+    return known
+
+
+def record(name: str, root: str = "") -> Optional[Tuple[str, ...]]:
+    """The target of this name; with the project's root also one that only the project has."""
     for entry in RECORDS:
         if entry[0] == name:
             return entry
-    return None
+    word = name[len("cross-"):] if name.startswith("cross-") else ""
+    known = cross(word, root) if word else None
+    if known is None or crosses.find(word):
+        return _cross(known) if known else None
+    compiler = known.compiler if known.triple != word else "-"  # the profile names none
+    return name, "cross", "any", "any", "-", compiler, f"Cross to {word} ({known.about})"
+
+
+def here(root: str) -> List[Tuple[str, ...]]:
+    """Every target this project can have: the native ones, and those it has a profile for."""
+    names = profiles(root)
+    added = [record(f"cross-{name}", root) for name in names if name not in crosses.STANDARD]
+    return [entry for entry in RECORDS if entry[1] == "native" or entry[0][len("cross-"):] in names] + [
+        entry for entry in added if entry]
+
+
+def machine(name: str = "", compiler: str = "") -> "presets.Machine":
+    """This machine as the presets' names have it; a target with a compiler of its own has that one."""
+    entry = record(name)
+    word = compiler or (entry[5] if entry and entry[1] == "native" else "-")
+    if word == "-" and not compiler:
+        word = {"apple-clang": "clang"}.get(toolchains.detected()[1], toolchains.detected()[1]) or "gcc"
+    return presets.Machine(host_platform(), {"armv8": "arm64"}.get(host_arch(), host_arch()), word)
 
 
 def missing_compiler(name: str, probe: str) -> str:
     """What a cross target's toolchain lacks here, or ''."""
-    if name.endswith("-android"):
+    if "-linux-android" in name:
         variable = next((variable for variable in NDK if os.environ.get(variable)), "")
         if not variable:
             return f"no Android NDK ({NDK[0]} names its folder)"
@@ -80,9 +107,13 @@ def missing_compiler(name: str, probe: str) -> str:
         return "" if found else f"no Android NDK in {folder} ({variable})"
     if probe == "xcrun":
         # The Command Line Tools have xcrun too, and no iOS SDK
-        return ("" if have(probe) and capture([probe, "--sdk", "iphoneos", "--show-sdk-path"])[0] == 0
+        sdk = "iphonesimulator" if name.endswith("-simulator") else "iphoneos"
+        return ("" if have(probe) and capture([probe, "--sdk", sdk, "--show-sdk-path"])[0] == 0
                 else "no iOS SDK: it comes with Xcode")
-    names = [probe] + ([ALPINE[probe]] if probe in ALPINE else [])
+    # Alpine's own compilers build for musl, under their own names
+    if probe == "-":
+        return ""  # the profile finds it
+    names = [probe] + ([probe.replace("-linux-", "-alpine-linux-", 1)] if "-linux-musl" in probe else [])
     compiler = next((each for each in names if have(each)), "")
     if not compiler:
         return f"{probe} not on PATH"
@@ -91,7 +122,7 @@ def missing_compiler(name: str, probe: str) -> str:
 
 
 def availability(name: str, root: str, mode: str = "strict") -> Optional[Tuple[bool, str]]:
-    entry = record(name)
+    entry = record(name, root)
     if entry is None:
         return None
     _, kind, want_os, want_arch, want_env, probe, _ = entry
@@ -134,7 +165,7 @@ def runnable(name: str, root: str, mode: str = "strict") -> bool:
 
 
 def configure(name: str, root: str) -> Optional[Dict[str, Union[str, List[str]]]]:
-    entry = record(name)
+    entry = record(name, root)
     if entry is None and not name.startswith("cross-"):
         return None
     settings: Dict[str, Union[str, List[str]]] = {

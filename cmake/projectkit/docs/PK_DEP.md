@@ -144,6 +144,7 @@ It asks Conan's remotes (`conan remote list`).
 pk dep add fmt                        # the newest: fmt/[>=12.1.0 <13]
 pk dep add "sqlite3/[>=3.45 <4]"
 pk dep add "catch2/[>=3.7 <4]" --kind test
+pk dep add benchmark                  # Google Benchmark, for pk bench, from any manager
 pk dep add "ninja/[>=1.12 <2]" --kind tool
 pk dep add "fmt/11.0.2" --option header_only=True --notes "Formatting"
 ```
@@ -386,7 +387,11 @@ Every configuration writes `<build tree>/pk-deps-usage.json`:
                   "effective": {"sqlite3": "mylib_app -> mylib"}, "unmanaged": []}
   },
   "packages": {"sqlite3": {"ref": "sqlite3/[>=3.45 <4]", "kind": "requires",
-                           "package": "SQLite3"}}
+                           "package": "SQLite3", "manager": "conan",
+                           "found_version": "3.45.3", "folder": "..."}},
+  "shipped_packages": ["sqlite3"],
+  "shipped_sources": [],
+  "shipped_folders": ["/home/me/mylib/include", "/home/me/mylib/src/mylib"]
 }
 ```
 
@@ -397,6 +402,11 @@ Every configuration writes `<build tree>/pk-deps-usage.json`:
   links privately is still needed at link or run time.
 - `unmanaged`: imported `X::Y` targets that no `deps.json` entry lists, like
   `Threads::Threads` or something from a hand-written `find_package()`.
+
+- `shipped_packages`: the packages behind the libraries and apps, not those only
+  tests or tools use. `shipped_sources` are the other CMake projects behind them
+  (`NAME|VERSION|FOLDER`), and `shipped_folders` where the project's own code is.
+  [`pk sbom`](RELEASE.md#licenses-and-sbom) looks for licenses there.
 
 Attribution goes by target name. Packages linked by hand through `LINK_*` get
 reported too, as long as `deps.json` lists the target.
@@ -427,8 +437,8 @@ pk config set new.deps conda   # every new project
 ```
 
 `pk dep switch` writes `"manager"`, fills in the entries QCDX knows (Catch2,
-GoogleTest and doctest for fetch and cpm, GoogleTest's Spack name), and gives
-the native presets the toolchain the managers need: Conan's, vcpkg's
+GoogleTest, doctest and Google Benchmark for fetch and cpm, GoogleTest's Spack
+name), and gives the native presets the toolchain the managers need: Conan's, vcpkg's
 (`$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake`) or none. The next build
 configures from scratch. `pk doctor` shows each manager and checks what it
 needs; Conan is only a required tool when a package is on Conan.
@@ -523,6 +533,14 @@ entry, one of:
   `%20` left in).
 - `module_path` (optional) is added to `CMAKE_MODULE_PATH`, for a package's
   own CMake modules (Catch2's `include(Catch)`).
+
+`-D FETCHCONTENT_SOURCE_DIR_<PACKAGE>=FOLDER` takes a folder of yours instead of a
+download (`CPM_<package>_SOURCE` for `cpm`).
+
+A library that links a fetched package can be installed when that package exports
+its targets: pk turns `<PACKAGE>_INSTALL` on for it, the option most have for that.
+Only your own project's files are installed, so whoever uses your library needs the
+package too.
 
 The package is added to the build with `SYSTEM` (its headers don't get the
 project's warnings), `EXCLUDE_FROM_ALL` (only what the project links is
@@ -666,6 +684,36 @@ return {name: dep for name, dep in data.get("packages", {}).items()
         if dep.get("manager", default) == "conan"}
 ```
 
+### Packages of a workspace
+
+In a [workspace](PK.md#workspaces) a package that one of its projects makes comes
+from that project's folder, when its version is one `deps.json` asks for. The name
+in `deps.json` is the project's (in lower case), or its recipe's. Nothing in
+`deps.json` or `conan.lock` says so: only what the build is given is different.
+
+| Manager | How the build gets it |
+| :-- | :-- |
+| `conan` | the other project is built and installed into its `build/pk-workspace/`, and that is an editable package for this build. It is one in a Conan home of the build's own, `build/pk-workspace/<tree>/conan`, which has your settings, profiles and remotes and uses the packages of yours where they are. Your own Conan home stays as it is. |
+| `system` | built and installed the same way, and found with `<package>_DIR` |
+| `fetch` | `FETCHCONTENT_SOURCE_DIR_<PACKAGE>` is its folder: compiled along, as the release would be |
+| `cpm` | `CPM_<package>_SOURCE` is its folder |
+| `vcpkg`, `xrepo`, `conda`, `spack` | not at all: they only have released packages, and pk says that this one is taken |
+
+What a neighbour needs itself comes along: its packages on Conan as its own
+`conan.lock` pins them, and other projects of the workspace. For `conan` and `system`
+it is built in the tree you work with there, with its options, unless that one is
+instrumented, has another compiler or the other kind of library; then there is a
+second tree, `build/<preset>-workspace`.
+
+```bash
+pk dep add core                 # core is in the workspace: its version, its CMake names
+pk dep ls                       # LOCKED says 1.0.0 in ../core
+pk dep add core --manager fetch # and its git remote, with the tag v<version>
+```
+
+A package on Conan that nobody released yet isn't in `conan.lock`; `pk dep check`
+says so, and `pk dep lock` pins it once it is released.
+
 ### What still needs Conan
 
 Cross builds take Conan's cross toolchain, and `pk verify`, `pk package` and
@@ -751,6 +799,7 @@ git add deps.json conan.lock
 | `PK_SPACK` | `spack` | the Spack program |
 | `PK_CPM_FILE`, `PK_XREPO_CMAKE_FILE` | the pinned ones, from the fetch cache | another CPM.cmake or xrepo.cmake |
 | `PK_NATIVE_PROFILE` | `native` | the build machine's profile, and the default `--profile` |
+| `PK_WORKSPACE` | on | `off`: no package from the projects next to this one ([workspaces](#packages-of-a-workspace)) |
 | `NO_COLOR` | unset | any value turns colored output off (it's only on for a terminal anyway) |
 
 ## Limits

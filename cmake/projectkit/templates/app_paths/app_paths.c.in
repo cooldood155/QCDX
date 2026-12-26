@@ -58,6 +58,13 @@ static const char bin_to_root[] = "@PK_APP_BIN_TO_ROOT@";   /* bin dir -> root *
 static const char data_dir[]    = "@PK_APP_DATADIR@";       /* root -> shared data */
 static const char dir_name[]    = "@PK_APP_NAME@";          /* per-user folder name */
 
+/* The configuration, with a generator that has several in one build tree: it
+ * builds into bin/Debug/, a folder deeper than the program is installed. */
+#ifndef PK_APP_CONFIG
+#  define PK_APP_CONFIG ""
+#endif
+static const char config_dir[] = PK_APP_CONFIG;
+
 static @PK_APP_C_PREFIX@_paths g_paths;
 static int  g_ok;
 static char g_error[512];
@@ -547,13 +554,25 @@ static int make_dirs(const char* path) {
     return 1;
 }
 
+/* The folder that is installed as bin/ */
+static char* without_config(const char* bin_dir) {
+    const size_t n = strlen(bin_dir);
+    const size_t m = strlen(config_dir);
+    if (m > 0 && n > m && is_sep(bin_dir[n - m - 1]) && strcmp(bin_dir + n - m, config_dir) == 0) {
+        return parent_dir(bin_dir);
+    }
+    return dup_str(bin_dir);
+}
+
 static char* install_root(const char* bin_dir) {
+    char* bin;
     char* joined;
     char* r;
-    if (bin_to_root[0] == '\0') {
-        return dup_str(bin_dir);
+    if ((bin = without_config(bin_dir)) == NULL || bin_to_root[0] == '\0') {
+        return bin;
     }
-    joined = join(bin_dir, bin_to_root);
+    joined = join(bin, bin_to_root);
+    free(bin);
     if (joined == NULL) {
         return NULL;
     }

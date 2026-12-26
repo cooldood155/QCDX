@@ -160,14 +160,15 @@ def problem(name: str) -> str:
 
 
 CODE_EXTS = tuple(f".{ext}" for ext in (
-    "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "ipp", "tpp", "txx", "inl", "ixx", "cppm", "m",
-    "mm", "cu"))
-# C and C++ that is no code: comments, strings, and what #include names
+    "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "ipp", "tpp", "txx", "inl", "ixx", "cppm", "mpp",
+    "ccm", "cxxm", "c++m", "m", "mm", "cu"))
+# C and C++ that is no code: comments, strings, and what #include names; and a module's name, which has no ::
 _C_PARTS = re.compile(r"""
-    (?P<comment> //(?:\\\r?\n|[^\n])* | /\*.*?(?:\*/|\Z) )
+    (?P<module> ^[ \t]*(?:export[ \t]+)?(?:module|import)[ \t]+[A-Za-z_][\w.]*[ \t]*(?::[ \t]*[\w.]+[ \t]*)?; )
+  | (?P<comment> //(?:\\\r?\n|[^\n])* | /\*.*?(?:\*/|\Z) )
   | (?P<text> \#[ \t]*(?:include|import)[ \t]*(?:<[^>\n]*>|"[^"\n]*") | __has_include[ \t]*\([^)\n]*\)
     | (?:u8|[uUL])?R"(?P<end>[^()\\\s]{0,16})\(.*?(?:\)(?P=end)"|\Z)
-    | "(?:\\.|[^"\\\n])*" | (?<![A-Za-z0-9_])'(?:\\.|[^'\\\n])+' )""", re.DOTALL | re.VERBOSE)
+    | "(?:\\.|[^"\\\n])*" | (?<![A-Za-z0-9_])'(?:\\.|[^'\\\n])+' )""", re.DOTALL | re.VERBOSE | re.MULTILINE)
 _PYTHON_PARTS = re.compile(r"""
     (?P<text> \#[^\n]* | (?P<end>\"\"\"|\'\'\').*?(?:(?P=end)|\Z) | "(?:\\.|[^"\\\n])*" | '(?:\\.|[^'\\\n])*' )""",
                            re.DOTALL | re.VERBOSE)
@@ -221,6 +222,8 @@ class Renamer:
                 # time() and time_t are C's, whatever the project is called
                 return text if old.namespace != old.word and not under and taken(whole) else new.word
             order = ("upper", "title", "name", "package")
+        elif code == "module":
+            order = ("word", "upper", "title", "name", "package")
         elif code == "python":
             order = ("title", "word", "upper", "name", "package") if after[:1].isupper() else \
                 ("word", "upper", "title", "name", "package")
@@ -242,7 +245,9 @@ class Renamer:
         for part in parts.finditer(text):
             pieces.append(self._some(text[at:part.start()], code))
             inside = part.group()
-            if part.lastgroup == "comment" or parts is _C_PARTS and part.group("comment"):
+            if parts is _C_PARTS and part.group("module"):
+                pieces.append(self._some(inside, "module"))
+            elif part.lastgroup == "comment" or parts is _C_PARTS and part.group("comment"):
                 # what a comment says of name:: or of a namespace is about the code
                 pieces.append(self.pattern.sub(lambda found: found.group("under") + self._form(
                     found, "c" if found.string.startswith("::", found.end()) else ""), inside))

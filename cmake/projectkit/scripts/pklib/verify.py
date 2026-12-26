@@ -77,7 +77,7 @@ def list_targets(root: str, mode: str, write: Callable[[str], None] = out) -> No
     write(host)
     write(f"mode: {mode}\n")
     write(f"{'TARGET':<30} {'KIND':<7} {'RUN':<4} NOTE")
-    for name, kind, *_rest, description in targets.RECORDS:
+    for name, kind, *_rest, description in targets.here(root):
         passed, reason = targets.availability(name, root, mode) or (False, "")
         write(f"{name:<30} {kind:<7} {'yes' if passed else 'no':<4} {description if passed else reason}")
 
@@ -174,7 +174,7 @@ def _main(argv: List[str], given_root: Optional[str]) -> int:
     if named:
         selected = named
     else:
-        selected = [r[0] for r in targets.RECORDS
+        selected = [r[0] for r in targets.here(root)
                     if (kind_filter == "any" or r[1] == kind_filter) and targets.runnable(r[0], root, mode)]
 
     if not selected:

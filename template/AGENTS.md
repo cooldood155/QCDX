@@ -34,8 +34,11 @@ it knows this project's tree, presets, package manager and remembered options.
 | clang-tidy and cppcheck | `pk analyze` |
 | sanitizers | `pk sanitize` |
 | the lines no test runs | `pk coverage` |
-| a library, app, test, fuzz test, class or file, with its CMake | `pk add` (`pk help add`) |
+| the libraries of others in it, and their licenses | `pk sbom` |
+| a library, app, test, fuzz test, benchmark, class or file, with its CMake | `pk add` (`pk help add`) |
 | look for inputs that break the fuzz tests | `pk fuzz` |
+| do programs built with the last release run with this one's shared libraries | `pk abi` |
+| how long the benchmarks take / what changed since a saved run | `pk bench --save=FILE` / `pk bench --compare=FILE` |
 | add a package (Conan) | `pk dep add "zlib/[>=1.3 <2]"` |
 | find a package by a word / which are used, and by whom | `pk dep search WORD` / `pk dep ls` |
 | the C and C++ standards | `pk std`, `pk std 20 17` |

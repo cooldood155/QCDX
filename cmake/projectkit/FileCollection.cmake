@@ -39,7 +39,8 @@ function(pk_collect_components NAME)
     INCLUDE_PART
     OUT_SOURCES
     OUT_PUBLIC_HEADERS
-    OUT_PRIVATE_HEADERS)
+    OUT_PRIVATE_HEADERS
+    OUT_MODULES)
 
   cmake_parse_arguments(ARG
     "${options}" "${one_value_args}" "" ${ARGN})
@@ -47,21 +48,28 @@ function(pk_collect_components NAME)
   set(sources "")
   set(private_headers "")
   set(public_headers "")
+  set(modules "")
 
   if(ARG_SOURCE_DIR)
     _pk_glob_code(sources "${ARG_SOURCE_DIR}" ${PK_SOURCE_EXTENSIONS})
     _pk_glob_code(private_headers "${ARG_SOURCE_DIR}" ${PK_HEADER_EXTENSIONS})
+    _pk_glob_code(modules "${ARG_SOURCE_DIR}" ${PK_MODULE_EXTENSIONS})
     if(ARG_SOURCE_PART)
       _pk_tree_own_files(sources ${ARG_SOURCE_PART})
       _pk_tree_own_files(private_headers ${ARG_SOURCE_PART})
+      _pk_tree_own_files(modules ${ARG_SOURCE_PART})
     endif()
   endif()
 
   if(ARG_INCLUDE_DIR)
     _pk_glob_code(public_headers "${ARG_INCLUDE_DIR}" ${PK_HEADER_EXTENSIONS})
+    _pk_glob_code(public_modules "${ARG_INCLUDE_DIR}" ${PK_MODULE_EXTENSIONS})
     if(ARG_INCLUDE_PART)
       _pk_tree_own_files(public_headers ${ARG_INCLUDE_PART})
+      _pk_tree_own_files(public_modules ${ARG_INCLUDE_PART})
     endif()
+    list(APPEND modules ${public_modules})
+    list(REMOVE_DUPLICATES modules)
   endif()
 
   # Headers next to their sources are public, except in a folder called private
@@ -101,6 +109,9 @@ function(pk_collect_components NAME)
   if(ARG_OUT_PRIVATE_HEADERS)
     set(${ARG_OUT_PRIVATE_HEADERS} "${private_headers}" PARENT_SCOPE)
   endif()
+  if(ARG_OUT_MODULES)
+    set(${ARG_OUT_MODULES} "${modules}" PARENT_SCOPE)
+  endif()
 endfunction()
 
 function(pk_resolve_files OUT_VAR LABEL PATTERN)
@@ -126,7 +137,7 @@ endfunction()
 function(pk_resolve_language OUT_LANGUAGE OUT_SOURCE_LANGUAGES LABEL REQUESTED)
   set(source_languages "")
   foreach(path IN LISTS ARGN)
-    if(path MATCHES "\\.(cc|cpp|cxx|c\\+\\+)$")
+    if(path MATCHES "\\.(cc|cpp|cxx|c\\+\\+)$" OR path MATCHES "${PK_MODULE_REGEX}")
       list(APPEND source_languages "CXX")
     elseif(path MATCHES "\\.c$")
       list(APPEND source_languages "C")

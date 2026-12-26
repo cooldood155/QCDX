@@ -8,14 +8,17 @@ import json
 import os
 import re
 import shutil
-from typing import Callable, Dict, List, Optional
+import subprocess
+import sys
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import systems
+from . import sbom, systems, tools
 from . import tree as pktree
 from .problems import Problem, fix_edit
 from .problems import report as report_problem
-from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, conan_default_profile, confirm, entry, err, load_conf,
-                     mend_times, native_path, out, repo_root, run, setup_output, shown)
+from .common import (BUILD_TYPES, SCRIPTS_DIR, C, capture, child_env, conan_default_profile, confirm, detect_project,
+                     entry, err, flush, graph_tests, load_conf, mend_times, native_path, out, remove, repo_root, run,
+                     setup_output, shown)
 
 USAGE = """\
 usage: {self} <command> [flag...] [-- conan args...]
@@ -47,6 +50,14 @@ flags:
   --dry-run           print the conan commands without running them"""
 
 
+# What only 'conan create' takes, not the 'conan install' that comes before it for the licenses
+CREATE_ONLY = re.compile(r"-(?:tf|bt|tm|-test-folder|-build-test|-test-missing|-build-require|-lockfile-out)(?:=.*)?$")
+
+
+class GraphError(Exception):
+    """Conan did not say what a package depends on."""
+
+
 class Package:
     def __init__(self, root: str) -> None:
         conf = load_conf(root, pktree.helper(root, "package/package.conf"))
@@ -64,6 +75,7 @@ class Package:
         self.test_source = conf.get("PK_TEST_SOURCE")
         self.conan = conf.get("PK_CONAN", "conan")
         self.test_build_dir = conf.get("PK_TEST_BUILD_DIR", os.path.join(root, "build", "test_package"))
+        self.third_party = conf.get("PK_THIRD_PARTY", "ON").strip().upper() in ("ON", "1", "TRUE", "YES")
         self.version_override = ""
         self.test_folder: Optional[str] = None
         self.assume_yes = False
@@ -120,6 +132,114 @@ class Package:
             return []
         return [f"--lockfile={native_path(self.lock)}"]
 
+    def profile_args(self, profile: str = "", host: str = "") -> List[str]:
+        build, host = self.profile_path(profile or self.profile), host or self.host_profile
+        return ["-pr:b", build, "-pr:h", self.profile_path(host)] if host else ["-pr:a", build]
+
+    def conan_args(self, command: str, build_type: str, profiles: List[str], extra: List[str],
+                   missing: bool = True) -> List[str]:
+        """The command that does something with the recipe for one build type."""
+        argv = [self.conan, command, self.recipe_dir, *profiles, "-s", f"build_type={build_type}",
+                *self.lock_args(extra)]
+        if missing:
+            argv.append("--build=missing")
+        if os.environ.get("PK_CMAKE_VERSION"):
+            # the profile's platform cmake (FreeBSD), which conan.lock can't name: the rest stays locked
+            argv.append("--lockfile-partial")
+        return argv
+
+    def ask(self, argv: List[str], cwd: str, live: bool = False) -> Tuple[Dict[str, object], str]:
+        """(what a Conan command answers in JSON, {} when it fails, what it said). live: it can take long, so what it
+        says goes to the terminal."""
+        flush()
+        found = subprocess.run([tools.find(argv[0]) or argv[0], *argv[1:], "--format=json"], cwd=cwd, env=child_env(),
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=None if live else subprocess.PIPE)
+        said = (found.stderr or b"").decode("utf-8", "replace").strip()
+        try:
+            answer = json.loads(found.stdout.decode("utf-8", "replace")) if found.returncode == 0 else {}
+        except ValueError:
+            answer = {}
+        return answer if isinstance(answer, dict) else {}, said
+
+    def graph(self, argv: List[str], idle: Sequence[str] = (), live: bool = False) -> Dict[str, object]:
+        """What this 'conan install' installs, as Conan has it in JSON, with a folder for each package that a program
+        gets something from. Nothing in the project changes: it generates into a folder of its own."""
+        work = os.path.join(self.root, "build", "pk-graph")
+        users = {path: b"" for path in (os.path.join(folder, "CMakeUserPresets.json") for folder in
+                                        (self.root, self.recipe_dir))}
+        for path in users:  # recipes have Conan add its presets to it
+            if os.path.isfile(path):
+                with open(path, "rb") as file:
+                    users[path] = file.read()
+        remove(work)
+        os.makedirs(work, exist_ok=True)
+        try:
+            graph, said = self.ask([*argv, "-of", work], self.root, live)
+            nodes = graph.get("graph", {}).get("nodes")
+            if not nodes:
+                raise GraphError(said)
+            for key in sbom.reached(graph, idle):
+                if not nodes[key].get("package_folder"):
+                    nodes[key]["package_folder"] = self.package_folder(nodes[key], argv, work)
+            return graph
+        finally:
+            remove(work)
+            for path, data in users.items():
+                if data:
+                    with open(path, "wb") as file:
+                        file.write(data)
+                elif os.path.isfile(path):
+                    os.remove(path)
+
+    def package_folder(self, node: Dict[str, object], argv: List[str], work: str) -> str:
+        """A package that Conan leaves out, since only another package has it inside (a static library in a shared
+        one). It is in the cache when it was built here, else it comes from the remote, for its license."""
+        reference = str(node.get("ref"))
+        code, path = capture([self.conan, "cache", "path", f"{reference}:{node.get('package_id')}"])
+        if code == 0 and os.path.isdir(path.strip()):
+            return path.strip()
+        kept = [word for index, arg in enumerate(argv) if arg.startswith("-pr") or arg == "-r" or arg == "-s"
+                and argv[index + 1].startswith("build_type=") for word in argv[index:index + (1 if "=" in arg else 2)]]
+        kept += [arg for arg in argv if arg in ("-nr", "--no-remote")]
+        graph, _said = self.ask([self.conan, "install", f"--requires={reference.split('#')[0]}", *kept, "--build=never",
+                                 "-of", work], work)
+        return next((str(each.get("package_folder") or "") for each in graph.get("graph", {}).get("nodes", {}).values()
+                     if each.get("name") == node.get("name")), "")
+
+    def licenses(self, build_type: str, profiles: List[str], extra: List[str]) -> None:
+        """Has the package that is made next get a licenses/ folder: the project's own license, and those of the
+        libraries that are linked into it. Packaging.cmake runs what PK_INSTALL_LICENSES says when it is installed."""
+        os.environ.pop("PK_INSTALL_LICENSES", None)
+        if not self.third_party:
+            return
+        words, skip = [], False
+        for arg in extra:
+            if skip or CREATE_ONLY.match(arg):
+                skip = not skip and "=" not in arg and arg not in ("-tm", "--test-missing", "--build-require")
+                continue
+            words.append(arg)
+        argv = [*self.conan_args("install", build_type, profiles, extra), "-c", "tools.build:skip_test=True",
+                *graph_tests(False, self.conan), *words]
+        out(f"{C.yellow}+{C.reset} {shown(argv)}")
+        if self.dry_run:
+            return
+        release = load_conf(self.root, pktree.helper(self.root, "release/release.conf"))
+        try:
+            extras = sbom.given(self.root, release.get("PK_RELEASE_LICENSE_FILES"))
+            graph = self.graph(argv, live=True)
+        except (GraphError, ValueError) as error:
+            err(f"{C.yellow}warning:{C.reset} the package gets no licenses/ folder"
+                + (f": {error}" if str(error) else ", Conan couldn't install what it needs"))
+            return
+        path = os.path.join(self.root, "build", "pk-licenses.json")
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as file:
+            json.dump({"root": self.root, "project": detect_project(self.root), "extra": extras, "graph": graph,
+                       "version": self.reference().split("/")[1],
+                       "deps": read_json(pktree.load_or_exit(self.root).path(self.root, "deps"))}, file)
+        os.environ["PK_INSTALL_LICENSES"] = ";".join(
+            native_path(each) for each in (sys.executable, os.path.abspath(sbom.__file__), path))
+
     def test_folder_args(self) -> List[str]:
         if self.test_folder is not None:
             return [f"-tf={self.test_folder}"]
@@ -131,6 +251,15 @@ class Package:
             return ["-tf="]
         kit_test = os.path.normpath(os.path.join(SCRIPTS_DIR, "..", "test_package"))
         return [f"-tf={kit_test}"] if os.path.isdir(kit_test) else []
+
+
+def read_json(path: str) -> Dict[str, object]:
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as file:
+            data = json.load(file)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 # What the template's recipe said until 0.6: a shared library is only called
@@ -243,11 +372,7 @@ def _main(
     if not shutil.which(pk.conan):
         pk.die(f"conan is not on PATH. Get it: {systems.get('conan')}")
 
-    build_profile = pk.profile_path(profile_arg or pk.profile)
-    if host_profile_arg or pk.host_profile:
-        profiles = ["-pr:b", build_profile, "-pr:h", pk.profile_path(host_profile_arg or pk.host_profile)]
-    else:
-        profiles = ["-pr:a", build_profile]
+    profiles = pk.profile_args(profile_arg, host_profile_arg)
     if command in ("install", "create", "build", "export-pkg", "info") and not pk.dry_run and \
             conan_default_profile(pk.conan):
         pk.note("made Conan's default profile, as 'conan profile detect' does")
@@ -265,37 +390,34 @@ def _main(
     conan = pk.conan
     status = 0
 
-    def each_type(action: str, base: List[str], extra_args: List[str], with_build: bool = True) -> None:
+    def each_type(command: str, extra_args: List[str], with_build: bool = True) -> None:
         nonlocal status
         for build_type in pk.build_types:
-            pk.note(f"{action} {build_type}")
-            argv = [conan, *base, pk.recipe_dir, *profiles, "-s", f"build_type={build_type}", *pk.lock_args(extra)]
-            if with_build:
-                argv.append("--build=missing")
-            if os.environ.get("PK_CMAKE_VERSION"):
-                # the profile's platform cmake (FreeBSD), which conan.lock can't name: the rest stays locked
-                argv.append("--lockfile-partial")
-            if pk.run(argv + extra_args + extra):
+            pk.note(f"{command} {build_type}")
+            if command == "export-pkg":
+                pk.licenses(build_type, profiles, extra)
+            if pk.run(pk.conan_args(command, build_type, profiles, extra, with_build) + extra_args + extra):
                 status = 1
 
     if command == "reference":
         out(pk.reference())
     elif command == "install":
-        each_type("install", ["install"], [])
+        each_type("install", [])
     elif command == "create":
         test_args = pk.test_folder_args()
         test_conf = f"tools.cmake.cmake_layout:test_folder={native_path(pk.test_build_dir)}"
         for build_type in pk.build_types:
             pk.note(f"create {pk.reference()} {build_type}")
+            pk.licenses(build_type, profiles, extra)
             if pk.run([conan, "create", pk.recipe_dir, *profiles, "-s", f"build_type={build_type}",
                        "--build=missing", "-c", test_conf, *version_args, *test_args, *pk.lock_args(extra), *extra]):
                 status = 1
     elif command == "build":
-        each_type("build", ["build"], [])
+        each_type("build", [])
     elif command == "export":
         status = 1 if pk.run([conan, "export", pk.recipe_dir, *version_args, *extra]) else 0
     elif command == "export-pkg":
-        each_type("export-pkg", ["export-pkg"], version_args, with_build=False)
+        each_type("export-pkg", version_args, with_build=False)
     elif command == "list":
         status = 1 if pk.run([conan, "list", f"{pk.reference()}:*", *remote_args, *extra]) else 0
     elif command == "info":
@@ -333,5 +455,7 @@ def _main(
         usage(err)
         return 2
 
+    if os.environ.pop("PK_INSTALL_LICENSES", None):
+        remove(os.path.join(root, "build", "pk-licenses.json"))
     out(f"{C.green}ok{C.reset}" if status == 0 else f"{C.red}failed{C.reset}")
     return status

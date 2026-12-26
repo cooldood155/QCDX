@@ -24,7 +24,9 @@ from .readme import fit
 
 TEMPLATE_NAME = "qcdx"
 OPTIONS = ("kind", "lang", "ext", "namespace", "description", "version", "author", "url", "license", "tree", "layout",
-           "place", "cxx-std", "c-std", "deps", "generator", "tests", "kit", "ide", "vcs", "ci")
+           "place", "cxx-std", "c-std", "deps", "generator", "tests", "kit", "ide", "vcs", "ci", "cross", "presets",
+           "modules")
+SWITCHES = ("modules",)  # --modules is --modules=on
 MANAGERS = ("conan", "vcpkg", "fetch", "cpm", "xrepo", "system", "conda", "spack", "none")
 TEMPLATE_DESCRIPTION = "Template project built on ProjectKit"
 ITEMS = ("headers", "sources", "apps", "tests")  # a tree's parts with a folder per library or app
@@ -85,6 +87,14 @@ add' puts more of them in it later.
   --ci=CI,...           files for github (default: GitHub Actions), gitlab
                         (GitLab CI) and/or azure (Azure Pipelines), or none;
                         'pk ci' changes them later
+  --modules             the sample's interface is a C++ module (import NAME;), not a
+                        header; 'pk add module' puts one in any project
+  --cross=TARGET,...    the systems it can be built for from another one: default
+                        the nine a new project has ('pk cross list' in one),
+                        others ('pk cross add'), or none
+  --presets=PATTERN     what the CMake presets are called: {target}-{type}
+                        (default: native-debug), '[{target}-]{type}' (debug),
+                        '{os}-{arch}-{compiler}-{type}' (linux-x86_64-gcc-debug)
   --vcs=git|none        version control: git (default, a repository and its
                         first commit) or none; pk rename, sync, tree apply and
                         release work either way. --no-git is --vcs=none
@@ -336,7 +346,8 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
            license_id: str, use_git: bool, force: bool, tree_spec: str = "", omit: Optional[List[str]] = None,
            cxx_std: str = "", c_std: str = "", deps: str = "", generator: str = "", tests: str = "",
            kit_spec: str = "", ide: str = "", layout: str = "", places: Sequence[str] = (),
-           namespace: str = "", kind: str = "", lang: str = "", ci: str = "", ext: str = "") -> Path:
+           namespace: str = "", kind: str = "", lang: str = "", ci: str = "", ext: str = "",
+           cross: str = "", preset_names: str = "", modules: str = "") -> Path:
     names, kinds = kit_names(), kit_module("kinds")
     if names.problem(name):
         better = names.suggestion(name)
@@ -349,6 +360,13 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     lang = {"cpp": "c++", "cxx": "c++"}.get(lang.lower(), lang.lower()) or "c++"
     if lang not in kit_module("samples").LANGS:
         raise NewError(f"--lang is c++ or c, not '{lang}'")
+    if modules and modules.lower() not in (*config.TRUE, *config.FALSE):
+        raise NewError(f"--modules is on or off, not '{modules}'")
+    module = config.flag(modules)
+    if module and (lang == "c" or kind == "header-only" or cxx_std == "17"):
+        raise NewError("--modules: " + (
+            "C has none" if lang == "c" else "a module is compiled, and this is only headers" if kind == "header-only"
+            else "they need C++20 (--cxx-std=20 or newer)"))
     exts = extensions(ext) if ext else ("hpp", "cpp")
     if ext and lang != "c++":
         raise NewError("--ext is for C++ files, C's are .h and .c")
@@ -381,6 +399,17 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
         raise NewError(f"--ci: no CI '{error}': {', '.join(known_cis.CIS)} or none; any other one runs "
                        "'pk ci run' (CI.md)")
 
+    known_crosses, known_presets = kit_module("crosses"), kit_module("presets")
+    crossed = None if cross in ("", "default") else [] if cross == "none" else [
+        word[len("cross-"):] if word.startswith("cross-") else word for word in re.split(r"[,\s]+", cross) if word]
+    for word in crossed or []:
+        if not known_crosses.find(word):
+            better = known_crosses.suggestions(word)
+            raise NewError(f"--cross: no target '{word}'" + (f"; did you mean {better[0]}?" if better else "")
+                           + " ('pk cross list --all' in a project shows them)")
+    if preset_names and known_presets.problem(preset_names):
+        raise NewError(f"--presets: '{preset_names}': {known_presets.problem(preset_names)}")
+
     shared_ref = ""
     if kit_spec and kit_spec != "vendored":
         kits = resources.kits()
@@ -412,7 +441,8 @@ def create(name: str, directory: Optional[str], description: str, version: str, 
     place = beside(target) if crowded else target
     try:
         fill(place, name, namespace or names.namespace(name), description, version, author, url, license_id, tree,
-             cxx_std, c_std, deps, generator, tests, shared_ref, kit_spec, ides, kind, lang, cis, exts)
+             cxx_std, c_std, deps, generator, tests, shared_ref, kit_spec, ides, kind, lang, cis, exts, crossed,
+             preset_names, module)
         if crowded:
             for old in move_in(place, target):
                 print(f"  yours is kept as {old}")
@@ -482,7 +512,8 @@ def place_for(name: str, directory: Optional[str], force: bool) -> Path:
 
 def fill(target: Path, name: str, namespace: str, description: str, version: str, author: str, url: str,
          license_id: str, tree, cxx_std: str, c_std: str, deps: str, generator: str, tests: str, shared_ref: str,
-         kit_spec: str, ides: List[str], kind: str, lang: str, cis: Optional[List[str]], exts: tuple) -> None:
+         kit_spec: str, ides: List[str], kind: str, lang: str, cis: Optional[List[str]], exts: tuple,
+         crossed: Optional[List[str]], preset_names: str, module: bool) -> None:
     """Writes the project into `target`; create() has checked every choice."""
     names, frameworks, known_ides = kit_names(), kit_module("frameworks"), kit_module("ide")
     samples = kit_module("samples")
@@ -534,12 +565,15 @@ def fill(target: Path, name: str, namespace: str, description: str, version: str
         tests = tests or "none"
     tests = tests or frameworks.DEFAULT
     word = names.identifier(name)
-    if kind != "full" or lang != "c++" or tests != frameworks.DEFAULT:
-        kit_module("kinds").apply(str(target), samples, samples.Library(name, namespace, word, lang, word), kind, tests)
+    if kind != "full" or lang != "c++" or tests != frameworks.DEFAULT or module:
+        sample = samples.Library(name, namespace, word, lang, word, word if module else "")
+        kit_module("kinds").apply(str(target), samples, sample, kind, tests)
     if kind != "full":
         print(f"  kind: {kind}")
     if lang != "c++":
         print(f"  language: {lang.upper()}")
+    if module:
+        print(f"  C++ module: import {word}; (needs GCC 14, Clang 16 or Visual Studio 2022, and CMake 3.28)")
     if tests != frameworks.DEFAULT:
         frameworks.apply(str(target), name, tests)
         if tree.has("tests"):
@@ -589,14 +623,24 @@ def fill(target: Path, name: str, namespace: str, description: str, version: str
         if made != resources.version():
             print(f"  note: kit {shared_ref} is QCDX {made}'s, the rest of the project QCDX {resources.version()}'s")
 
-    if ides:
-        project_pk(target, ["ide", "add", *ides], "the IDE files")
-        print(f"  ide: {', '.join(known_ides.resolve(word) for word in ides)}")
     if cis is not None:
         missing = [each for each in cis if each != "github" or not tree.has("verify-ci")]
         if missing:
             project_pk(target, ["ci", "add", *missing], "the CI files")
         print(f"  ci: {', '.join(cis) or 'none'}")
+    if crossed is not None:
+        standard = kit_module("crosses").STANDARD
+        for verb, wanted in (("remove", [each for each in standard if each not in crossed]),
+                             ("add", [each for each in crossed if each not in standard])):
+            if wanted:
+                project_pk(target, ["cross", verb, *wanted], "the cross targets")
+        print(f"  cross targets: {', '.join(crossed) or 'none'}")
+    if preset_names and preset_names != kit_module("presets").DEFAULT:
+        project_pk(target, ["presets", "names", preset_names], "the presets' names")
+        print(f"  presets: {preset_names}")
+    if ides:
+        project_pk(target, ["ide", "add", *ides], "the IDE files")
+        print(f"  ide: {', '.join(known_ides.resolve(word) for word in ides)}")
     tidy(target)
 
 
@@ -826,6 +870,8 @@ def main(argv: List[str]) -> int:
             use_git = True
         elif arg == "--force":
             force = True
+        elif arg.startswith("--") and arg[2:] in SWITCHES:
+            options[arg[2:]] = "on"
         elif not sep and arg.startswith("--") and (arg[2:] in options or arg == "--omit"):
             errors.report("PK104", f"pk new: {arg} needs a value, written {arg}=VALUE")
             return 2
@@ -851,12 +897,19 @@ def main(argv: List[str]) -> int:
         return 2
     url = options["url"].replace("{name}", name)
     namespace = options["namespace"].replace("{name}", kit_names().identifier(name))
+    from . import workspace
+
     try:
+        there = workspace.taken_name(name, system.full_path(Path(home_path(directory or name))))
+        if there:
+            raise NewError(f"the workspace this folder is in has a project called {name}: {there}",
+                           ["another name: its projects find each other by it"])
         target = create(name, directory, options["description"], options["version"], options["author"],
                         url, options["license"], use_git, force, options["tree"], omit,
                         options["cxx-std"], options["c-std"], options["deps"], options["generator"],
                         options["tests"], options["kit"], options["ide"], options["layout"], places, namespace,
-                        options["kind"], options["lang"], options["ci"], options["ext"])
+                        options["kind"], options["lang"], options["ci"], options["ext"], options["cross"],
+                        options["presets"], options["modules"])
     except NewError as error:
         message, option = str(error), re.match(r"--([\w-]+)", str(error))
         if option and f"new.{option.group(1)}" in saved and not any(arg.startswith(option.group()) for arg in argv):
@@ -879,4 +932,5 @@ def main(argv: List[str]) -> int:
     if not options["license"]:
         print("  Choose a license: add a LICENSE file (releases attach it) and pass --license next time\n"
               "  (or set it once: pk config set new.license MIT).")
+    workspace.join(target)
     return 0

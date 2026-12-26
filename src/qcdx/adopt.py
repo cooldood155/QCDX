@@ -76,7 +76,8 @@ is how to undo it (--force ejects with uncommitted changes)."""
 MANIFEST = ".pk/adopted.json"
 GITIGNORE = ("build/", "stage/", ".pk/tree.txt", "__pycache__/")
 OPTIONAL_FILES = (".clang-format", ".clang-tidy", ".clangd", ".gitattributes")
-MODULE_EXTRAS = ("templates", "names.txt", "scripts/analyser_launcher.py", "scripts/tidy_cache.py", "LICENSE")
+MODULE_EXTRAS = ("templates", "names.txt", "scripts/analyser_launcher.py", "scripts/tidy_cache.py",
+                 "scripts/tidy_modules.py", "LICENSE")
 # What pk's commands (and the tools they run) make in a project by themselves:
 # eject takes away the ones that were not there before 'pk adopt'.
 VCPKG_WRITTEN = "Written by pk from deps.json"
@@ -351,6 +352,9 @@ def adopt(directory: Path, name: str, deps: str, kit_spec: str, generator: str, 
     if deps == "conan":
         print("  conanfile.py is pk's: check its exports_sources (the folders 'conan create' builds from) and "
               "package_info() against your targets")
+    from . import workspace
+
+    workspace.join(root)
     return 0
 
 

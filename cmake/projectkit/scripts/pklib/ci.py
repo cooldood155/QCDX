@@ -24,7 +24,7 @@ import time
 import urllib.request
 from typing import Dict, List, Sequence
 
-from . import cihost, systems, targets, tools, treecmd
+from . import cihost, crosses, systems, targets, tools, treecmd
 from . import tree as pktree
 from .cihost import ALIASES, CIS, FILES, PARTS, parse, present
 from .common import C, capture, flush, have, host_arch, host_platform, linux_distro, out, run, shown
@@ -77,15 +77,6 @@ PREFIXES = {"UCRT64": "mingw-w64-ucrt-x86_64", "CLANG64": "mingw-w64-clang-x86_6
 # How a system's package manager installs without a question
 QUIET = {"apt-get": ("-y", "-qq", "--no-install-recommends"), "dnf": ("-y", "-q"), "zypper": ("-y",),
          "pacman": ("--noconfirm", "--needed"), "apk": ("-q",), "xbps-install": ("-y",), "eopkg": ("-y",)}
-# The compiler of a cross target, in the systems that have a package of it
-CROSS = {
-    "cross-x86_64-mingw-w64": {"debian": "g++-mingw-w64-x86-64", "fedora": "mingw64-gcc-c++", "arch": "mingw-w64-gcc",
-                               "alpine": "mingw-w64-gcc", "suse": "mingw64-cross-gcc-c++", "macos": "mingw-w64"},
-    "cross-aarch64-linux-gnu": {"debian": "g++-aarch64-linux-gnu", "arch": "aarch64-linux-gnu-gcc"},
-    "cross-x86_64-linux-gnu": {"debian": "g++-x86-64-linux-gnu"},
-    "cross-x86_64-linux-musl": {"alpine": "g++"},
-    "cross-aarch64-linux-musl": {"alpine": "g++"},
-}
 
 
 class Failed(Exception):
@@ -186,10 +177,9 @@ class Machine:
             wanted.append(names.get("gcc", "gcc"))
         if family == "debian" and capture([sys.executable, "-c", "import ensurepip"])[0] != 0:
             wanted.append("python3-venv")
-        cross = CROSS.get(self.target, {})
-        if targets.missing_compiler(self.target, targets.record(self.target)[5]) and family in cross \
-                and self.target.startswith("cross-"):
-            wanted.append(cross[family])
+        cross = self.compiler(family)
+        if cross:
+            wanted.append(cross)
         if wanted:
             if not known:
                 raise Failed("no package manager pk knows on this system", f"{self.target} needs {' '.join(wanted)}", [
@@ -198,16 +188,21 @@ class Machine:
         if not have("ccache"):  # makes the next run faster, no more
             self.do([*command, "ccache"])
         for tool in ("gcc", "g++") if family == "debian" else ():
-            posix = f"/usr/bin/x86_64-w64-mingw32-{tool}-posix"
-            if self.target == "cross-x86_64-mingw-w64" and os.path.exists(posix):
+            posix = f"/usr/bin/{self.target[len('cross-'):].split('-')[0]}-w64-mingw32-{tool}-posix"
+            if self.target.endswith("-mingw-w64") and os.path.exists(posix):
                 self.do([*self.sudo, "update-alternatives", "--set", posix[len("/usr/bin/"):-len("-posix")], posix])
+
+    def compiler(self, system: str) -> str:
+        """The system's package with the cross target's compiler, when that isn't here."""
+        cross = crosses.find(self.target[len("cross-"):]) if self.target.startswith("cross-") else None
+        missing = cross and targets.missing_compiler(self.target, cross.compiler)
+        return crosses.package(cross, system) if cross and missing else ""
 
     def macos(self) -> None:
         """Xcode has the compiler. Homebrew has no packages for an Intel Mac any more and would build them."""
         wanted = [] if have("ccache") or host_arch() != "armv8" else ["ccache"]
-        cross = CROSS.get(self.target, {}).get("macos")
-        if cross and targets.missing_compiler(self.target, targets.record(self.target)[5]):
-            wanted.append(cross)
+        if self.compiler("macos"):
+            wanted.append(self.compiler("macos"))
         if wanted and have("brew"):
             os.environ.update(HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_INSTALL_CLEANUP="1")
             self.do(["brew", "install", *wanted], tries=2)
@@ -276,7 +271,7 @@ class Machine:
 
     def windows(self) -> None:
         """MSYS2 with the target's environment. GitHub's and Azure's machines have one, GitLab's don't."""
-        environment = targets.record(self.target)[4]
+        environment = (targets.record(self.target) or ("",) * 5)[4]
         prefix = PREFIXES.get(environment)
         if not prefix:
             raise Failed(f"{self.target} isn't set up on Windows", "pk only knows how on Linux and macOS", [
@@ -370,7 +365,7 @@ def native() -> str:
                  if kind == "native" and system == host_platform() and arch == host_arch()), "")
 
 
-def target_of(words: List[str], command: str) -> str:
+def target_of(words: List[str], command: str, root: str = "") -> str:
     if len(words) != 1:
         raise Failed(f"ci {command}: {'one target at a time' if words else 'which target?'}", status=2, code="PK106",
                      fixes=[fix_hint(f"{SELF[0]} {command} native    (this machine's system)"),
@@ -379,7 +374,7 @@ def target_of(words: List[str], command: str) -> str:
     if target == "native" and not native():
         raise Failed(f"there is no target for {host_platform()} {host_arch()}", "verify.py and release.py have none", [
             fix_hint(f"build and test in the job instead: {SELF[1]} test && {SELF[1]} test release")])
-    if target != "native" and targets.record(target) is None:
+    if target != "native" and targets.record(target, root) is None:
         right = closest(target, [record[0] for record in targets.RECORDS])
         raise Failed(f"no target '{target}'", status=2, code="PK105", fixes=[
             *([fix_hint(f"{SELF[0]} {command} {right}")] if right else []),
@@ -397,7 +392,7 @@ def prepared(root: str, target: str) -> Machine:
 
 
 def cmd_setup(root: str, words: List[str]) -> int:
-    machine = prepared(root, target_of(words, "setup"))
+    machine = prepared(root, target_of(words, "setup", root))
     line = cihost.environment(machine.variables, machine.folders, os.path.join(root, *WORK.split("/")))
     if line:
         out(f"for the rest of the job: {line}")
@@ -409,7 +404,7 @@ def script(root: str, name: str) -> str:
 
 
 def cmd_run(root: str, words: List[str], flags: List[str]) -> int:
-    target = target_of(words, "run")
+    target = target_of(words, "run", root)
     machine = prepared(root, target)
     status = 0
     if target == "linux-x86_64" and os.path.isfile(pktree.load_or_exit(root).path(root, "deps")):
@@ -420,7 +415,7 @@ def cmd_run(root: str, words: List[str], flags: List[str]) -> int:
 
 
 def cmd_release(root: str, words: List[str], flags: List[str]) -> int:
-    target = target_of(words, "release")
+    target = target_of(words, "release", root)
     if [flag for flag in flags if flag != "--plain"]:
         raise Failed(f"ci release: unknown flag '{flags[0]}'", status=2, code="PK102")
     machine = prepared(root, target)
@@ -433,13 +428,24 @@ def cmd_release(root: str, words: List[str], flags: List[str]) -> int:
 
 # -- the files -------------------------------------------------------------------
 
-def rendered(tree: Tree, kept: str) -> str:
+def rendered(tree: Tree, kept: str, root: str = "") -> str:
     """One of the kit's files with this project's paths in it."""
     text = treecmd.read_file(os.path.join(pktree.KIT_DIR, "ci", *kept.split("/")))
     moves = {part.default: tree.rel(part.key) for part in pktree.PARTS
              if part.movable and part.key not in pktree.ITEMS and tree.has(part.key)
              and tree.rel(part.key) != part.default}
+    gone = [name for name in crosses.STANDARD if root and not os.path.isfile(tree.path(root, "profiles", name))]
+    text = without(text, gone)
     return treecmd.rewrite_references(text, moves) if moves else text
+
+
+def without(text: str, names: Sequence[str]) -> str:
+    """A CI's file without the jobs of cross targets the project doesn't have."""
+    for name in names:
+        word = re.escape(f"cross-{name}") + r"(?![\w-])"
+        text = re.sub(rf"^[^\n#]*\btarget: {word}[^\n]*\n", "", text, flags=re.MULTILINE)  # a line for each target
+        text = re.sub(rf",[ ]*{word}|(?<=\[){word},[ ]*", "", text)  # a list of them
+    return text
 
 
 RELEASES = """\
@@ -502,7 +508,7 @@ def cmd_add(root: str, words: List[str], flags: List[str], project: str) -> int:
     old = pktree.load(root)
     tree = Tree(old.paths, old.omit - set(PARTS), old.origin) if "github" in cis else old
     journal, wrote, differ = treecmd.Journal(root), [], []
-    files = {path: rendered(tree, kept) for ci in cis for path, kept in FILES[ci]}
+    files = {path: rendered(tree, kept, root) for ci in cis for path, kept in FILES[ci]}
     for path, text in list(files.items()):
         there = os.path.join(root, *path.split("/"))
         if os.path.isfile(there):
@@ -557,7 +563,7 @@ def cmd_remove(root: str, words: List[str], flags: List[str]) -> int:
     files = [(path, kept) for ci in cis if ci != "github" for path, kept in FILES[ci]
              if os.path.isfile(os.path.join(root, *path.split("/")))]
     yours = [path for path, kept in files if treecmd.read_file(os.path.join(root, *path.split("/"))).replace(
-        "\r\n", "\n") != rendered(tree, kept)]
+        "\r\n", "\n") != rendered(tree, kept, root)]
     if yours and "--force" not in flags:
         raise Failed(f"{' and '.join(yours)} {'is' if len(yours) == 1 else 'are'} not as pk wrote "
                      f"{'it' if len(yours) == 1 else 'them'}", "it can have jobs of yours", [
@@ -579,7 +585,7 @@ def cmd_list(root: str) -> int:
     for ci in CIS:
         paths = [path for path, _kept in FILES[ci] if os.path.isfile(os.path.join(root, *path.split("/")))]
         changed = [path for path, kept in FILES[ci] if path in paths and treecmd.read_file(
-            os.path.join(root, *path.split("/"))).replace("\r\n", "\n") != rendered(tree, kept)]
+            os.path.join(root, *path.split("/"))).replace("\r\n", "\n") != rendered(tree, kept, root)]
         note = f"    ({', '.join(os.path.basename(path) for path in changed)}: not this kit's text)" if changed else ""
         out(f"  {ci:<7} {TITLES[ci]:<16} {(', '.join(paths) + note) if ci in here else '-'}")
     if len(here) < len(CIS):

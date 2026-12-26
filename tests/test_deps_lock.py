@@ -36,7 +36,7 @@ def make_repo(deps, tmp_path, monkeypatch, graphs, failing=()):
 
     repo = deps.Repo(str(tmp_path), [], False)
 
-    def capture(args, check=True, quiet=False):
+    def capture(args, check=True, quiet=False, env=None):
         profile = args[args.index("-pr:h") + 1] if "-pr:h" in args else args[args.index("-pr:a") + 1]
         profile = profile.rsplit("/", 1)[-1]
         if profile in failing:
@@ -123,3 +123,15 @@ elif sys.argv[1] == "inspect":
         result, out = pk("package", "create", cwd=tmp_path / "rocket")
         assert result == 0, out
     assert (tmp_path / "conan.log").read_text().split("\n").count("profile detect") == 1
+
+
+# Conan has the setting since 2.9 and stops at one it doesn't know. pk takes any from 2.4
+@pytest.mark.parametrize("version, words", [
+    ("Conan version 2.4.0", []), ("Conan version 2.8.1", []),
+    ("Conan version 2.9.0", ["-c", "tools.graph:skip_test=False"]),
+    ("Conan version 2.32.1", ["-c", "tools.graph:skip_test=False"]),
+])
+def test_an_older_conan_gets_no_setting_it_does_not_know(monkeypatch, version, words):
+    from pklib import common
+    monkeypatch.setattr(common, "capture", lambda argv: (0, version))
+    assert common.graph_tests(True) == words

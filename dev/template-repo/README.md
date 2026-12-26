@@ -238,6 +238,9 @@ pk release stage linux-x86_64
 pk release pack linux-x86_64
 ```
 
+Each archive has the licenses of the libraries in it, and an SBOM beside it;
+`pk sbom` shows them any time.
+
 Details: [`RELEASE.md`](cmake/projectkit/docs/RELEASE.md).
 
 ## Keeping projectkit up to date

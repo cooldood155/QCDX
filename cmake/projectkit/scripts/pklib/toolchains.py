@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Tuple
 
 
 class Toolchain(NamedTuple):
@@ -127,6 +127,26 @@ def kind_of(toolchain: Toolchain, version_text: str) -> str:
     if "apple" in text:
         return "apple-clang"
     return "clang" if "clang" in text else "gcc"
+
+
+def detected() -> Tuple[str, str]:
+    """The C compiler the native profile picks when nobody names one, and its kind; ('', '') without any."""
+    from .common import capture, have, host_platform
+
+    msystem = os.environ.get("MSYSTEM", "")
+    if msystem.startswith("CLANG"):
+        names = ["clang"]
+    elif msystem:
+        names = ["gcc"]
+    else:
+        names = [os.path.basename(word) for word in os.environ.get("CC", "").split()
+                 if os.path.basename(word) not in ("ccache", "sccache", "distcc")][:1]
+        names += ["clang", "cc", "gcc"] if host_platform() == "macos" else ["gcc", "clang", "cc"]
+    tool = next((name for name in names if have(name)), "")
+    if not tool:
+        return "", ""
+    text = capture([tool, "--version"], merge=True)[1].lower()
+    return tool, "apple-clang" if "apple" in text else "clang" if "clang" in text else "gcc"
 
 
 def same_compiler(cached: str, wanted: str) -> bool:

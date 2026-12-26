@@ -169,7 +169,8 @@ function(_pk_tree_own_files LIST_VAR PART)
   endif()
   # CMake before 3.26 has room for nine groups in a pattern
   set(fuzz "fuzz[_-][^/]*|fuzzer[_-][^/]*|[^/]*[._-]fuzz|[^/]*[._-]fuzzer")
-  set(tests "(^|/)(tests?([_-][^/]*)?|[^/]*[._-]tests?|[^/]*Tests?|${fuzz})\\.(c|cc|cpp|cxx|c\\+\\+|h|hh|hpp|hxx|h\\+\\+)$")
+  set(bench "bench[_-][^/]*|benchmark[_-][^/]*|[^/]*[._-]bench|[^/]*[._-]benchmark")
+  set(tests "(^|/)(tests?([_-][^/]*)?|[^/]*[._-]tests?|[^/]*Tests?|${fuzz}|${bench})\\.(c|cc|cpp|cxx|c\\+\\+|h|hh|hpp|hxx|h\\+\\+)$")
   set(main "(^|/)([^/]*[_-])?main\\.(c|cc|cpp|cxx|c\\+\\+)$")
 
   _pk_tree_pattern(pattern "${PART}" "${PROJECT_SOURCE_DIR}")

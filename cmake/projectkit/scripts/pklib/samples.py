@@ -5,10 +5,21 @@ with, in C++ and in C. The template's own sample is the C++ library here
 
 from __future__ import annotations
 
+import re
 from typing import Dict, NamedTuple
 
 LANGS = ("c++", "c")
 EXTS = {"c++": ("hpp", "cpp"), "c": ("h", "c")}
+MODULE_EXT = "cppm"
+
+
+def imported(text: str, module: str) -> str:
+    """A sample that includes the library's header, with its module instead: an
+    import comes after every #include."""
+    text = re.sub(r"#include <@NAME@/@HEADER@>\n\n?", "", text, count=1)
+    last = [found.end() for found in re.finditer(r"^#include [^\n]*\n", text, re.MULTILINE)][-1:]
+    line = f"import {module};\n"
+    return f"{text[:last[0]]}\n{line}{text[last[0]:]}" if last else f"{line}\n{text}"
 
 
 class Library(NamedTuple):
@@ -18,10 +29,11 @@ class Library(NamedTuple):
     word: str     # my_lib: what a C function's name starts with, and in capitals a macro's
     lang: str
     project: str  # the project's word: PROJECT_VERSION_STRING is the version in every library
+    module: str = ""  # the C++ module it is imported as, when that is how, instead of with a header
 
     @property
     def header(self) -> str:
-        return f"core.{EXTS[self.lang][0]}"
+        return f"core.{MODULE_EXT if self.module else EXTS[self.lang][0]}"
 
     @property
     def source(self) -> str:
@@ -33,6 +45,8 @@ class Library(NamedTuple):
         return f"{self.space}::version()" if self.lang == "c++" else f"{self.word}_version()"
 
     def fill(self, text: str) -> str:
+        if self.module:
+            text = imported(text, self.module)
         words: Dict[str, str] = {
             "NAME": self.name, "SPACE": self.space, "WORD": self.word, "UPPER": self.word.upper(),
             "PROJECT": self.project.upper(), "HEADER": self.header, "CALL": self.call}
@@ -96,6 +110,56 @@ const char *@WORD@_version(void) {
     return @PROJECT@_VERSION_STRING;
 }
 """}
+
+# The same as a C++ module: its interface, and its source
+MODULE = """\
+module;
+
+#include <@NAME@/export.hpp>
+
+export module @WORD@;
+
+export namespace @SPACE@ {
+
+[[nodiscard]] @UPPER@_EXPORT const char *version() noexcept;
+
+} // namespace @SPACE@
+"""
+MODULE_SOURCE = """\
+module;
+
+#ifndef @PROJECT@_VERSION_STRING
+#  define @PROJECT@_VERSION_STRING "0.0.0"
+#endif
+
+module @WORD@;
+
+namespace @SPACE@ {
+
+const char *version() noexcept {
+    return @PROJECT@_VERSION_STRING;
+}
+
+} // namespace @SPACE@
+"""
+# ... and of an application alone
+MODULE_ALONE = """\
+module;
+
+#ifndef @PROJECT@_VERSION_STRING
+#  define @PROJECT@_VERSION_STRING "0.0.0"
+#endif
+
+export module @WORD@;
+
+export namespace @SPACE@ {
+
+[[nodiscard]] constexpr const char *version() noexcept {
+    return @PROJECT@_VERSION_STRING;
+}
+
+} // namespace @SPACE@
+"""
 
 # A library that is only headers has its version from the header CMake writes
 # (pk_create_library(... VERSION_HEADER))
@@ -269,16 +333,23 @@ int main(void) {
 
 
 def header(library: Library, only: bool = False) -> str:
-    return library.fill((HEADERS_ONLY if only else HEADERS)[library.lang])
+    return library._replace(module="").fill(MODULE if library.module else (HEADERS_ONLY if only else HEADERS)[
+        library.lang])
 
 
 def source(library: Library) -> str:
-    return library.fill(SOURCES[library.lang])
+    return library._replace(module="").fill(MODULE_SOURCE if library.module else SOURCES[library.lang])
+
+
+def alone(library: Library) -> str:
+    """The module of an application without a library."""
+    return library._replace(module="").fill(MODULE_ALONE)
 
 
 def app(library: Library, name: str, alone: bool = False, lang: str = "") -> str:
     """An application in `lang`, else in the library's language."""
-    return library.fill((APPS_ALONE if alone else APPS)[lang or library.lang].replace("@APP@", name))
+    return library.fill((APPS_ALONE if alone and not library.module else APPS)[lang or library.lang].replace(
+        "@APP@", name))
 
 
 def consumer(library: Library) -> str:
@@ -293,8 +364,6 @@ def test_file(library: Library, framework: str) -> str:
     return "tests_core.c" if framework == "none" and library.lang == "c" else "tests_core.cpp"
 
 
-# 'pk add test' for a library whose code pk doesn't know: its first header
-# compiles, and the test is there to be written
 FUZZ_TESTS = {
     "c++": """\
 #include <cstddef>
@@ -332,11 +401,68 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
 
 def fuzz_test(include: str, lang: str, stem: str) -> str:
-    text = FUZZ_TESTS[lang].replace("@STEM@", stem)
-    return text.replace("@INCLUDE@", include.replace("//", "/*") + " */" if lang == "c" and include.startswith("//")
-                        else include)
+    return FUZZ_TESTS[lang].replace("@STEM@", stem).replace("@INCLUDE@", comment(include, lang == "c"))
 
 
+# By what measures them (TestCreator.cmake); with a main() of its own it can be C
+BENCHMARKS = {
+    "benchmark": """\
+#include <benchmark/benchmark.h>
+
+@INCLUDE@
+
+// What is in the loop is measured: 'pk bench' runs it until the time of one turn is known.
+static void @FUNCTION@(benchmark::State& state) {
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(@CALL@);
+    }
+}
+BENCHMARK(@FUNCTION@);
+""",
+    "catch2": """\
+#include <catch2/benchmark/catch_benchmark.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+@INCLUDE@
+
+// What is in a BENCHMARK is measured: 'pk bench' runs it until the time of one turn is known.
+TEST_CASE("@FUNCTION@") {
+    BENCHMARK("@SHOWN@") {
+        return @CALL@;
+    };
+}
+""",
+    "none": """\
+@INCLUDE@
+
+/* 'pk bench' takes the time of the whole program, so it has to do the same work every time. */
+int main(void) {
+    unsigned long sum = 0;
+    for (unsigned long i = 0; i < 10000000; i++) {
+        sum += @CALL@;
+    }
+    return sum == 0;
+}
+"""}
+
+
+def benchmark(library: Library, known: bool, include: str, kind: str, name: str) -> str:
+    """A benchmark of the library's version(), when that is `known`, else of nothing yet."""
+    function = f"measure_{re.sub(r'[^A-Za-z0-9_]', '_', name)}"
+    call = library.call if known else {"benchmark": "state.iterations()", "catch2": "1 + 1", "none": "1"}[kind]
+    if known and kind == "none":
+        call = f"(unsigned char){call}[0]"
+    text = BENCHMARKS[kind].replace("@FUNCTION@", function).replace("@SHOWN@", library.call if known else name)
+    return text.replace("@CALL@", call).replace("@INCLUDE@", comment(include, kind == "none"))
+
+
+def comment(include: str, plain: bool) -> str:
+    """An #include, or the // line in the place of one, which C had not always."""
+    return include.replace("//", "/*") + " */" if plain and include.startswith("//") else include
+
+
+# 'pk add test' for a library whose code pk doesn't know: its first header
+# compiles, and the test is there to be written
 EMPTY_TESTS = {
     "catch2": """\
 #include <catch2/catch_test_macros.hpp>
@@ -401,6 +527,17 @@ def file_header(space: str, word: str, name: str, lang: str, export: str, inline
         text += f"class {f'{word.upper()}_EXPORT ' if export else ''}{name} {{\npublic:\n" \
                 f"    {name}(){' = default' if inline else ''};\n}};\n\n"
     return text + f"}} // namespace {space}\n"
+
+
+def module_interface(module: str, space: str, export: str) -> str:
+    """'pk add module': the interface, with the export header a compiled library's users need."""
+    head = f"module;\n\n#include <{export}>\n\n" if export else ""
+    return f"{head}export module {module};\n\nexport namespace {space} {{\n\n}} // namespace {space}\n"
+
+
+def module_source(module: str, space: str) -> str:
+    """... and the source of what it declares."""
+    return f"module {module};\n\nnamespace {space} {{\n\n}} // namespace {space}\n"
 
 
 def file_source(include: str, space: str, name: str, lang: str) -> str:

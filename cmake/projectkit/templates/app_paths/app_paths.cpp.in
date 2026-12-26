@@ -45,6 +45,12 @@ constexpr const char* bin_to_root = "@PK_APP_BIN_TO_ROOT@";   /* bin dir -> root
 constexpr const char* data_dir    = "@PK_APP_DATADIR@";       /* root -> shared data */
 constexpr const char* dir_name    = "@PK_APP_NAME@";          /* per-user folder name */
 
+/* The configuration, with a generator that has several in one build tree: it
+ * builds into bin/Debug/, a folder deeper than the program is installed. */
+#ifndef PK_APP_CONFIG
+#  define PK_APP_CONFIG ""
+#endif
+
 fs::path executable_path() {
 #if defined(_WIN32)
     std::wstring buf(MAX_PATH, L'\0');
@@ -122,7 +128,8 @@ AppPaths resolve() {
     p.startup_cwd = fs::current_path();
     p.executable  = executable_path();
     p.bin_dir     = p.executable.parent_path();
-    p.root        = (p.bin_dir / bin_to_root).lexically_normal();
+    p.root        = p.bin_dir.filename() == PK_APP_CONFIG ? p.bin_dir.parent_path() : p.bin_dir;
+    p.root        = (p.root / bin_to_root).lexically_normal();
     if (!p.root.has_filename() && p.root.has_relative_path()) {
         p.root = p.root.parent_path();   /* "a/bin/.." normalizes to "a/" */
     }

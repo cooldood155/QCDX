@@ -112,7 +112,7 @@ compiler:
 | GCC | 13 | 16.2 | CI builds with 13 (cross), 14 (Linux) and 16 (MSYS2); CMake can ask for C++23 from GCC 11 and C23 from 9; GCC 9 builds a new project at C++20 (`pk std 20`) |
 | Clang | 18 | 23 | 18 and 20 are tried next to GCC 14's libstdc++; Clang 14 builds a new project at C++20 there (`pk std 20`), and can't read that library's C++23 headers (PK401) |
 | AppleClang | 15 | 21 | `cppstd=23` from AppleClang 13; 15 is the oldest any QCDX doc lists |
-| MSVC | Visual Studio 2022, C++23 with C17 | not checked | Conan's `msvc` takes C11 and C17 only, so a C23 project stops with PK401 (`pk std 23 17`); CI builds with Visual Studio 2022's, as `cl` and as clang-cl |
+| MSVC | Visual Studio 2022, C++23 with C17 | not checked | Conan's `msvc` takes C11 and C17 only; a C23 project builds as C23 with CMake 4.2 and Visual Studio 2022 17.9, else as C17; CI builds with Visual Studio 2022's, as `cl` and as clang-cl |
 
 The standards profile (`profiles/standards`) sets them for the project only
 (`&:compiler.cppstd`, `&:compiler.cstd`). Conan's profile plugin checks only
@@ -149,10 +149,12 @@ first table are what QCDX is tested with.
 | `x86_64-mingw-w64` | `x86_64-w64-mingw32-gcc` (posix threads) | detected | Debian/Ubuntu `g++-mingw-w64-x86-64` |
 | `aarch64-mingw-llvm-w64` | `aarch64-w64-mingw32-clang` | llvm-mingw 20260616 (LLVM 22.1.8), UCRT build | pinned with its SHA-256 in `pk-setup` |
 
-The musl, WebAssembly, Android and iOS targets are in
-[`PLATFORMS.md`](PLATFORMS.md#the-newer-targets).
+The others are in [`PLATFORMS.md`](PLATFORMS.md#the-newer-targets), and
+`pk cross` says what a target needs on this machine. Running their tests takes
+`qemu-user`, Wine or Node.js
+([`PK.md`](../cmake/projectkit/docs/PK.md#running-what-was-cross-built)).
 
-The two Linux cross profiles detect `compiler.version` from their
+The Linux cross profiles detect `compiler.version` from their
 triple-prefixed GCC binary (falling back to native `gcc` when running on a
 matching Linux host architecture) so binaries are cached under the actual
 toolchain version's package ID.
@@ -170,6 +172,8 @@ toolchain version's package ID.
 | gdb or lldb | `pk debug` | any | - | the one that is there, or `--with=` |
 | gcov or `llvm-cov` | `pk coverage` | the compiler's own | - | comes with GCC and Clang |
 | libFuzzer | `pk fuzz` | ships with Clang (on macOS with Homebrew's `llvm`) | - | checked by compiling a probe |
+| Google Benchmark or Catch2 | `pk bench` | 1.8.3 / 3.7.1 | none | a package of the project (`pk dep add benchmark`), not of the system; a benchmark with its own `main()` needs neither |
+| abidiff (libabigail) | `pk abi` | 1.8 | - | Linux and the BSDs, tried with 2.4. Debian and Ubuntu: `abigail-tools`, openSUSE and Alpine: `libabigail-tools`, others: `libabigail`. Without it: `nm` or `llvm-nm`, on Windows `llvm-readobj`, `dumpbin` or `objdump` |
 | AFL++ | `<PREFIX>_FUZZER=afl` | any | - | needs `afl-clang-fast++` or `afl-g++-fast` as the compiler; tried with 4.09 |
 | pre-commit | `.pre-commit-config.yaml` | 3.2.0 | none | hook versions are pinned, see below |
 | pipx or uv | installing `pk` globally | any | - | `uvx qcdx` and `pipx run qcdx` run it without installing |

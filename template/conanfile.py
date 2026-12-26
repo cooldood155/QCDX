@@ -56,6 +56,11 @@ class QcdxRecipe(ConanFile):
     self.cpp_info.libs = ["qcdx"]
     if not self.options.shared:
       self.cpp_info.defines.append("QCDX_STATIC_DEFINE")
+    # Conan's CMake files can't say where a C++ module is, the package's own can
+    config = path.join("lib", "cmake", "qcdx")
+    if path.isdir(path.join(self.package_folder, config, "cxx-modules")):
+      self.cpp_info.set_property("cmake_find_mode", "none")
+      self.cpp_info.builddirs = [config]
 
   def generate(self):
     deps = CMakeDeps(self)
