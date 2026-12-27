@@ -297,7 +297,8 @@ def test_builds_with_the_others(pk, real, tmp_path):
     assert out.count("workspace acme: ") == 1 and "gears 1.2.0 is ../gears" in out
     assert tracked(rocket) == before
     (core / "CMakeLists.txt").write_text((core / "CMakeLists.txt").read_text().replace("1.0.0", "1.0.1"))
-    assert "1.2.0(1.0.1)" in pk("run", cwd=rocket)[1]
+    out = pk("run", "--verbose", cwd=rocket)[1]
+    assert "1.2.0(1.0.1)" in out, out
     code, out = pk("workspace", "build", cwd=rocket)
     assert code == 0 and out.count(" ok ") == 4, out
     code, out = pk("install", cwd=rocket)  # a library that links a fetched one is exported

@@ -411,7 +411,7 @@ def test_a_build_with_vcpkg(pk, tmp_path, monkeypatch):
         hello_config(kept / "x64-linux", name)
     write(root / "scripts" / "buildsystems" / "vcpkg.cmake", textwrap.dedent(f"""\
         set(VCPKG_TOOLCHAIN ON)
-        set(VCPKG_TARGET_TRIPLET x64-linux CACHE STRING "")
+        set(VCPKG_TARGET_TRIPLET x64-linux CACHE STRING "" FORCE)
         set(VCPKG_INSTALLED_DIR "${{CMAKE_BINARY_DIR}}/vcpkg_installed" CACHE PATH "")
         if(NOT CMAKE_BINARY_DIR MATCHES "CMakeScratch")
           file(COPY "{kept.as_posix()}/" DESTINATION "${{VCPKG_INSTALLED_DIR}}")
@@ -423,11 +423,9 @@ def test_a_build_with_vcpkg(pk, tmp_path, monkeypatch):
     monkeypatch.setenv("PK_VCPKG_BASELINE", "none")
     project = project_with(pk, tmp_path, {"libpng": {}}, manager="vcpkg")
     code, out = pk("sbom", "--licenses=here/theirs.txt", cwd=project)
-    assert code == 0 and "warning: no license text for libpng: vcpkg has no copyright file for it" in out, out
+    assert code == 0 and "warning: no license text for zlib 1.4" in out, out
     text = read(project / "here" / "theirs.txt")
-    assert "  libpng  license not known (no license text)\n" in text, text
-    assert "No license text: vcpkg has no copyright file for it." in text, text
-    assert "doctest" not in text, text
+    assert "  libpng 1.6.59  libpng-2.0\n" in text and "The license of libpng" in text and "doctest" not in text, text
     assert not (project / "build" / "rocket-0.0.0.cdx.json").exists()  # only what was asked for
     apps = project / "apps" / "CMakeLists.txt"
     apps.write_text(read(apps).replace("DEPS libpng", ""), encoding="utf-8")
