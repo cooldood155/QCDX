@@ -307,9 +307,10 @@ stay.
 ## Modules
 
 A file that ends in `.cppm` (or `.ixx`, `.mpp`, `.ccm`, `.cxxm`, `.c++m`) is the
-interface of a C++ module, and is found like every other file: beside a library's
-public headers or its sources it is a public module, in a folder called `private/`
-only the library itself can import it. Nothing has to be switched on.
+interface of a C++ module, and is found like every other file. Beside a
+library's public headers or its sources, it is a public module. In a folder
+called `private/`, only the library itself can import it. Nothing has to be
+switched on.
 
 ```cpp
 export module rocket;                   // include/rocket/core.cppm

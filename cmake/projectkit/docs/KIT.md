@@ -99,12 +99,12 @@ with `pk kit export`, or move its changes into the project with
 
 ## Changing a shared kit
 
-The kit in the store is shared, so it is never changed in place. Instead,
-pull the files to change into the project; they sit where a vendored kit
-would be (`cmake/projectkit/` in the classic tree), and are laid over the
-shared kit wherever it is used: pk and the launchers compose the kit into
-`build/pk-kit/`, CMake into each build tree's `pk-kit/`, again only when a
-pulled file or the kit under it changed.
+The kit in the store is shared, so it is never changed in place. Instead, pull
+the files to change into the project. They sit where a vendored kit would be
+(`cmake/projectkit/` in the classic tree), and are laid over the shared kit
+wherever it is used. pk and the launchers compose the kit into `build/pk-kit/`,
+and CMake into each build tree's `pk-kit/`. That's only done again when a pulled
+file or the kit under it changed.
 
 | Command | What it does |
 | :-- | :-- |
@@ -165,24 +165,22 @@ only run the kit's scripts use it as
 that run the kit's scripts and don't install the kit first.
 
 A saved kit only exists where it was saved. For CI, or anyone else, either
-`pk kit export` it and `pk kit import` it there, or run `pk kit pull
---changes`: the saved kit's changes go into the project as pulled files, and
-the project moves onto the stock kit they were made on, which installs
-anywhere.
+`pk kit export` it and `pk kit import` it there, or run `pk kit pull --changes`.
+That puts the saved kit's changes into the project as pulled files, and moves
+the project onto the stock kit they were made on, which installs anywhere.
 
 ## Adopting and ejecting
 
 `pk adopt [DIR]` makes an existing CMake project a QCDX project. It leaves the
-project's code and CMake files as they are, adds what pk needs next to them
-(`CMakePresets.json`, `deps.json`, `scripts/` with pk's settings, `profiles/`,
-`cmake/toolchains/`, the kit, the format and editor files the project has
-none of) and two lines after `project()` that load the kit, so `pk_*`
-functions can be used for new code. Dependencies stay the project's own
+project's code and CMake files as they are, and adds what pk needs next to them:
+`CMakePresets.json`, `deps.json`, `scripts/` with pk's settings, `profiles/`,
+`cmake/toolchains/`, the kit, and the format and editor files the project has
+none of. It also adds two lines after `project()` that load the kit, which is
+what lets new code use the `pk_*` functions. Dependencies stay the project's own
 (`--deps=system`); `--deps=conan`, `vcpkg`, `fetch`, `cpm`, `xrepo`, `conda` or
-`spack` moves them to deps.json.
-It refuses where a file of the project's own is where pk's goes (a
-`CMakePresets.json`: rename yours to `CMakeUserPresets.json`), and records
-what it added in `.pk/adopted.json`.
+`spack` moves them to deps.json. It refuses where a file of the project's own is
+where pk's goes (a `CMakePresets.json`: rename yours to
+`CMakeUserPresets.json`), and records what it added in `.pk/adopted.json`.
 
 `pk eject` makes a QCDX project a plain CMake project: no pk, no pk scripts,
 no kit to keep in sync. The kit's CMake modules (the `pk_*` functions; none of
@@ -192,14 +190,14 @@ run pk's scripts and `AGENTS.md` go. CMakeLists.txt, the presets, the recipe,
 deps.json and the profiles stay, and `README.md` gets the commands that build
 without pk in the place of pk's. Commit first: git is how to undo it.
 
-On a project made with `pk adopt`, eject leaves no trace of pk: the project is
-byte for byte what it was before adopt (line endings included), and what pk's
-commands made since (build trees, `stage/`, the presets Conan writes,
-clangd's cache) goes too; folders and files the project had before stay.
-`CMakeLists.txt` and `.gitignore` go back exactly as they were unless you
-changed them since; then only adopt's lines come out. Once the project's own
-CMake calls `pk_*` functions, those calls need them: eject then keeps only the
-kit's CMake modules, in `cmake/modules/`, and points adopt's lines at them.
+On a project made with `pk adopt`, eject leaves no trace of pk. The project is
+byte for byte what it was before adopt, line endings included. What pk's
+commands made since (build trees, `stage/`, the presets Conan writes, clangd's
+cache) goes too. Folders and files the project had before stay. `CMakeLists.txt`
+and `.gitignore` go back exactly as they were unless you changed them since;
+then only adopt's lines come out. Once the project's own CMake calls `pk_*`
+functions, those calls need them: eject then keeps only the kit's CMake modules,
+in `cmake/modules/`, and points adopt's lines at them.
 
 ## Files
 
@@ -212,7 +210,7 @@ kit's CMake modules, in `cmake/modules/`, and points adopt's lines at them.
 | `.pk/adopted.json` | `pk adopt` | what adopt added, for `pk eject` |
 | `~/.pk/kits/` | `pk kit` | the kits of this machine |
 
-The root `CMakeLists.txt` of a shared project includes `.pk/kit.cmake` and
-puts `${PK_KIT_DIR}` on `CMAKE_MODULE_PATH` where a vendored one names its kit
-folder; `pk kit share` and `pk kit vendor` switch between the two, and the
-recipe exports `.pk/kit.conf` and `.pk/kit.cmake` while it is shared.
+The root `CMakeLists.txt` of a shared project includes `.pk/kit.cmake` and puts
+`${PK_KIT_DIR}` on `CMAKE_MODULE_PATH` where a vendored one names its kit
+folder. `pk kit share` and `pk kit vendor` switch between the two. The recipe
+exports `.pk/kit.conf` and `.pk/kit.cmake` while it is shared.

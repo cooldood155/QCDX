@@ -5,7 +5,7 @@
 [![installs](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcooldood155%2FQCDX%2Fbadges%2Finstalls-total.json)](https://github.com/cooldood155/QCDX/tree/badges) [![installs/month](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcooldood155%2FQCDX%2Fbadges%2Finstalls-month.json)](https://github.com/cooldood155/QCDX/tree/badges)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/cooldood155/badge.svg)](https://hub.xerj.org/contributors/cooldood155)
 
-[Documentation](#documentation)
+[Docs](#docs)
 
 QCDX sets up C and C++ projects and runs them for you. `pk new game` gives you
 a project that already builds, runs, tests and installs. After that it's
@@ -47,6 +47,33 @@ What you get:
   and Visual Studio (`pk ide`)
 - [`dev/stress.py`](docs/STRESS.md), which tries hundreds of odd folders,
   names, compilers, shells and half-broken setups on your own machine
+
+## Docs
+
+| Doc | What it's for |
+| :-- | :-- |
+| [Running pk](docs/RUNNING_PK.md) | Installing pk, per-user defaults, checking it works, troubleshooting. |
+| [From zero to project](docs/FROM_ZERO_TO_PROJECT.md) | From nothing installed to a packaged project, easiest way first: install, create, build, code, verify, package, cross build. |
+| [Requirements](docs/REQUIREMENTS.md) | The tools needed to develop a QCDX (`pk new`) project, and their versions. |
+| [Platforms](docs/PLATFORMS.md) | Every system a QCDX project's compiled code can be built for and run on. |
+| [Building](docs/BUILDING.md) | Native and cross builds: toolchains, ABIs and runtimes. |
+| [Stress test](docs/STRESS.md) | `dev/stress.py`: every edge case pk is tested against, on your own machine. |
+| [pk](cmake/projectkit/docs/PK.md) | Every `pk` command, flag and setting. |
+| [CMake](cmake/projectkit/docs/CMAKE.md) | Every CMake function (`pk_create_library`, ...) and its arguments. |
+| [Dependencies](cmake/projectkit/docs/PK_DEP.md) | `deps.json`, `conan.lock`, `pk dep` and `DEPS_*`. |
+| [Tree](cmake/projectkit/docs/TREE.md) | Where each part of a project lives: `pk tree` and `pk new --tree`. |
+| [Kits](cmake/projectkit/docs/KIT.md) | Vendored and shared kits, `pk kit`, `pk adopt` and `pk eject`. |
+| [Verify](cmake/projectkit/docs/VERIFY.md) | The verification pipeline and its targets. |
+| [CI](cmake/projectkit/docs/CI.md) | GitHub Actions, GitLab CI, Azure Pipelines and any other CI. |
+| [Packaging](cmake/projectkit/docs/PACKAGE.md) | Conan packaging, editable mode and uploads. |
+| [Releases](cmake/projectkit/docs/RELEASE.md) | A project's tagged releases: targets, archives, checks, signing. |
+| [Versions](docs/DISTRIBUTION.md) | What a major, minor or patch version means, for QCDX and for your project. |
+| [Releasing QCDX](docs/RELEASING.md) | How a QCDX release is made. |
+| [Analysers](cmake/projectkit/docs/ANALYSER_LAUNCHER.md) | Clang-tidy and cppcheck integration. |
+| [Generated files](docs/GENERATED_FILES.md) | `app_paths`, the export and version headers, and generating your own files. |
+| [CMake variables](docs/QCDX_CMAKE_VARIABLES.md) | Every CMake variable and option the kit reads. |
+| [Changelog](CHANGELOG.md) | What changed in each version. |
+| [Security](SECURITY.md) | Reporting a security problem, and what's covered. |
 
 ## Install
 
@@ -261,11 +288,11 @@ Versions only change when you ask (`add`, `update`, or a new range); builds
 fail rather than resolve past the lock. Details:
 [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md).
 
-Conan is the default package manager. `pk new --deps=MANAGER` (or `pk dep
-switch MANAGER`) takes them from vcpkg, from their sources while CMake
+Conan is the default package manager. `pk new --deps=MANAGER` (or
+`pk dep switch MANAGER`) takes them from vcpkg, from their sources while CMake
 configures (`fetch`, `cpm`), from xmake's `xrepo`, from a conda or Spack
-environment pk makes under `build/`, or from what the system has (`system`);
-and a package's own `"manager"` takes just that one from somewhere else:
+environment pk makes under `build/`, or from what the system has (`system`). A
+package's own `"manager"` takes just that one from somewhere else:
 [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md#package-managers).
 
 ## Cross builds
@@ -296,9 +323,9 @@ pk verify run --build_type=Debug,Release
 ```
 
 Every project comes with a GitHub Actions workflow that runs it for every push
-and pull request to `main` that changes code: on Linux (`x86_64`, `armv8`),
-macOS (`armv8`) and Windows (MSYS2 UCRT64), and as cross builds for Windows
-`x86_64` (MinGW-w64) and `arm64` (llvm-mingw).
+and pull request to `main` that changes code. It runs on Linux (`x86_64`,
+`armv8`), macOS (`armv8`) and Windows (MSYS2 UCRT64), and cross builds for
+Windows `x86_64` (MinGW-w64) and `arm64` (llvm-mingw).
 
 On GitLab or Azure, `pk new --ci=gitlab` (or `azure`, or both) writes that one's
 file instead, and `pk ci add gitlab` adds it to a project you have. What the jobs do
@@ -441,31 +468,6 @@ GitHub template ("Use this template") instead.
   ([what that means](docs/DISTRIBUTION.md#before-100-now)). Your project keeps
   the kit it was made with until you run `pk sync`. A new release can't break
   it, and it would still build if there were never another one.
-
-## Documentation
-
-| Document | Covers |
-| :-- | :-- |
-| [`FROM_ZERO_TO_PROJECT.md`](docs/FROM_ZERO_TO_PROJECT.md) | from nothing installed to a packaged project, easiest way first: install, create, build, code, verify, package, cross build |
-| [`RUNNING_PK.md`](docs/RUNNING_PK.md) | installing pk, per-user defaults, checking it works, troubleshooting |
-| [`REQUIREMENTS.md`](docs/REQUIREMENTS.md) | the tools needed to develop a QCDX (`pk new`) project, and their versions |
-| [`STRESS.md`](docs/STRESS.md) | `dev/stress.py`: every edge case pk is tested against, on your own machine |
-| [`PLATFORMS.md`](docs/PLATFORMS.md) | every system a QCDX project's compiled code can be built for and run on |
-| [`BUILDING.md`](docs/BUILDING.md) | native and cross builds: toolchains, ABIs and runtimes |
-| [`PK.md`](cmake/projectkit/docs/PK.md) | every `pk` command, flag and setting |
-| [`CMAKE.md`](cmake/projectkit/docs/CMAKE.md) | every CMake function (`pk_create_library`, ...) and its arguments |
-| [`PK_DEP.md`](cmake/projectkit/docs/PK_DEP.md) | `deps.json`, `conan.lock`, `pk dep` and `DEPS_*` |
-| [`TREE.md`](cmake/projectkit/docs/TREE.md) | where each part of a project lives: `pk tree` and `pk new --tree` |
-| [`KIT.md`](cmake/projectkit/docs/KIT.md) | vendored and shared kits, `pk kit`, `pk adopt` and `pk eject` |
-| [`VERIFY.md`](cmake/projectkit/docs/VERIFY.md) | the verification pipeline and its targets |
-| [`CI.md`](cmake/projectkit/docs/CI.md) | GitHub Actions, GitLab CI, Azure Pipelines and any other CI |
-| [`PACKAGE.md`](cmake/projectkit/docs/PACKAGE.md) | Conan packaging, editable mode and uploads |
-| [`RELEASE.md`](cmake/projectkit/docs/RELEASE.md) | a project's tagged releases: targets, archives, checks, signing |
-| [`DISTRIBUTION.md`](docs/DISTRIBUTION.md) | what a major, minor or patch version means, for QCDX and for your project |
-| [`RELEASING.md`](docs/RELEASING.md) | how a QCDX release is made |
-| [`ANALYSER_LAUNCHER.md`](cmake/projectkit/docs/ANALYSER_LAUNCHER.md) | clang-tidy and cppcheck integration |
-| [`GENERATED_FILES.md`](docs/GENERATED_FILES.md) | `app_paths`, the export and version headers, and generating your own files |
-| [`QCDX_CMAKE_VARIABLES.md`](docs/QCDX_CMAKE_VARIABLES.md) | every CMake variable and option the kit reads |
 
 ## Contributing
 

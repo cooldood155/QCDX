@@ -432,10 +432,10 @@ before the install. Close it and open a new one. In MSYS2, follow the
 **`type -a pk` says `pk is a function`, after installing the command.** That is
 fine: `pk shell-init`'s function runs the installed pk, and a project's
 `scripts/pk.py` only when there is none. A function from before QCDX 0.6 hides
-the installed command, though: remove the line that loads `~/.pk.bash` from
+the installed command, though. Remove the line that loads `~/.pk.bash` from
 `~/.bashrc` (or the `.pk.ps1` line from your PowerShell `$PROFILE`), open a new
-terminal and run `pk shell-init --install` once, outside of any project (an
-older project's own pk has no `--install`).
+terminal and run `pk shell-init --install` once. Run it outside of any project,
+because an older project's own pk has no `--install`.
 
 **`Python was not found; run without arguments to install from the Microsoft
 Store`.** Windows' `python` is a stub until a Python is installed: `winget install

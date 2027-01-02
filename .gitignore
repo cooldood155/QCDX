@@ -30,3 +30,20 @@ CMakeUserPresets.json
 
 # personal in-project notes
 docs/notes/
+
+# Secrets and databases
+.env
+.env.*
+.dev.vars
+.wrangler/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+*.db
+*.db-wal
+*.db-shm
+stats-backup*.sql

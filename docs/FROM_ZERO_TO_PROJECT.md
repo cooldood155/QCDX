@@ -597,13 +597,13 @@ pk sync -n      # what would change
 pk sync
 ```
 
-Only QCDX's changes since the last sync are applied, as a 3-way merge:
-changes you made to the kit in this project are kept, and where both sides
-changed the same lines you get conflict markers to resolve
-(`git reset --merge` undoes the whole sync). The result is one commit, with
-`scripts/helpers/pk/upstream.conf` recording the QCDX commit for the next
-sync. Don't update by copying a newer `cmake/projectkit` over this one: that
-throws away every change made to the kit here.
+Only QCDX's changes since the last sync are applied, as a 3-way merge. Changes
+you made to the kit in this project are kept. Where both sides changed the same
+lines, you get conflict markers to resolve (`git reset --merge` undoes the whole
+sync). The result is one commit, with `scripts/helpers/pk/upstream.conf`
+recording the QCDX commit for the next sync. Don't update by copying a newer
+`cmake/projectkit` over this one: that throws away every change made to the kit
+here.
 
 Or keep no copy at all: a shared kit is installed once per machine
 (`~/.pk/kits`) and used by every project on it, with the files you change kept

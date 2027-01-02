@@ -1,11 +1,11 @@
 # `release.py` Script
 
-Exclusively builds what a release should ship: one archive per target, tested
-and ensured that it runs on a clean machine that knows nothing about the build
-toolchain, plus checksums and *notes* (a dynamic list of strings used to collect
-crucial compatibility metadata about compiled binaries).
-The release jobs of GitHub, GitLab and Azure only set up their machines and call
-the `release.py` script, so all steps run locally. This page is about GitHub's;
+Exclusively builds what a release should ship: one archive per target, plus
+checksums and *notes* (a dynamic list of strings used to collect crucial
+compatibility metadata about compiled binaries). Each archive is tested, and has
+to run on a clean machine that knows nothing about the build toolchain. The
+release jobs of GitHub, GitLab and Azure only set up their machines and call the
+`release.py` script, so all steps run locally. This page is about GitHub's;
 [`CI.md`](CI.md) has what is different on the other two.
 
 ### Important files

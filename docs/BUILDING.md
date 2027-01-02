@@ -29,7 +29,8 @@ above, coverage (`pk coverage`) for the GCC and Clang ones. Fuzz tests run in al
 of them on the inputs that are there; libFuzzer finds new ones where the table has
 it (`pk fuzz`). Benchmarks (`pk bench`) run in every native one.
 
-**32-bit targets** are unsupported.
+**32-bit** computers can't build it. Building *for* 32-bit ARM and x86 works as
+a cross build ([`PLATFORMS.md`](PLATFORMS.md#the-newer-targets)).
 
 **MSVC** and **clang-cl** build with `pk build --toolchain=msvc` or
 `--toolchain=clang-cl`, with Ninja, NMake Makefiles or the Visual Studio

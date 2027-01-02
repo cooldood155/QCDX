@@ -482,30 +482,30 @@ A package's port is its name, unless its entry says otherwise:
 ```
 
 Test packages go in the manifest's `tests` feature, which pk asks for
-(`-DVCPKG_MANIFEST_FEATURES=tests`) when the tests are on. vcpkg itself is
-found from `PK_VCPKG_ROOT`, `VCPKG_ROOT`, the `vcpkg` program on PATH,
+(`-DVCPKG_MANIFEST_FEATURES=tests`) when the tests are on. vcpkg itself is found
+from `PK_VCPKG_ROOT`, `VCPKG_ROOT`, the `vcpkg` program on PATH,
 `VCPKG_INSTALLATION_ROOT` (GitHub's runners), then `~/vcpkg`, `C:/vcpkg`,
-`C:/src/vcpkg` and the one Visual Studio carries; pk puts it in `VCPKG_ROOT`
-for the presets. To get one:
+`C:/src/vcpkg` and the one Visual Studio carries. pk puts it in `VCPKG_ROOT` for
+the presets. To get one:
 
 ```bash
 git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
 ~/vcpkg/bootstrap-vcpkg.sh          # bootstrap-vcpkg.bat on Windows
 ```
 
-Versions: vcpkg knows minimums, picked from a registry commit, the
-baseline: `"vcpkg": {"baseline": "<40-hex commit>"}` in `deps.json`.
-`vcpkg.json` gets it as `builtin-baseline`, and each exact version or lower
-bound of a ref as `"version>="` (a package's `"vcpkg": {"version": ...}` gives
-its own). The first package on vcpkg (`pk dep switch vcpkg`, `pk dep add` or
-`set --manager vcpkg`, or `pk dep switch` after a hand edit) gets one written:
-the commit of your vcpkg clone, else the registry's newest
-(`git ls-remote`); `PK_VCPKG_BASELINE` gives one, or `none` for none. Like
-`conan.lock`, it only moves when you change it. Without one, a vcpkg clone
-uses its own ports as they are; Visual Studio's vcpkg (and the one-line
-installer's) has no ports of its own, so pk stops with PK413 and the fix
-instead of letting vcpkg fail. A `vcpkg-configuration.json` next to
-`vcpkg.json` (registries, overlays) is yours: pk doesn't touch it.
+Versions: vcpkg knows minimums, picked from a registry commit, the baseline:
+`"vcpkg": {"baseline": "<40-hex commit>"}` in `deps.json`. `vcpkg.json` gets it
+as `builtin-baseline`, and each exact version or lower bound of a ref as
+`"version>="` (a package's `"vcpkg": {"version": ...}` gives its own). The first
+package on vcpkg (`pk dep switch vcpkg`, `pk dep add` or `set --manager vcpkg`,
+or `pk dep switch` after a hand edit) gets one written. It's the commit of your
+vcpkg clone, or else the registry's newest (`git ls-remote`).
+`PK_VCPKG_BASELINE` gives one of your own, or `none` for none. Like
+`conan.lock`, it only moves when you change it. Without one, a vcpkg clone uses
+its own ports as they are; Visual Studio's vcpkg (and the one-line installer's)
+has no ports of its own, so pk stops with PK413 and the fix instead of letting
+vcpkg fail. A `vcpkg-configuration.json` next to `vcpkg.json` (registries,
+overlays) is yours: pk doesn't touch it.
 
 Under MSYS2 (MinGW's gcc or clang), pk asks for the `x64-mingw-dynamic`
 triplet (`arm64-mingw-dynamic` on CLANGARM64), since vcpkg's Windows default

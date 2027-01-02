@@ -258,12 +258,13 @@ rocket_bench_parse/parse_short       36.3 ns    29.8 ns   -17.9%
 rocket_bench_parse/parse_long        5.52 us    5.61 us    +1.6%   within the spread
 ```
 
-With either, each benchmark is measured five times (Google Benchmark, where
-`-- --benchmark_repetitions=N` says otherwise, and a program with its own `main()`) or a
-hundred (Catch2, `-- --benchmark-samples=N`), and the file has the middle one, or
-Catch2's mean, and the standard deviation. A change no bigger than that is "within the
-spread": it says nothing. `--limit=10` fails when one got slower by more than 10
-percent (PK705), for a CI:
+With either, each benchmark is measured more than once. Google Benchmark and a
+program with its own `main()` measure five times, and the file has the middle
+one. Catch2 measures a hundred times, and the file has its mean. Both have the
+standard deviation too. `-- --benchmark_repetitions=N` changes how many for
+Google Benchmark, and `-- --benchmark-samples=N` for Catch2. A change no bigger
+than that is "within the spread": it says nothing. `--limit=10` fails when one
+got slower by more than 10 percent (PK705), for a CI:
 
 ```bash
 pk bench --compare=before.json --limit=10 --save=now.json
@@ -509,11 +510,11 @@ configure did not finish, the dependencies were reinstalled, `--reset` is
 given, or a flag asks for a value the CMake cache does not already define.
 Repeating a flag **costs nothing**.
 
-A tree that can't be used as it is gets configured from scratch by itself,
-and its line says why: the project was moved or copied (a tree only works in
-the folder it was made in), the CMake, Ninja or compiler it was made with is
-gone (an upgrade, a deleted virtual environment), its cache is broken, or its
-build files are (a crash or a full disk while they were written).
+A tree that can't be used as it is gets configured from scratch by itself, and
+its line says why. Either the project was moved or copied (a tree only works in
+the folder it was made in), or the CMake, Ninja or compiler it was made with is
+gone (an upgrade, a deleted virtual environment). It can also be that its cache
+or its build files are broken (a crash or a full disk while they were written).
 
 **Options are remembered per tree.** `pk build --werror` followed by `pk run`
 keeps `-Werror` without rebuilding, and so does a tree configured from
@@ -683,15 +684,14 @@ pk build --toolchain=auto         # back to detection
 ```
 
 `PK_TOOLCHAIN=clang` in `scripts/helpers/pk/pk.conf` is the project's default,
-`pk config set build.toolchain clang` yours (every project). The flag wins,
-then the tree's remembered one, the project's, yours; with none of them,
-detection decides: `CC`/`CXX`, the MSYS2 environment, Visual Studio's `cl` in
-a Developer Prompt, and in PowerShell or cmd the gcc (else clang) on `PATH`,
-which pk names for CMake and Conan both (Conan's own detection would take
-Visual Studio's MSVC there), or the Visual Studio that is installed when there
-is neither, as with `--toolchain=msvc`; then Conan's default. A
-`-DCMAKE_CXX_COMPILER=` of your own is left to CMake. The tree remembers `auto`
-for a detected compiler.
+`pk config set build.toolchain clang` yours (every project). The flag wins, then
+the tree's remembered one, the project's, yours; with none of them, detection
+decides: `CC`/`CXX`, the MSYS2 environment, Visual Studio's `cl` in a Developer
+Prompt, and in PowerShell or cmd the gcc (else clang) on `PATH`, which pk names
+for CMake and Conan both (Conan's own detection would take Visual Studio's MSVC
+there). When there is neither, it's the Visual Studio that is installed, as with
+`--toolchain=msvc`, and then Conan's default. A `-DCMAKE_CXX_COMPILER=` of your
+own is left to CMake. The tree remembers `auto` for a detected compiler.
 
 The C++ compiler is the C compiler's sibling (`clang` -> `clang++`, `gcc-14`
 -> `g++-14`, same folder). CMake gets both as `CMAKE_C_COMPILER` and
@@ -709,13 +709,13 @@ fetch and system managers it works without them.
 ### Compilers on Windows
 
 `msvc` (or `cl`), `clang-cl` and `icx` are one program for C and C++ (off
-Windows, icx's C++ is `icpx`). They need Visual Studio's environment
-(`INCLUDE`, `LIB`, the tools on `PATH`), which pk loads itself outside a
-Developer Command Prompt: it finds Visual Studio (or its Build Tools) with the
-C++ workload through `vswhere` (`PK_VS_PATH` names another installation), runs
-its `vcvarsall.bat` for this machine (x64 or arm64) and keeps what it set in
-`build/pk-msvc-env.json` until `vcvarsall.bat` changes. It works from an
-MSYS2 shell too; NMake Makefiles get the same environment.
+Windows, icx's C++ is `icpx`). They need Visual Studio's environment (`INCLUDE`,
+`LIB`, the tools on `PATH`), which pk loads itself outside a Developer Command
+Prompt. It finds Visual Studio (or its Build Tools) with the C++ workload
+through `vswhere`, and `PK_VS_PATH` names another installation. Then it runs its
+`vcvarsall.bat` for this machine (x64 or arm64), and keeps what it set in
+`build/pk-msvc-env.json` until `vcvarsall.bat` changes. It works from an MSYS2
+shell too; NMake Makefiles get the same environment.
 
 Conan builds the dependencies for that compiler's ABI: the template's native
 profile gives MSVC-style compilers Windows settings of their own (MSVC's
@@ -756,11 +756,11 @@ banner and `pk status` show a tree's generator when it isn't Ninja, and
 `pk doctor` asks for that generator's tool (`ninja`, `make`,
 `mingw32-make` ...) instead of Ninja.
 
-A multi-config generator (Ninja Multi-Config, Visual Studio, Xcode) still
-gets one tree per build type: pk sets `CMAKE_CONFIGURATION_TYPES` to that one
-type and passes `--config` to the build and install and `-C` to ctest, and the
-kit builds into `bin/` and `lib/` with no `<config>/` folder. So `run`,
-`test`, `install` and `stage` work the same with every generator.
+A multi-config generator (Ninja Multi-Config, Visual Studio, Xcode) still gets
+one tree per build type. pk sets `CMAKE_CONFIGURATION_TYPES` to that one type
+and passes `--config` to the build and install and `-C` to ctest, and the kit
+builds into `bin/` and `lib/` with no `<config>/` folder. So `run`, `test`,
+`install` and `stage` work the same with every generator.
 
 `pk generator` writes the same into `CMakePresets.json` when the project's
 default is a multi-config one: `CMAKE_CONFIGURATION_TYPES` in the configure
@@ -858,9 +858,10 @@ pk presets                                          # what they are called now
 
 Every pattern needs `{type}`, and `{target}` or both `{os}` and `{arch}`. With
 the system or the compiler in the names there are presets for the common
-machines, each shown only where it can be used (`cmake --list-presets` on Windows
-has no `linux-...`); `pk presets add` writes the ones for this machine when it is
-another one, `pk presets add --toolchain=clang-20` the ones for a compiler.
+machines, each shown only where it can be used (`cmake --list-presets` on
+Windows has no `linux-...`). On any other machine, `pk presets add` writes the
+ones for it. `pk presets add --toolchain=clang-20` writes the ones for a
+compiler.
 
 A build folder has its preset's name (`build/debug`), or `build/cmake-debug` when
 Conan has a folder of that name. So after a rename the next build starts in a new
@@ -894,15 +895,15 @@ configuration per application starts `build/native-debug/bin/<app>` after
 (`cppvsdbg`) when `PK_TOOLCHAIN` in `pk.conf` is `msvc`, `clang-cl` or an
 `icx` on Windows.
 
-The files are the project's: `add` swaps `.gitignore`'s `.vscode/` (or
-`.vs/`) line for lines that let pk's files into git and keep the rest of the
-folder out. pk owns only what it put in them, its `pk: ...` tasks and
-configurations, its settings and the extensions it recommends; everything
-else in the files is yours and stays where it is. `pk ide update` writes them
-again after an application is added or removed, and `pk tree apply` runs it
-when the scripts move. `pk ide remove vscode` takes out only what pk wrote. A
-file with comments or trailing commas (VS Code allows them) is left alone,
-with a message: pk rewrites only plain JSON.
+The files are the project's: `add` swaps `.gitignore`'s `.vscode/` (or `.vs/`)
+line for lines that let pk's files into git and keep the rest of the folder out.
+pk owns only what it put in them, its `pk: ...` tasks and configurations, its
+settings and the extensions it recommends. Everything else in the files is yours
+and stays where it is. `pk ide update` writes them again after an application is
+added or removed, and `pk tree apply` runs it when the scripts move.
+`pk ide remove vscode` takes out only what pk wrote. A file with comments or
+trailing commas (VS Code allows them) is left alone, with a message: pk rewrites
+only plain JSON.
 
 ## Standards
 
@@ -1183,8 +1184,8 @@ the same 3-way merge done file by file. Its base is `.pk/sync-base.zip`, the
 kit's files as they came from QCDX: `pk new` writes it, and every sync replaces
 it with the QCDX it synced to. The new kit comes from the QCDX that runs `pk`
 (the installed one, so `pipx upgrade qcdx` then `pk sync` is the whole update),
-or from `--from`: a QCDX folder (a clone, an unpacked release) or a release's
-`.tar.gz` or `.zip`; without git, `--from` takes no URL.
+or from `--from`, which takes a QCDX folder (a clone, an unpacked release) or a
+release's `.tar.gz` or `.zip`. Without git, `--from` takes no URL.
 
 ```bash
 pk sync -n                          # A, M, D or C (conflict) per kit file, nothing touched
